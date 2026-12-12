@@ -1,5 +1,7 @@
 # HandJoy 键鼠助手 · 鸿蒙版（K3 专项 / 全设备兼容）
 
+> 代码仓库（私有）：<https://github.com/wenbin-wb/handjoy-k3-hos>
+>
 > 原 Android 配置工具（`zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
 
 - 当前版本：**v2.0.0**（API 26 / HarmonyOS 7.0）

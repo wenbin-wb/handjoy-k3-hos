@@ -6,15 +6,28 @@
 
 ---
 
-## 0. 获取代码（三选一）
+## 0. 获取代码
+
+**GitHub 私有仓库（推荐）**
+
+```
+https://github.com/wenbin-wb/handjoy-k3-hos
+```
+
+```powershell
+git clone https://github.com/wenbin-wb/handjoy-k3-hos.git handjoy-k3
+```
+
+> 仓库是 **private**：新机器需用同一 GitHub 账号（`wenbin-wb`）登录，或在仓库 Settings → Collaborators 里加协作者。
+> 本机已配置 git 凭据（Windows 凭据管理器 `git:https://github.com`），可直接 clone / push。
+
+**离线方式**
 
 | 方式 | 命令 |
 |---|---|
-| **A. 用 bundle（工作区根目录，约 6.2 MB）** | `git clone handjoy-k3-hos-v2-<时间戳>.bundle handjoy-k3` |
-| **B. 有远端仓库** | 旧机器：`git remote add origin <url> && git push -u origin main`；新机器：`git clone <url>` |
-| C. 直接拷贝 | 整个工作区（含 `zhiwan.apk`/`re/`/`tools/` 二进制，见 §1 说明） |
+| bundle（工作区根目录，约 6.2 MB） | `git clone handjoy-k3-hos-v2-<时间戳>.bundle handjoy-k3` |
+| 直接拷贝工作区 | 含 `zhiwan.apk` / `re/` / `tools/` 二进制（见 §1 说明），体积约 300 MB |
 
-> bundle 已包含全部提交历史；`git bundle verify <file>` 可校验完整性。
 > 仓库**不含**签名配置：每台机器首次构建前执行下方第 2 步。
 
 ## 0.1 一分钟上手
