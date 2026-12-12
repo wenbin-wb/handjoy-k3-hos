@@ -4,7 +4,7 @@
 >
 > 原 Android 配置工具（`zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
 
-- 当前版本：**v2.2.0**（API 26 / HarmonyOS 7.0）
+- 当前版本：**v2.2.1**（API 26 / HarmonyOS 7.0）
 - 安装包：[dist/entry-default-signed.hap](dist/entry-default-signed.hap)
 - 目标设备：HJ K3（King 系，deviceType=6），同时兼容同协议族的 Kmax / Tmax / Xmax / Nano / nPro / HY01 等
 

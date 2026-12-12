@@ -2,7 +2,7 @@
  * 全局常量：路由名、存储键、版本信息。
  */
 export class AppConst {
-  static readonly APP_VERSION: string = '2.2.0';
+  static readonly APP_VERSION: string = '2.2.1';
   static readonly APP_NAME: string = 'HandJoy 键鼠助手';
   static readonly BUNDLE: string = 'com.zhiwan.handjoykit';
 

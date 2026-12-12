@@ -52,6 +52,12 @@ export struct EditorPage {
   @State slot: number = 1;
   @State renderTick: number = 0;
   @State busy: boolean = false;
+  /** 拖拽基准：记录手势开始时的控件设计坐标与上一次累计偏移，避免累计量被重复相加 */
+  private dragUid: string = '';
+  private dragBaseX: number = 0;
+  private dragBaseY: number = 0;
+  private dragLastOffsetX: number = 0;
+  private dragLastOffsetY: number = 0;
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
@@ -320,13 +326,29 @@ export struct EditorPage {
             })
             .gesture(
               PanGesture({ fingers: 1 })
+                .onActionStart(() => {
+                  const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
+                  this.dragUid = ctrl.uid;
+                  this.dragBaseX = c === null ? 0 : c.x;
+                  this.dragBaseY = c === null ? 0 : c.y;
+                  this.dragLastOffsetX = 0;
+                  this.dragLastOffsetY = 0;
+                })
                 .onActionUpdate((event: GestureEvent) => {
+                  if (this.dragUid !== ctrl.uid) {
+                    return;
+                  }
                   const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
                   if (c === null) {
                     return;
                   }
-                  c.x = this.clamp(c.x + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-                  c.y = this.clamp(c.y + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+                  // offsetX/offsetY 是「自手势开始」的累计偏移，这里用累计差作为增量
+                  const dx: number = event.offsetX - this.dragLastOffsetX;
+                  const dy: number = event.offsetY - this.dragLastOffsetY;
+                  this.dragLastOffsetX = event.offsetX;
+                  this.dragLastOffsetY = event.offsetY;
+                  c.x = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+                  c.y = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
                   this.touch();
                 })
             )
@@ -822,7 +844,7 @@ export struct EditorPage {
         return;
       }
       const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
-      this.mapping = EditCodec.fromXy(cfg);
+      this.mapping = EditCodec.fromXy(cfg, this.screenMin());
       this.mapping.slot = this.slot;
       this.selectedUid = '';
       this.touch();

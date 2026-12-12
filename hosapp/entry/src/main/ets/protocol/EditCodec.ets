@@ -158,13 +158,15 @@ export class EditCodec {
    * - 解码回读的「设备单位半径」（`hasRDevice=true`）用 `m.screenMin` 做一次逆向归一化成 px。
    * - `title`/`game`/`ratio` 用默认值（`XyConfig` 里没有这些字段）。
    */
-  static fromXy(cfg: XyConfig): EditMapping {
+  static fromXy(cfg: XyConfig, screenMin: number = EditConst.SCREEN_MIN_DEFAULT): EditMapping {
     const m: EditMapping = EditCodec.blank();
     m.slot = cfg.slot;
     m.gameId = cfg.gameId;
     m.repeatSwitch = cfg.repeatSwitch;
     m.support = EditCodec.supportCopy(cfg.support);
     m.deviceType = cfg.device.deviceType;
+    // 回读的设备单位半径需要按**真实短边**逆向归一化，否则换机后 r 会二次缩放
+    m.screenMin = screenMin > 0 ? screenMin : EditConst.SCREEN_MIN_DEFAULT;
     m.updatedAt = Date.now();
     if (cfg.direction !== null) {
       m.direction = EditCodec.directionToEdit(cfg.direction, m.screenMin);
