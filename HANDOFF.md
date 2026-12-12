@@ -6,7 +6,18 @@
 
 ---
 
-## 0. 一分钟上手
+## 0. 获取代码（三选一）
+
+| 方式 | 命令 |
+|---|---|
+| **A. 用 bundle（本机已生成，6.2 MB）** | `git clone handjoy-k3-hos-v2-20261212-1353.bundle handjoy-k3` |
+| **B. 有远端仓库** | 旧机器：`git remote add origin <url> && git push -u origin main`；新机器：`git clone <url>` |
+| C. 直接拷贝 | 整个工作区（含 `zhiwan.apk`/`re/`/`tools/` 二进制，见 §1 说明） |
+
+> bundle 已包含全部提交历史；`git bundle verify <file>` 可校验完整性。
+> 仓库**不含**签名配置：每台机器首次构建前执行下方第 2 步。
+
+## 0.1 一分钟上手
 
 ```powershell
 # 1) 环境：DevEco Studio 26（含 SDK API 26）+ devecocli + Node（DevEco 自带）
@@ -24,6 +35,12 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 > 仓库里的 `hosapp/build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）。
 > 若 `devecocli build` 报签名相关错误，先执行上面第 2 步。
+>
+> 生成签名后该文件会被本地修改。想让 `git status` 保持干净，可执行：
+> ```powershell
+> git update-index --skip-worktree hosapp/build-profile.json5
+> ```
+> （`dist/` 也未入库：包是用旧机器证书签的，换机必须重签。）
 
 ---
 
