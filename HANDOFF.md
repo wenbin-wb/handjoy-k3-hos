@@ -10,7 +10,7 @@
 
 | 方式 | 命令 |
 |---|---|
-| **A. 用 bundle（本机已生成，6.2 MB）** | `git clone handjoy-k3-hos-v2-20261212-1353.bundle handjoy-k3` |
+| **A. 用 bundle（工作区根目录，约 6.2 MB）** | `git clone handjoy-k3-hos-v2-<时间戳>.bundle handjoy-k3` |
 | **B. 有远端仓库** | 旧机器：`git remote add origin <url> && git push -u origin main`；新机器：`git clone <url>` |
 | C. 直接拷贝 | 整个工作区（含 `zhiwan.apk`/`re/`/`tools/` 二进制，见 §1 说明） |
 
