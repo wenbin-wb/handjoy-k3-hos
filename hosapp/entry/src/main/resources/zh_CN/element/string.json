@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "HandJoy 键鼠外设配置与诊断工具"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "HandJoy 键鼠连接、配置与输入诊断"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "键鼠助手"
+    },
+    {
+      "name": "reason_bluetooth",
+      "value": "用于连接 HandJoy 键盘鼠标并读取输入数据"
+    },
+    {
+      "name": "app_title",
+      "value": "HandJoy 键鼠助手"
+    },
+    {
+      "name": "nav_home",
+      "value": "首页"
+    },
+    {
+      "name": "nav_device",
+      "value": "设备"
+    },
+    {
+      "name": "nav_input",
+      "value": "输入测试"
+    },
+    {
+      "name": "nav_preset",
+      "value": "映射预置"
+    },
+    {
+      "name": "nav_diagnose",
+      "value": "诊断"
+    },
+    {
+      "name": "nav_settings",
+      "value": "设置"
+    },
+    {
+      "name": "privacy_title",
+      "value": "隐私与权限说明"
+    },
+    {
+      "name": "privacy_agree",
+      "value": "同意并继续"
+    },
+    {
+      "name": "privacy_exit",
+      "value": "退出"
+    },
+    {
+      "name": "privacy_content",
+      "value": "本应用仅在你主动操作时使用蓝牙连接 HandJoy 键鼠外设，读取与显示设备的输入、固件与连接状态，用于设备配置与故障诊断。所有数据仅保存在本机，不上传服务器，不收集个人信息，不申请位置、通讯录、存储等无关权限。"
+    },
+    {
+      "name": "nav_mapping",
+      "value": "映射配置"
+    }
+  ]
+}

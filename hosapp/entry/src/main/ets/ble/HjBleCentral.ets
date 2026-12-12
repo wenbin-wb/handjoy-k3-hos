@@ -1,0 +1,946 @@
+/**
+ * 鸿蒙 BLE 中央设备封装：负责扫描、连接、服务发现、订阅通知、下发命令。
+ * 对应 Android 侧 HJDeviceConnection（hjdevice/d.java）与策略层（z1/ade.java、z1/adi.java）。
+ *
+ * 关键约定：
+ * - 命令帧用 **带响应写**（源实现 setWriteType(2)=WRITE_TYPE_DEFAULT），避免部分特征值拒绝 no-response；
+ * - 监听器成对注册/注销，断开时清理；
+ * - V2 设备不发送 V1 命令帧（协议内无对应命令），相关设置项会明确报「V2 不支持」。
+ */
+import { ble, constant, access } from '@kit.ConnectivityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { HjUuid, HjCmd, HjDeviceName, HjModelInfo } from '../common/HjConst';
+import { XyUuid, XyConst } from '../common/XyUuids';
+import { AppLog } from '../common/AppLog';
+import { HjFrame, HjFrameDecoder, HjFrameBuilder, HjInputEvent, HjProtocolParser, HjDeviceInfo } from '../protocol/HjProtocol';
+
+/** 连接协议代际 */
+export enum HjProtoGen {
+  UNKNOWN = 0,
+  V1 = 1,
+  V2 = 2
+}
+
+/** 扫描到的设备 */
+export class HjScanItem {
+  deviceId: string = '';
+  name: string = '';
+  rssi: number = 0;
+  isHj: boolean = false;
+  model: string = '';
+}
+
+/** 逍遥模式通道状态 */
+export class XyStatus {
+  available: boolean = false;
+  space: number = -1;
+  recoilCur: number = -1;
+  recoilParam: string = '';
+  lastReadSlot: number = 0;
+  lastReadHex: string = '';
+}
+
+/** 回调集合（用类承载空实现，避免 ArkTS 对象字面量的类型歧义） */
+export class HjBleHooks {
+  onScan: (items: Array<HjScanItem>) => void = () => {
+  };
+  onStateChange: (text: string) => void = () => {
+  };
+  onConnected: (gen: HjProtoGen) => void = () => {
+  };
+  onDisconnected: () => void = () => {
+  };
+  onServices: (desc: string) => void = () => {
+  };
+  onRaw: (uuid: string, hex: string) => void = () => {
+  };
+  onFrame: (frame: HjFrame, hex: string) => void = () => {
+  };
+  onEvent: (ev: HjInputEvent) => void = () => {
+  };
+  onInfo: (info: HjDeviceInfo) => void = () => {
+  };
+  onRssi: (rssi: number) => void = () => {
+  };
+  onXiaoyao: (st: XyStatus) => void = () => {
+  };
+  onError: (msg: string) => void = () => {
+  };
+}
+
+export class HjBleCentral {
+  private static instance: HjBleCentral | undefined = undefined;
+
+  static get(): HjBleCentral {
+    if (HjBleCentral.instance === undefined) {
+      HjBleCentral.instance = new HjBleCentral();
+    }
+    return HjBleCentral.instance;
+  }
+
+  private hooks: HjBleHooks = new HjBleHooks();
+  private gatt: ble.GattClientDevice | undefined = undefined;
+  private connected: boolean = false;
+  private scanning: boolean = false;
+  private gen: HjProtoGen = HjProtoGen.UNKNOWN;
+
+  /** 发现的特征值 */
+  private dataChar: ble.BLECharacteristic | undefined = undefined;
+  private fastChar: ble.BLECharacteristic | undefined = undefined;
+  private cmdChar: ble.BLECharacteristic | undefined = undefined;
+  private v2KeyMotionChar: ble.BLECharacteristic | undefined = undefined;
+  private v2DataChar: ble.BLECharacteristic | undefined = undefined;
+  private v2ConnPrmChar: ble.BLECharacteristic | undefined = undefined;
+  private v2FwInfoChar: ble.BLECharacteristic | undefined = undefined;
+  private v2SerialChar: ble.BLECharacteristic | undefined = undefined;
+  private v2ConnTypeChar: ble.BLECharacteristic | undefined = undefined;
+  private v2PhoneTypeChar: ble.BLECharacteristic | undefined = undefined;
+  private batteryChar: ble.BLECharacteristic | undefined = undefined;
+
+  // ---- 逍遥模式（0x2000-e619 服务族）----
+  private xyTrigger: ble.BLECharacteristic | undefined = undefined;
+  private xyQ: ble.BLECharacteristic | undefined = undefined;
+  private xyR: ble.BLECharacteristic | undefined = undefined;
+  private xyS: ble.BLECharacteristic | undefined = undefined;
+  private xyT: ble.BLECharacteristic | undefined = undefined;
+  private xySpaceChar: ble.BLECharacteristic | undefined = undefined;
+  private xyRecoilCurChar: ble.BLECharacteristic | undefined = undefined;
+  private xyRecoilParamChar: ble.BLECharacteristic | undefined = undefined;
+  private xyRawChar: ble.BLECharacteristic | undefined = undefined;
+  private xyCfgChar: ble.BLECharacteristic | undefined = undefined;
+  private xyMap2Char: ble.BLECharacteristic | undefined = undefined;
+  private xyStatus: XyStatus = new XyStatus();
+
+  /** 保存回调引用，便于 off() 成对注销 */
+  private connStateCb: ((state: ble.BLEConnectionChangeState) => void) | undefined = undefined;
+  private charChangeCb: ((char: ble.BLECharacteristic) => void) | undefined = undefined;
+  private scanCb: ((results: Array<ble.ScanResult>) => void) | undefined = undefined;
+
+  private rssiTimer: number = -1;
+  private decoder: HjFrameDecoder = new HjFrameDecoder();
+  readonly parser: HjProtocolParser = new HjProtocolParser();
+
+  private scanMap: Map<string, HjScanItem> = new Map<string, HjScanItem>();
+
+  get connectionGen(): HjProtoGen {
+    return this.gen;
+  }
+
+  get isConnected(): boolean {
+    return this.connected;
+  }
+
+  setHooks(hooks: HjBleHooks): void {
+    this.hooks = hooks;
+  }
+
+  /** 蓝牙是否已开启 */
+  isBluetoothOn(): boolean {
+    try {
+      return access.getState() === access.BluetoothState.STATE_ON;
+    } catch (e) {
+      AppLog.warn('ble', `读取蓝牙开关状态失败：${(e as BusinessError).code}`);
+      return false;
+    }
+  }
+
+  /** 把 BusinessError 翻译成可读原因（401 权限 / 801 不支持 / 2900xxx 蓝牙服务） */
+  static describeBleError(e: Object, action: string): string {
+    const err: BusinessError = e as BusinessError;
+    const code: number = err.code === undefined ? -1 : err.code;
+    if (code === 401) {
+      return `${action}失败：未授予蓝牙权限，请点击「重新申请权限」`;
+    }
+    if (code === 801) {
+      return `${action}失败：当前设备不支持该能力`;
+    }
+    if (code === 2900001) {
+      return `${action}失败：蓝牙服务异常，请重开蓝牙`;
+    }
+    if (code === 2900003) {
+      return `${action}失败：蓝牙未开启`;
+    }
+    if (code === 2900099) {
+      return `${action}失败：操作失败，请重试`;
+    }
+    return `${action}失败（错误码 ${code}）`;
+  }
+
+  // ---------------- 扫描 ----------------
+
+  async startScan(): Promise<void> {
+    if (this.scanning) {
+      return;
+    }
+    if (!this.isBluetoothOn()) {
+      this.emitError('蓝牙未开启，请先在系统设置中打开蓝牙');
+      return;
+    }
+    this.scanCb = (results: Array<ble.ScanResult>): void => {
+      this.handleScan(results);
+    };
+    try {
+      ble.on('BLEDeviceFind', this.scanCb);
+      const filters: Array<ble.ScanFilter> = [];
+      const options: ble.ScanOptions = {
+        dutyMode: ble.ScanDuty.SCAN_MODE_LOW_LATENCY,
+        matchMode: ble.MatchMode.MATCH_MODE_AGGRESSIVE
+      };
+      ble.startBLEScan(filters, options);
+      this.scanning = true;
+      this.scanMap.clear();
+      this.emitState('正在扫描附近的 BLE 设备…');
+    } catch (e) {
+      // 注册成功但启动失败：成对撤销监听
+      this.offScanListener();
+      this.emitError(HjBleCentral.describeBleError(e as Object, '扫描'));
+    }
+  }
+
+  stopScan(): void {
+    if (this.scanning) {
+      try {
+        ble.stopBLEScan();
+      } catch (e) {
+        // 停止失败不阻塞
+      }
+    }
+    this.offScanListener();
+    this.scanning = false;
+  }
+
+  private offScanListener(): void {
+    if (this.scanCb !== undefined) {
+      try {
+        ble.off('BLEDeviceFind', this.scanCb);
+      } catch (e) {
+        // 已注销则忽略
+      }
+      this.scanCb = undefined;
+    }
+  }
+
+  private handleScan(results: Array<ble.ScanResult>): void {
+    for (let i = 0; i < results.length; i++) {
+      const r: ble.ScanResult = results[i];
+      const name: string = r.deviceName === undefined || r.deviceName === null ? '' : r.deviceName;
+      const item: HjScanItem = new HjScanItem();
+      item.deviceId = r.deviceId;
+      item.name = name;
+      item.rssi = r.rssi;
+      const model: HjModelInfo = HjDeviceName.toModel(name);
+      item.isHj = model.type !== -1;
+      item.model = item.isHj ? model.label : '';
+      this.scanMap.set(r.deviceId, item);
+    }
+    const list: Array<HjScanItem> = [];
+    this.scanMap.forEach((v: HjScanItem) => {
+      list.push(v);
+    });
+    list.sort((a: HjScanItem, b: HjScanItem) => {
+      if (a.isHj !== b.isHj) {
+        return a.isHj ? -1 : 1;
+      }
+      return b.rssi - a.rssi;
+    });
+    this.hooks.onScan(list);
+  }
+
+  // ---------------- 连接 ----------------
+
+  async connect(deviceId: string, name: string): Promise<void> {
+    this.stopScan();
+    this.cleanup(true);
+    this.gen = HjProtoGen.UNKNOWN;
+    this.decoder.reset();
+    this.parser.reset();
+    const model: HjModelInfo = HjDeviceName.toModel(name);
+    this.parser.setDeviceType(model.type);
+    try {
+      const gatt: ble.GattClientDevice = ble.createGattClientDevice(deviceId);
+      this.gatt = gatt;
+      this.connStateCb = (state: ble.BLEConnectionChangeState): void => {
+        this.handleConnState(state);
+      };
+      this.charChangeCb = (char: ble.BLECharacteristic): void => {
+        this.handleCharacteristicChange(char);
+      };
+      gatt.on('BLEConnectionStateChange', this.connStateCb);
+      gatt.on('BLECharacteristicChange', this.charChangeCb);
+      gatt.connect();
+      this.emitState(`正在连接 ${name}…`);
+    } catch (e) {
+      this.cleanup(true);
+      this.emitError(HjBleCentral.describeBleError(e as Object, '连接'));
+    }
+  }
+
+  /** 用户主动断开 */
+  disconnect(): void {
+    this.cleanup(true);
+    this.connected = false;
+    this.hooks.onDisconnected();
+  }
+
+  /** 清理：注销监听 + close；full=false 时保留 gatt 引用（远端断开场景） */
+  private cleanup(full: boolean): void {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt !== undefined) {
+      try {
+        if (this.connStateCb !== undefined) {
+          gatt.off('BLEConnectionStateChange', this.connStateCb);
+        }
+        if (this.charChangeCb !== undefined) {
+          gatt.off('BLECharacteristicChange', this.charChangeCb);
+        }
+      } catch (e) {
+        // 忽略注销异常
+      }
+      if (full) {
+        try {
+          gatt.disconnect();
+        } catch (e) {
+          // 未连接时忽略
+        }
+        try {
+          gatt.close();
+        } catch (e) {
+          // 已关闭时忽略
+        }
+        this.gatt = undefined;
+      }
+    }
+    this.stopRssiPolling();
+    this.connStateCb = undefined;
+    this.charChangeCb = undefined;
+    this.connected = false;
+    this.dataChar = undefined;
+    this.fastChar = undefined;
+    this.cmdChar = undefined;
+    this.v2KeyMotionChar = undefined;
+    this.v2DataChar = undefined;
+    this.v2ConnPrmChar = undefined;
+    this.v2FwInfoChar = undefined;
+    this.v2SerialChar = undefined;
+    this.v2ConnTypeChar = undefined;
+    this.v2PhoneTypeChar = undefined;
+    this.batteryChar = undefined;
+    this.decoder.reset();
+  }
+
+  private handleConnState(state: ble.BLEConnectionChangeState): void {
+    const st: number = state.state;
+    if (st === constant.ProfileConnectionState.STATE_CONNECTED) {
+      this.connected = true;
+      this.emitState('已连接，正在发现服务…');
+      this.discover();
+    } else if (st === constant.ProfileConnectionState.STATE_DISCONNECTED) {
+      // 远端断开：释放句柄并通知上层
+      this.cleanup(true);
+      this.emitState('连接已断开');
+      this.hooks.onDisconnected();
+    } else if (st === constant.ProfileConnectionState.STATE_CONNECTING) {
+      this.emitState('连接中…');
+    }
+  }
+
+  private async discover(): Promise<void> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined) {
+      return;
+    }
+    try {
+      const services: Array<ble.GattService> = await gatt.getServices();
+      let desc: string = '';
+      for (let i = 0; i < services.length; i++) {
+        const svc: ble.GattService = services[i];
+        desc += `${svc.serviceUuid}${svc.isPrimary ? '(P)' : ''}\n`;
+        for (let j = 0; j < svc.characteristics.length; j++) {
+          const ch: ble.BLECharacteristic = svc.characteristics[j];
+          const uuid: string = ch.characteristicUuid.toUpperCase();
+          desc += `    ${uuid}\n`;
+          this.assignCharacteristic(uuid, ch);
+        }
+      }
+      this.hooks.onServices(desc);
+      await this.enableNotifications();
+      await this.runInitSequence();
+      await this.probeXiaoyao();
+    } catch (e) {
+      this.emitError(HjBleCentral.describeBleError(e as Object, '服务发现'));
+    }
+  }
+
+  private assignCharacteristic(uuid: string, ch: ble.BLECharacteristic): void {
+    if (uuid === HjUuid.V1_DATA) {
+      this.dataChar = ch;
+    } else if (uuid === HjUuid.V1_FAST) {
+      this.fastChar = ch;
+    } else if (uuid === HjUuid.V1_CMD) {
+      this.cmdChar = ch;
+    } else if (uuid === HjUuid.V2_KEYMOTION) {
+      this.v2KeyMotionChar = ch;
+    } else if (uuid === HjUuid.V2_DATA) {
+      this.v2DataChar = ch;
+    } else if (uuid === HjUuid.V2_CONNPRM) {
+      this.v2ConnPrmChar = ch;
+    } else if (uuid === HjUuid.V2_FWINFO) {
+      this.v2FwInfoChar = ch;
+    } else if (uuid === HjUuid.V2_SERIAL) {
+      this.v2SerialChar = ch;
+    } else if (uuid === HjUuid.V2_CONNTYPE) {
+      this.v2ConnTypeChar = ch;
+    } else if (uuid === HjUuid.V2_PHONETYPE) {
+      this.v2PhoneTypeChar = ch;
+    } else if (uuid === HjUuid.BATT_LEVEL) {
+      this.batteryChar = ch;
+    } else if (uuid === XyUuid.TRIGGER) {
+      this.xyTrigger = ch;
+    } else if (uuid === XyUuid.Q) {
+      this.xyQ = ch;
+    } else if (uuid === XyUuid.R) {
+      this.xyR = ch;
+    } else if (uuid === XyUuid.S) {
+      this.xyS = ch;
+    } else if (uuid === XyUuid.T) {
+      this.xyT = ch;
+    } else if (uuid === XyUuid.SPACE) {
+      this.xySpaceChar = ch;
+    } else if (uuid === XyUuid.RECOIL_CUR) {
+      this.xyRecoilCurChar = ch;
+    } else if (uuid === XyUuid.RECOIL_PARAM) {
+      this.xyRecoilParamChar = ch;
+    } else if (uuid === XyUuid.Z_RAW) {
+      this.xyRawChar = ch;
+    } else if (uuid === XyUuid.V_CFG) {
+      this.xyCfgChar = ch;
+    } else if (uuid === XyUuid.W_MAP2) {
+      this.xyMap2Char = ch;
+    }
+  }
+
+  private async enableNotifications(): Promise<void> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined) {
+      return;
+    }
+    const targets: Array<ble.BLECharacteristic> = [];
+    if (this.dataChar !== undefined) {
+      targets.push(this.dataChar);
+    }
+    if (this.fastChar !== undefined) {
+      targets.push(this.fastChar);
+    }
+    if (this.v2KeyMotionChar !== undefined) {
+      targets.push(this.v2KeyMotionChar);
+    }
+    if (this.v2DataChar !== undefined) {
+      targets.push(this.v2DataChar);
+    }
+    if (this.batteryChar !== undefined) {
+      targets.push(this.batteryChar);
+    }
+    for (let i = 0; i < targets.length; i++) {
+      try {
+        await gatt.setCharacteristicChangeNotification(targets[i], true);
+      } catch (e) {
+        this.emitError(`订阅通知失败(${targets[i].characteristicUuid})`);
+      }
+    }
+  }
+
+  /** 按 APK 的初始化序列下发查询命令 */
+  private async runInitSequence(): Promise<void> {
+    const hasV2: boolean = this.v2KeyMotionChar !== undefined || this.v2DataChar !== undefined;
+    const gen: HjProtoGen = hasV2 ? HjProtoGen.V2 : (this.dataChar !== undefined ? HjProtoGen.V1 : HjProtoGen.UNKNOWN);
+    this.gen = gen;
+    this.hooks.onConnected(gen);
+    this.hooks.onStateChange(gen === HjProtoGen.V2 ? '已连接（V2 协议）' : '已连接（V1 协议）');
+
+    if (gen === HjProtoGen.V1) {
+      // 严格对齐 z1/ade.java#a()：e()->c()->b()->a(connectType)->d()->f()
+      await this.writeFrame(HjFrameBuilder.requestConnParams());
+      await this.delay(120);
+      await this.writeFrame(HjFrameBuilder.requireSerial());
+      await this.delay(120);
+      await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(0));
+      await this.delay(120);
+      await this.writeFrame(HjFrameBuilder.setConnectType(0));
+      await this.delay(120);
+      await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(2));
+      await this.delay(120);
+      await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(4));
+      await this.delay(120);
+      await this.writeFrame(HjFrameBuilder.closeMouse0());
+    } else if (gen === HjProtoGen.V2) {
+      // 对齐 z1/adi.java 继承的 ade.a()：FFF9 写 -> FFFC 读 -> FFF5 读 -> FFF6 写
+      const prm: Uint8Array = new Uint8Array([12, 0, 12, 0, 3, 0, 100, 0]);
+      await this.writeRaw(this.v2ConnPrmChar, prm);
+      await this.delay(150);
+      await this.readChar(this.v2SerialChar);
+      await this.delay(150);
+      await this.readChar(this.v2FwInfoChar);
+      await this.delay(150);
+      const ct: Uint8Array = new Uint8Array(16);
+      ct[0] = 0;
+      await this.writeRaw(this.v2ConnTypeChar, ct);
+      // Kmax/Tmax V2 策略还会读一次 FFF9 与 FFF7（手机类型）
+      await this.delay(150);
+      await this.readChar(this.v2ConnPrmChar);
+      if (this.v2PhoneTypeChar !== undefined) {
+        await this.delay(100);
+        await this.readChar(this.v2PhoneTypeChar);
+      }
+    }
+    if (this.batteryChar !== undefined) {
+      await this.readChar(this.batteryChar);
+    }
+    this.startRssiPolling();
+  }
+
+  // ---------------- 逍遥模式（映射写入外设） ----------------
+
+  /** 是否存在逍遥模式通道（0x2102 主通道或 0x2100 原始通道） */
+  xiaoyaoAvailable(): boolean {
+    return this.xyCfgChar !== undefined || this.xyRawChar !== undefined;
+  }
+
+  get xiaoyaoStatus(): XyStatus {
+    return this.xyStatus;
+  }
+
+  /** 写特征值并返回是否成功（带响应；超时/失败返回 false） */
+  private async writeStrict(char: ble.BLECharacteristic | undefined, bytes: Uint8Array): Promise<boolean> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined || char === undefined) {
+      return false;
+    }
+    try {
+      const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const target: ble.BLECharacteristic = {
+        serviceUuid: char.serviceUuid,
+        characteristicUuid: char.characteristicUuid,
+        characteristicValue: buffer,
+        descriptors: char.descriptors
+      };
+      await gatt.writeCharacteristicValue(target, ble.GattWriteType.WRITE);
+      return true;
+    } catch (e) {
+      AppLog.warn('xy', `写 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
+      return false;
+    }
+  }
+
+  private async readBytes(char: ble.BLECharacteristic | undefined): Promise<Uint8Array> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined || char === undefined) {
+      return new Uint8Array(0);
+    }
+    try {
+      const r: ble.BLECharacteristic = await gatt.readCharacteristicValue(char);
+      return new Uint8Array(r.characteristicValue);
+    } catch (e) {
+      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
+      return new Uint8Array(0);
+    }
+  }
+
+  /** 连接后探测：剩余空间 / 压枪参数 / 通道可用性 */
+  async probeXiaoyao(): Promise<void> {
+    this.xyStatus = new XyStatus();
+    this.xyStatus.available = this.xiaoyaoAvailable();
+    if (!this.xyStatus.available) {
+      this.hooks.onXiaoyao(this.xyStatus);
+      return;
+    }
+    AppLog.info('xy', `逍遥模式通道就绪：主通道=${this.xyCfgChar !== undefined} 原始通道=${this.xyRawChar !== undefined}`);
+    this.xyStatus.space = await this.readXiaoyaoSpace();
+    const recoil: Uint8Array = await this.readXiaoyaoRecoil();
+    if (recoil.length >= 4) {
+      this.xyStatus.recoilParam = HjFrameBuilder.toHex(recoil);
+    }
+    if (this.xyRecoilCurChar !== undefined) {
+      const cur: Uint8Array = await this.readBytes(this.xyRecoilCurChar);
+      if (cur.length > 0) {
+        this.xyStatus.recoilCur = cur[0];
+      }
+    }
+    this.hooks.onXiaoyao(this.xyStatus);
+  }
+
+  /**
+   * 写入整份映射（对应 z1/adl.java#a(abw,boolean,long)）。
+   * 返回：0 成功；-2 写入失败/超时；-3 超长；-4 无可用通道。
+   */
+  async writeXiaoyaoConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
+    if (blob.length > XyConst.MAX_BLOB) {
+      return -3;
+    }
+    const primary: boolean = this.xyCfgChar !== undefined;
+    const chunkSize: number = primary ? XyConst.CHUNK_PRIMARY : XyConst.CHUNK_LEGACY;
+    const chunks: number = Math.floor((blob.length - 1) / chunkSize) + 1;
+    AppLog.info('xy', `开始写入映射：${blob.length} 字节 / ${chunks} 块 / 块大小 ${chunkSize}`);
+    if (primary) {
+      const head: Uint8Array = new Uint8Array(3);
+      head[0] = XyConst.HEAD_FF;
+      head[1] = (chunks * chunkSize) & 0xFF;
+      head[2] = chunks & 0xFF;
+      if (!await this.writeStrict(this.xyCfgChar, head)) {
+        return -2;
+      }
+      for (let i = 0; i < chunks; i++) {
+        const buf: Uint8Array = new Uint8Array(chunkSize + 2);
+        buf[0] = XyConst.CHUNK_EF;
+        buf[1] = i & 0xFF;
+        const from: number = chunkSize * i;
+        const to: number = Math.min(chunkSize * (i + 1), blob.length);
+        for (let k = from; k < to; k++) {
+          buf[2 + k - from] = blob[k];
+        }
+        if (!await this.writeStrict(this.xyCfgChar, buf)) {
+          return -2;
+        }
+        await this.delay(XyConst.WRITE_GAP_MS);
+      }
+      // 尾包：4 字节 support（源：a(this.t, abwVar.e(), 2)）
+      if (this.xyRecoilParamChar !== undefined) {
+        const tail: Uint8Array = new Uint8Array(4);
+        for (let i = 0; i < 4 && i < support.length; i++) {
+          tail[i] = support[i];
+        }
+        await this.writeStrict(this.xyRecoilParamChar, tail);
+      }
+      AppLog.info('xy', '映射写入完成');
+      return 0;
+    }
+    // 降级路径：逐块写到 B 列表特征值（源 adl.B）
+    const targets: Array<ble.BLECharacteristic | undefined> =
+      [this.xyQ, this.xyR, this.xyS, this.xyT, this.xyCfgChar, this.xyMap2Char, this.xyRawChar];
+    for (let i = 0; i < chunks; i++) {
+      const ch: ble.BLECharacteristic | undefined = i < targets.length ? targets[i] : undefined;
+      if (ch === undefined) {
+        return -4;
+      }
+      const from: number = chunkSize * i;
+      const to: number = Math.min(chunkSize * (i + 1), blob.length);
+      const buf: Uint8Array = new Uint8Array(to - from);
+      for (let k = from; k < to; k++) {
+        buf[k - from] = blob[k];
+      }
+      if (!await this.writeStrict(ch, buf)) {
+        return -2;
+      }
+      await this.delay(100);
+    }
+    return 0;
+  }
+
+  /** 写入宏（对应 z1/abx.java + adl.a(byte[],long,byte)：通道 0x2100，头 [-1,len,chunks,index]） */
+  async writeXiaoyaoMacro(bytes: Uint8Array, index: number): Promise<number> {
+    if (this.xyRawChar === undefined) {
+      return -4;
+    }
+    const chunkSize: number = XyConst.CHUNK_LEGACY;
+    if (bytes.length > 250) {
+      return -3;
+    }
+    const chunks: number = Math.floor((bytes.length - 1) / chunkSize) + 1;
+    const head: Uint8Array = new Uint8Array([XyConst.HEAD_FF, bytes.length & 0xFF, chunks & 0xFF, index & 0xFF]);
+    if (!await this.writeStrict(this.xyRawChar, head)) {
+      return -2;
+    }
+    for (let i = 0; i < chunks; i++) {
+      const from: number = chunkSize * i;
+      const to: number = Math.min(chunkSize * (i + 1), bytes.length);
+      const buf: Uint8Array = new Uint8Array(to - from);
+      for (let k = from; k < to; k++) {
+        buf[k - from] = bytes[k];
+      }
+      if (!await this.writeStrict(this.xyRawChar, buf)) {
+        return -2;
+      }
+      await this.delay(50);
+    }
+    return 0;
+  }
+
+  /** 回读设备内映射（slot 1=A / 2=M）：先向 0x2001 写槽位，再读对应特征值 */
+  async readXiaoyaoMap(slot: number): Promise<Uint8Array> {
+    if (this.xyTrigger !== undefined) {
+      await this.writeStrict(this.xyTrigger, new Uint8Array([slot & 0xFF]));
+      await this.delay(120);
+    }
+    const ch: ble.BLECharacteristic | undefined =
+      slot === XyConst.SLOT_M ? (this.xyMap2Char !== undefined ? this.xyMap2Char : this.xyR)
+        : (this.xyCfgChar !== undefined ? this.xyCfgChar : this.xyQ);
+    const bytes: Uint8Array = await this.readBytes(ch);
+    this.xyStatus.lastReadSlot = slot;
+    this.xyStatus.lastReadHex = HjFrameBuilder.toHex(bytes);
+    this.hooks.onXiaoyao(this.xyStatus);
+    AppLog.info('xy', `回读槽位 ${slot}：${bytes.length} 字节`);
+    return bytes;
+  }
+
+  /** 剩余空间（0x2006，uint32 小端；源 agh） */
+  async readXiaoyaoSpace(): Promise<number> {
+    const b: Uint8Array = await this.readBytes(this.xySpaceChar);
+    if (b.length < 4) {
+      return -1;
+    }
+    return (b[0] & 0xFF) | ((b[1] & 0xFF) << 8) | ((b[2] & 0xFF) << 16) | ((b[3] & 0xFF) << 24);
+  }
+
+  /** 压枪参数（0x2011，4 字节；源 agc） */
+  async readXiaoyaoRecoil(): Promise<Uint8Array> {
+    return await this.readBytes(this.xyRecoilParamChar);
+  }
+
+  /** 读取一次 RSSI（dBm） */
+  async readRssi(): Promise<number> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined || !this.connected) {
+      return 0;
+    }
+    try {
+      const rssi: number = await gatt.getRssiValue();
+      this.hooks.onRssi(rssi);
+      return rssi;
+    } catch (e) {
+      AppLog.warn('ble', `读取 RSSI 失败：${(e as BusinessError).code}`);
+      return 0;
+    }
+  }
+
+  private startRssiPolling(): void {
+    this.stopRssiPolling();
+    this.rssiTimer = setInterval(() => {
+      this.readRssi();
+    }, 5000);
+  }
+
+  private stopRssiPolling(): void {
+    if (this.rssiTimer !== -1) {
+      clearInterval(this.rssiTimer);
+      this.rssiTimer = -1;
+    }
+  }
+
+  // ---------------- 数据接收 ----------------
+
+  private handleCharacteristicChange(char: ble.BLECharacteristic): void {
+    const uuid: string = char.characteristicUuid.toUpperCase();
+    const value: Uint8Array = new Uint8Array(char.characteristicValue);
+    this.hooks.onRaw(uuid, HjFrameBuilder.toHex(value));
+    if (uuid === HjUuid.BATT_LEVEL) {
+      this.parser.parseBattery(value);
+      this.emitInfo();
+      return;
+    }
+    if (uuid === HjUuid.V2_KEYMOTION) {
+      this.dispatchEvents(this.parser.parseV2Characteristic(uuid, value, true));
+      return;
+    }
+    if (uuid === HjUuid.V2_DATA) {
+      this.dispatchEvents(this.parser.parseV2Characteristic(uuid, value, false));
+      return;
+    }
+    if (uuid === HjUuid.V2_CONNPRM) {
+      this.parser.parseV2ConnParam(value);
+      this.emitInfo();
+      return;
+    }
+    if (uuid === HjUuid.V1_DATA || uuid === HjUuid.V1_FAST || uuid === HjUuid.V2_SERIAL ||
+      uuid === HjUuid.V2_FWINFO) {
+      const frames: Array<HjFrame> = this.decoder.feed(value);
+      for (let i = 0; i < frames.length; i++) {
+        const frame: HjFrame = frames[i];
+        this.hooks.onFrame(frame, `${frame.cmd.toString(16).toUpperCase()} | ${HjFrameBuilder.toHex(frame.payload)}`);
+        this.dispatchEvents(this.parser.parseFrame(frame));
+      }
+      this.emitInfo();
+      return;
+    }
+    const frames: Array<HjFrame> = this.decoder.feed(value);
+    for (let i = 0; i < frames.length; i++) {
+      this.dispatchEvents(this.parser.parseFrame(frames[i]));
+    }
+    this.emitInfo();
+  }
+
+  private dispatchEvents(events: Array<HjInputEvent>): void {
+    for (let i = 0; i < events.length; i++) {
+      this.hooks.onEvent(events[i]);
+    }
+  }
+
+  private emitInfo(): void {
+    this.hooks.onInfo(this.parser.info);
+  }
+
+  private emitState(text: string): void {
+    this.hooks.onStateChange(text);
+  }
+
+  private emitError(msg: string): void {
+    this.hooks.onError(msg);
+  }
+
+  // ---------------- 发送 ----------------
+
+  /** 发送 V1 0x67 帧（写 0xFF04，带响应） */
+  async writeFrame(bytes: Uint8Array): Promise<void> {
+    const char: ble.BLECharacteristic | undefined = this.cmdChar;
+    if (char === undefined) {
+      this.emitError('未找到命令特征值（0xFF04），无法下发');
+      return;
+    }
+    await this.writeRaw(char, bytes);
+  }
+
+  /**
+   * 写特征值。默认 **带响应**（WRITE），对应源实现 setWriteType(2)=WRITE_TYPE_DEFAULT；
+   * 仅高频数据流才使用 no-response。
+   */
+  async writeRaw(char: ble.BLECharacteristic | undefined, bytes: Uint8Array,
+    noResponse: boolean = false): Promise<void> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined || char === undefined) {
+      return;
+    }
+    try {
+      const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const target: ble.BLECharacteristic = {
+        serviceUuid: char.serviceUuid,
+        characteristicUuid: char.characteristicUuid,
+        characteristicValue: buffer,
+        descriptors: char.descriptors
+      };
+      const type: ble.GattWriteType = noResponse ? ble.GattWriteType.WRITE_NO_RESPONSE : ble.GattWriteType.WRITE;
+      await gatt.writeCharacteristicValue(target, type);
+    } catch (e) {
+      this.emitError(HjBleCentral.describeBleError(e as Object, '写入'));
+    }
+  }
+
+  async readChar(char: ble.BLECharacteristic | undefined): Promise<void> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined || char === undefined) {
+      return;
+    }
+    try {
+      const result: ble.BLECharacteristic = await gatt.readCharacteristicValue(char);
+      this.handleCharacteristicChange(result);
+    } catch (e) {
+      this.emitError(`读取失败(${char.characteristicUuid})`);
+    }
+  }
+
+  /** 切换连接方式（BLE / HID）：V1 走命令帧 221，V2 走 0xFFF6 16 字节写 */
+  async setConnectType(type: number): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      if (this.v2ConnTypeChar === undefined) {
+        this.emitError('V2 设备缺少 0xFFF6 特征值，无法切换连接方式');
+        return;
+      }
+      const payload: Uint8Array = new Uint8Array(16);
+      payload[0] = type & 0xFF;
+      await this.writeRaw(this.v2ConnTypeChar, payload);
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.setConnectType(type));
+  }
+
+  /** 请求连接参数（V2 读 0xFFF9，V1 发命令 173） */
+  async requestConnParams(): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      await this.readChar(this.v2ConnPrmChar);
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.requestConnParams());
+    await this.delay(120);
+  }
+
+  /** 查询固件信息 */
+  async queryFirmwareInfo(): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      await this.readChar(this.v2FwInfoChar);
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(0));
+    await this.delay(100);
+    await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(2));
+    await this.delay(100);
+    await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(4));
+  }
+
+  /** 查询序列号 */
+  async querySerial(): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      await this.readChar(this.v2SerialChar);
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.requireSerial());
+  }
+
+  /** 设置触摸板模式（仅 V1 有该命令） */
+  async setPadType(type: number): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      this.emitError('V2 设备协议内无「触摸板模式」命令（0xFFF0 服务未定义），该设置不可用');
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.setPadType(type));
+  }
+
+  /** 请求设备内 PUBG 键位槽（仅 V1 有该命令） */
+  async requestKeymap(slot: number): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      this.emitError('V2 设备协议内无「键位槽」命令（0xFFF0 服务未定义），该设置不可用');
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.requestKeymap(slot));
+  }
+
+  /** 演示模式：解码一段已知字节流并回放演示帧 */
+  runDemo(): number {
+    const frames: Array<HjFrame> = this.feedDemoFrames();
+    for (let i = 0; i < frames.length; i++) {
+      const f: HjFrame = frames[i];
+      this.hooks.onFrame(f, `${f.cmd.toString(16).toUpperCase()} | ${HjFrameBuilder.toHex(f.payload)}`);
+      this.dispatchEvents(this.parser.parseFrame(f));
+    }
+    this.hooks.onInfo(this.parser.info);
+    return frames.length;
+  }
+
+  /** 演示模式：直接注入一段已知帧，便于无硬件时验证解析逻辑 */
+  feedDemoFrames(): Array<HjFrame> {
+    const frames: Array<HjFrame> = [];
+    const samples: Array<Uint8Array> = [
+      HjFrameBuilder.build(HjCmd.HW_INFO, new Uint8Array([0, 1, 7])),
+      HjFrameBuilder.build(HjCmd.SERIAL,
+        new Uint8Array([0x48, 0x4A, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x30, 0x41, 0x42, 0x43, 0x44])),
+      HjFrameBuilder.build(HjCmd.KEYBOARD, new Uint8Array([0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00])),
+      HjFrameBuilder.build(HjCmd.KEYBOARD, new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])),
+      HjFrameBuilder.build(HjCmd.MOUSE, new Uint8Array([0x01, 0x0A, 0x00, 0xF6, 0xFF, 0x01])),
+      HjFrameBuilder.build(HjCmd.NEW_KEY, new Uint8Array([0x00, 0x00, 0x01, 0x00])),
+      HjFrameBuilder.build(HjCmd.NEW_KEY, new Uint8Array([0x00, 0x00, 0x00, 0x00])),
+      HjFrameBuilder.build(HjCmd.HW_INFO, new Uint8Array([2, 10]))
+    ];
+    for (let i = 0; i < samples.length; i++) {
+      const decoded: Array<HjFrame> = this.decoder.feed(samples[i]);
+      for (let j = 0; j < decoded.length; j++) {
+        frames.push(decoded[j]);
+      }
+    }
+    return frames;
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
+  }
+}
+

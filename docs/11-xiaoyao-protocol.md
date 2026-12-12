@@ -1,0 +1,260 @@
+# 逍遥模式（映射写入外设）协议规格
+
+> 目标：把「按键 → 屏幕触点/摇杆/视角」的映射**写进键盘芯片**，之后脱离 App 也能玩。
+> 逆向依据：`z1/adl.java`（V2XiaoyaoStrategy）、`z1/abw.java`（ConfigWriteParams）、`z1/acc.java`（HeaderConverter）、`z1/aca.java`、`z1/acd.java`、`z1/ace.java`、`z1/acf.java`、`z1/abx.java`/`aby.java`（宏）、`com/handjoy/utman/hjdevice/k.java`（键码）、`touchservice/entity/BaseBean.java`（坐标变换）。
+> 文档日期：2026-12-12。`re/jadx/sources/` 下可逐行复核。
+
+---
+
+## 0. 一页速览
+
+| 项 | 结论 |
+|---|---|
+| 适用设备 | **仅 V2 协议**，且型号属于 `HJ K3 / HJ D3 / HJ D4 / HJ tmax`（`a.java#e` 判定）；K3 命中 |
+| 专用服务 | `0000 2000-E619-419B-BC43-821E71A409B8`（**不是** Nordic DFU） |
+| 写主通道 | `0x2102`（存在时）；尾包 `0x2011` |
+| 降级通道 | 无 `0x2102` 时：逐块写 `0x2002 / 0x2003 / 0x2004 / 0x2005 / 0x2102 / 0x2103 / 0x2100`（`adl.B` 列表），块大小 70 |
+| 宏通道 | `0x2100`（头 `[-1,len,chunks,macroIndex]`） |
+| 回读 | 向 `0x2001` 写槽位（1=A / 2=M）→ 读 `0x2102`/`0x2002`（A）或 `0x2103`/`0x2003`（M） |
+| 剩余空间 | 读 `0x2006`（uint32 小端） |
+| 压枪 | 当前档 `0x2010`（1B），参数 `0x2011`（4B） |
+| 单次上限 | **291 字节**（`adl.a(abw,...)`）；宏 250 字节 |
+| 分块 | 块大小 **16**（有 0x2102）/ **70**（降级）；逐块等 GATT 写响应，间隔 50ms，超时 5s |
+| 槽位 | A=1、M=2（原版 `acv` 固定传 1；回读广播 `EXTRA_NO_` 为 1/2） |
+
+---
+
+## 1. GATT 通道表
+
+| UUID | 代码字段 | 语义 | 证据 |
+|---|---|---|---|
+| `…2000…` | `g.o` | 配置服务 | `g.java:22` |
+| `…2001…` | `g.p` = `adl.l` | 回读触发 / 选槽（写 1B） | `g.java:23`、`adl.java:110-112` |
+| `…2002…` | `g.q` = `adl.m` | 降级块通道；回读 A（无 0x2102 时） | `g.java:24`、`adl.java:43,116` |
+| `…2003…` | `g.r` = `adl.n` | 降级块通道；回读 M（无 0x2103 时） | `g.java:25`、`adl.java:44,118` |
+| `…2004…` | `g.s` = `adl.o` | 降级块通道 | `g.java:26` |
+| `…2005…` | `g.t` = `adl.p` | 降级块通道 | `g.java:27` |
+| `…2006…` | `g.u` → `agh` | 剩余空间（uint32） | `g.java:28`、`agh.java` |
+| `…2010…` | `g.x` → `agb` | 当前压枪档 | `g.java:31`、`agb.java` |
+| `…2011…` | `g.y` = `adl.t`；→ `agc` | **写尾包** + 压枪参数（4B） | `g.java:32`、`adl.java:207`、`agc.java` |
+| `…2100…` | `g.z` = `adl.v` | **宏/原始写入**（头 `[-1,len,chunks,idx]`） | `g.java:33`、`adl.java:144` |
+| `…2102…` | `g.v` = `adl.q` | **映射写主通道**；回读 A | `g.java:29`、`adl.java:184` |
+| `…2103…` | `g.w` = `adl.r` | 回读 M | `g.java:30`、`adl.java:118` |
+
+---
+
+## 2. 写入时序
+
+### 2.1 映射（主通道 `0x2102` 存在时）
+
+```
+块大小 A = 16
+块数 w = floor((len-1)/A) + 1
+① 写 0x2102：[FF, (w*A) & 0xFF, w & 0xFF]            ← 3 字节
+② 循环 i=0..w-1：
+     写 0x2102：[EF, i, blob[i*16 .. i*16+15]]        ← 18 字节，末块补 0
+     等待写响应 status == 0（源码队列+5000ms 超时）
+     sleep 50ms
+③ 写 0x2011：[support0..3]（4 字节，通常全 0；type20 按键存在时来自 KeyAttribute.support1..4）
+```
+证据：`adl.java:179-213`、`:240-256`、`abw.java:100-105`。
+
+### 2.2 降级（无 `0x2102`）
+
+```
+块大小 A = 70
+for i in 0..w-1：写 adl.B[i] = [0x2002, 0x2003, 0x2004, 0x2005, 0x2102, 0x2103, 0x2100][i]
+                数据为该块原始字节（无 EF 前缀）
+                sleep 100ms，等写响应
+```
+证据：`adl.java:215-238`。
+
+### 2.3 宏（`0x2100`）
+
+```
+写 [FF, len & 0xFF, w & 0xFF, macroIndex]   ← 4 字节（多一个 index）
+循环写各块原始字节（块大小 70），等响应
+```
+证据：`adl.java:129-166`、`abx.java:38-50`。
+
+---
+
+## 3. 数据包结构
+
+```
+偏移  长度   含义
+0     2     0x0102（小端 258，版本/魔数）
+2     1     0x02
+3     1     槽位：1=A / 2=M（abw.a，acv 传 1）
+4     1     0x02
+5     1     gameId（0..255，来自本地 app_info.game_id）
+6     32    ASCII "description" + 0x00 填充（固定占位，设备存标题无意义）
+38    1     记录数（direction/mouse/motions/keys 各自 abz 计数之和）
+39    2     指令流总长度（小端 u16）
+41    N     指令流
+```
+证据：`acc.java:17-31`（包头 38 字节）、`abw.java:44-105`（打包顺序与计数）。
+
+> 校验：`abw.d()` 用 `aej(300)` 容器，先写包头，再写 1 字节计数、2 字节长度，最后追加指令流。
+
+---
+
+## 4. 指令流 opcode 表
+
+opcode 直接复用 `HjKeyEvent.KMC_*` 常量值（源码如此，不是我们编的）：
+
+| op | 常量 | 参数布局 | 含义 | 证据 |
+|---|---|---|---|---|
+| 128 | （字面量） | `[key][x u16][y u16]` | 键盘键→触点（upmouse=0） | `acd.java:159-162` |
+| 129 | `KMC_QUESTION_MARK` | 子命令 `1/0` + … | **鼠标/触点命令族**（见 §5.1） | `acd.java:74-127`、`acf.java:16-27` |
+| 130 | `KMC_RIGHT_SHIFT` | 前缀/后缀 | 摇杆 1（motionId=1）或 type20 switchKey 后缀 | `ace.java:20-38`、`acd.java:120-126` |
+| 131 | `KMC_LEFT_CTRL` | `[up][right][down][left][2][x][y][r]` | **方向盘/十字键** | `aca.java:18-33` |
+| 132 | `KMC_LIFT_WIN` | `[key]` | 修饰键前缀（走路/锁跑/切换键） | `aca.java:30-33`、`ace.java:30-34` |
+| 133 | `KMC_LEFT_ALT` | `[key][131][x][y]` | type13 吃鸡视角 | `acd.java:174-179` |
+| 134 | `KMC_SPACE` | `[x][y][r]` | 摇杆 2（motionId≠1） | `ace.java:20-27` |
+| 135 | `KMC_RIGHT_ALT` | `[key][mobaCtl][0][x][y][r]` | type3 MOBA | `acd.java:214-222` |
+| 136 | `KMC_RIGHT_WIN` | `[key][macroIndex]` | type23 宏引用 | `acd.java:209-213` |
+| 144 | `KMC_PRINT_SCREEN` | 同 128 | type1 且 upmouse=1 | `acd.java:159` |
+| 160 | `KMC_NUM_9` | 同 128 | type1 且 upmouse=2 | `acd.java:159` |
+| 176 | （字面量） | `[key][x][y]` | 键盘键按下/一键两击（upmouse=0） | `acd.java:164-184` |
+| 177 | （字面量） | `[key][x][y]` | upmouse≠0 的按下点击 | `acd.java:180-184,197-206` |
+| 192 | （字面量） | `[key][freqByte][x][y]` | 键盘键连击 | `acd.java:187-193` |
+| 224-231 | 修饰键 KMC | `[usage]` | 键盘修饰键映射 | `k.java:28-35` |
+| 1-16 | 特殊键 | `[code]` | 鼠标/手柄键映射 | `k.java:36-57` |
+
+---
+
+## 5. 各控件编码
+
+### 5.1 鼠标类按键（`k.b(keyCode) != 0`，即 keyCode ∈ {25,26,34,35,36,37,38}）
+
+`k.b()` 返回鼠标序号：25→1、26→2、34→4、35→5、36→6、37→7、38→8（`acd.java:27-49`）。
+
+| KeyBean.type | 输出 |
+|---|---|
+| 1 普通点击 | `[129][1][b][upmouse?2:0][x][y]` |
+| 10 一键两击 | `[129][1][b][2][x1][y1]` + `[129][1][b][2][x2][y2]` |
+| 17 按下点击 | `[129][1][b][2][x][y]` |
+| 20 辅助射击 | `[129][1][b][(supportRepeat ? 3,[(10-freq)*2] : 16)][x][y]`，若 `switchKey>0` 且固件 ≥ (8,1,git777)：`[129][1][b_switch][132]` 或 `[132][b_switch][132]` |
+| 7 连击 | `[129][1][b][3][freqByte][x][y]`，记录数 +1 |
+| 8 分身触点 | 每个点：`[129][1][b][2][x][y]` |
+
+### 5.2 键盘/手柄类按键（`b == 0`）
+
+| type | 输出 |
+|---|---|
+| 1 | `[upmouse==0 ? 128 : upmouse==1 ? 144 : 160][key][x][y]` |
+| 10 | `[176][key][x1][y1]` + `[176][key][x2][y2]` |
+| 13 | `[133][key][131][x][y]` |
+| 17 | `[upmouse!=0 ? 177 : 176][key][x][y]` |
+| 23 宏 | `[136][key][macroIndex]`（macroIndex 来自 `acd.a` 映射表，最多 5 个宏） |
+| 3 MOBA | `[135][key][mobaController==1 ? 1 : 0][0][x][y][r]` |
+| 7 连击 | `[192][key][freqByte][x][y]`，记录数 +1 |
+| 8 分身 | 每点：`[upmouse!=0 ? 177 : 176][key][x][y]` |
+| 20 | 同鼠标分支的 supportRepeat 前缀（`[132][key][130]` 等） |
+
+### 5.3 方向/十字键（`aca.java`）
+
+```
+[131][upKey][rightKey][downKey][leftKey][2][x u16][y u16][r u16]
+若 walk_on==1：[132][walkKey][130]
+记录数 +1
+```
+
+### 5.4 鼠标/视角（`acf.java`）
+
+```
+[129][0][1][x u16][y u16][moveSpeed u16]
+[129][1][3][129]        ← 源码原样输出的第 2 段，未省略
+记录数 +1
+```
+
+### 5.5 摇杆集合（`ace.java`）
+
+每个 MotionBean：
+```
+[motionId==1 ? 130 : 134][x u16][y u16][r u16]
+若 attribute.lock_run > 0：[132][lockRunKey][130]
+记录数 +1（每个 motion 一次）
+```
+
+---
+
+## 6. 坐标与缩放
+
+| 变换 | 公式 | 证据 |
+|---|---|---|
+| 触点坐标 | `devX = 3240 - originY`；`devY = originX`；各写 u16 小端 | `BaseBean.java#devicePointTransform` |
+| 方向盘/摇杆半径 | `rDev = r * 3240 / min(screenW, screenH)`（screenMin==0 时原样） | `BaseBean.java#transformRForDirection` |
+| 连击频率字节 | `round((((10-freq)/9)*1970 + 30)/10)` | `acd.java:236-238` |
+
+> 编辑器的 `originX/originY` 位于 **5760×3240 虚拟坐标系**（`BaseBean.WIDTH_PRECISION/HEIGHT_PRECISION`）。
+
+---
+
+## 7. 键码表（`k.java#a(int)`，内部码 → 设备 usage）
+
+- 0..127：`KeyCode.a(i+300)` 反查得到的标准 HID usage（键盘区）
+- 修饰键：`左Ctrl=224, 左Shift=225, 左Alt=226, 左Win=227, 右Ctrl=228, 右Shift=229, 右Alt=230, 右Win=231`
+- 鼠标/手柄特殊：`25→1(左), 26→2(右), 27→3(中), 34→4, 35→5, 36→6, 37→7, 38→8`
+- 手柄：`方向左4、方向下5、方向右6、L1 7、L2 8、START 9、SELECT 10、X 11、Y 12、A 13、B 14、R1 15、R2 16`
+
+---
+
+## 8. 回读
+
+1. 写 `0x2001`：1 字节槽位（1=A，2=M）
+2. 读 `0x2102`（A）或 `0x2103`（M）；若缺失则读 `0x2002`/`0x2003`
+3. 解析：`abs` 只取头部 `bytes[2..5]` 作为 4 个版本/配置号；指令流需按 §4 逆向解析
+4. 原版还把 `EXTRA_NO_`（1/2）与原始字节广播给 UI（`d.java:338-343`）
+
+> 真机注意：单次 GATT 读受 MTU 限制（默认 23），若设备返回长度不足，需要多次读或依赖 notify——**待真机确认**（源码未显式申请 MTU）。
+
+---
+
+## 9. 错误码
+
+| 码 | 含义（源码文案） |
+|---|---|
+| 0 | 成功 |
+| -1 | 设备剩余空间不足，写入终止 |
+| -2 | 超时（可能 GATT 133）/写失败 |
+| -3 | 数据超长（映射 >291，宏 >250） |
+| -4 | 无可用通道（`adl.v == null`） |
+| -97 | 该型号/策略不支持（非 `adl`） |
+| -98 | 未选择游戏（包名为空） |
+| -99 | 无配置数据 |
+
+证据：`adl.java:129-166,168-213,258-285`、`abt.java:104-125`。
+
+---
+
+## 9.5 实现侧确认结论（编码器移植后回填）
+
+| 项 | 结论 | 依据 |
+|---|---|---|
+| 点位坐标 | 一律取 `origin` 原值（`onDown.x/y`、`direction/mouse/motion.attribute.centerX/Y`、`PointBeanPercent.x/y`），即 **5760×3240 设计坐标**，不做换算 | `KeyBean.getOriginX/Y`、`aca/ace/acf` |
+| 半径 `r` | 存的是**屏幕物理像素**（编辑器 `getRadius()=measuredWidth/2`），写包时 `r × 3240 / min(screenW,screenH)` | `DragViewContainer:997`、`BaseBean.transformRForDirection` |
+| 鼠标 moveSpeed | `attribute.moveSpeed`；为 0 时取 **32** | 编码器与源码对齐 |
+| 重复点击开关 | `globalConfigBean.repeatClickSwitch`，缺省 **171** | `acd.java` 分支 |
+| support 4 字节 | 由 UI/调用方传入，默认全 0 | `abw.e()` |
+| 空配置 | 记录数 = 0、总长 = 0、整包 41 字节（38 头 + 3） | `abw.d()` |
+| deviceType=4 | 不写鼠标段（`a.a()` 分支） | `abw.java:63-66` |
+
+**编码器自检**：`XiaoyaoSelfTest` **58/58** 通过（覆盖 type 1/3/7/8/10/13/17/20/23、鼠标键两条分支、switchKey 两种前缀、往返一致）；
+另有独立 Python 参考实现（按 Java 逐行转写）对 **400 组随机配置**做差分：编码 0 处不一致、往返 0 处不一致。
+**预置桥接自检**：`XyPresetBridgeTest` **40/40** 通过（5 份原始样本，keys 16/19/8/21/20，`encode(pubgm,1080)=206 字节 ≤291`）。
+
+## 10. 未确认项（不猜，列清楚）
+
+1. **gameId 来源**：原版从 Room 表 `app_info.game_id` 取（云端题库下发，APK 无内置库）。我们写入时需要该值；候选做法：回读现有配置取包头第 5 字节作为 gameId，或允许用户手填。
+2. **A/M 两套槽位语义**：文案「选中 [A] 或 [M]（也可游戏内快捷键切换）」；是否对应「安卓模式/映射模式」未确认。
+3. **回读的 MTU/分包**：源码未申请 MTU，真机可能读不全。
+4. **降级通道**（无 `0x2102`）在 K3 上是否出现：K3 通常具备 0x2102，降级路径仅作兜底。
+5. **写尾包 support 4 字节**：默认全 0；type20 按键存在时取 `KeyAttribute.support1..4`（压枪相关），具体含义未确认。
+6. **半径单位的物理意义**：原版把屏幕像素按 `×3240/min` 归一化后写入，换机（不同 DPI/分辨率）会漂移；本实现照抄该行为，**未修正**。
+7. **usage ↔ 内部码多值**：`k.java` 反向查表时 1/2/3、4..16 存在多值映射，实现取较小者；对编码结果无影响（同一 usage）。
+8. **type1(upmouse≠0) / type10 / type17 / type8 的字节同形**：设备靠包头记录数消歧，回读解析时可能归类不唯一（解码器按记录数启发式处理）。
+9. **`macroValid` / 宏索引**：仅当预设引用 type23 且存在宏表时有效，最多 5 个宏（`acd.a` 映射表）；未在真机验证宏执行。
+10. **降级通道 B 列表**（无 0x2102）在 K3 上是否出现未确认；本实现仅作兜底。
+11. **`PresetCodec.parseFileText` 的切分语义**：已修（ArkTS `split(sep, limit)` 会丢尾部，Java 不会），映射页导入依赖修复后的实现。

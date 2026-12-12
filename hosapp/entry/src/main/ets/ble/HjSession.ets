@@ -1,0 +1,439 @@
+/**
+ * 会话状态中枢：把 BLE 事件汇聚成「可订阅的状态 + 环形缓冲」，
+ * 供多个页面同时订阅（页面进入订阅、离开取消），避免页面间抢夺回调。
+ */
+import { HjBleCentral, HjBleHooks, HjProtoGen, HjScanItem, XyStatus } from './HjBleCentral';
+import { HjDeviceInfo, HjEventKind, HjFrame, HjInputEvent } from '../protocol/HjProtocol';
+import { HjKeyCode } from '../protocol/HjKeyEvent';
+import { HjDeviceName, HjModelInfo } from '../common/HjConst';
+import { DeviceCapability, DeviceCapabilities } from '../common/DeviceCapability';
+import { AppLog } from '../common/AppLog';
+import { KeepAlive } from '../service/KeepAlive';
+
+/** 连接状态快照（页面用 @State 持有，整体替换以触发刷新） */
+export class ConnSnapshot {
+  scanning: boolean = false;
+  connected: boolean = false;
+  connecting: boolean = false;
+  gen: number = 0; // HjProtoGen
+  deviceName: string = '';
+  deviceId: string = '';
+  statusText: string = '未连接';
+  errorText: string = '';
+  servicesText: string = '';
+  rssi: number = 0;
+
+  // 设备信息
+  firmwareMajor: number = -1;
+  firmwareMinor: number = -1;
+  ic: number = -1;
+  serial: string = '';
+  battery: number = -1;
+  connInterval: number = -1;
+  connLatency: number = -1;
+  connTimeout: number = -1;
+  padType: number = -1;
+  connectType: number = -1;
+  imageAbi: string = '';
+
+  /** 能力矩阵 */
+  capability: DeviceCapability = new DeviceCapability();
+  /** 逍遥模式状态 */
+  xyAvailable: boolean = false;
+  xySpace: number = -1;
+  xyRecoilCur: number = -1;
+  xyRecoilParam: string = '';
+
+  firmwareText(): string {
+    return this.firmwareMajor < 0 ? '未知' : `${this.firmwareMajor}.${this.firmwareMinor}`;
+  }
+
+  protoText(): string {
+    if (this.gen === HjProtoGen.V2) {
+      return 'V2（0xFFF0）';
+    }
+    if (this.gen === HjProtoGen.V1) {
+      return 'V1（0xFF00）';
+    }
+    return '-';
+  }
+}
+
+/** 输入事件行（保留给页面渲染） */
+export class InputRow {
+  ts: number = 0;
+  kind: number = 0; // 0=状态 1=按键 2=原始帧 3=错误
+  text: string = '';
+}
+
+/** 页面订阅器 */
+export class HjListener {
+  onState: (s: ConnSnapshot) => void = () => {
+  };
+  onEvent: (ev: HjInputEvent) => void = () => {
+  };
+  onXiaoyao: (st: XyStatus) => void = () => {
+  };
+  onInput: (row: InputRow) => void = () => {
+  };
+  onScan: (items: Array<HjScanItem>) => void = () => {
+  };
+  onError: (msg: string) => void = () => {
+  };
+}
+
+export class HjSession {
+  private static instance: HjSession | undefined = undefined;
+
+  static get(): HjSession {
+    if (HjSession.instance === undefined) {
+      HjSession.instance = new HjSession();
+    }
+    return HjSession.instance;
+  }
+
+  private ble: HjBleCentral = HjBleCentral.get();
+  private state: ConnSnapshot = new ConnSnapshot();
+  private listeners: Array<HjListener> = [];
+  private inputs: Array<InputRow> = [];
+  private scanning: boolean = false;
+  private scanItems: Array<HjScanItem> = [];
+  private initialized: boolean = false;
+
+  /** 自动重连配置 */
+  autoReconnect: boolean = true;
+  private reconnectAttempts: number = 0;
+  /** 用户主动断开：不触发自动重连 */
+  private manualDisconnect: boolean = false;
+  private reconnectTimer: number = -1;
+
+  private static readonly MAX_INPUT: number = 400;
+
+  /** 应用启动时调用一次：把 BLE 回调接到中枢 */
+  init(): void {
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+    const hooks: HjBleHooks = new HjBleHooks();
+    hooks.onScan = (items: Array<HjScanItem>): void => {
+      this.scanItems = items;
+      for (let i = 0; i < this.listeners.length; i++) {
+        this.listeners[i].onScan(items);
+      }
+    };
+    hooks.onStateChange = (text: string): void => {
+      this.state.statusText = text;
+      AppLog.info('conn', text);
+      this.pushInput(0, text);
+      this.emitState();
+    };
+    hooks.onConnected = (gen: HjProtoGen): void => {
+      this.state.connected = true;
+      this.state.connecting = false;
+      this.state.gen = gen;
+      this.reconnectAttempts = 0;
+      const model: HjModelInfo = HjDeviceName.toModel(this.state.deviceName);
+      this.state.capability = DeviceCapabilities.of(model);
+      AppLog.info('conn', `已连接：${this.state.deviceName} 协议=${gen === HjProtoGen.V2 ? 'V2' : 'V1'} 型号=${this.state.capability.label}`);
+      // 连接期间申请蓝牙长时任务，降低后台被系统回收的概率
+      KeepAlive.start();
+      this.emitState();
+    };
+    hooks.onDisconnected = (): void => {
+      this.state.connected = false;
+      this.state.connecting = false;
+      this.state.gen = 0;
+      KeepAlive.stop();
+      this.emitState();
+      this.scheduleReconnect();
+    };
+    hooks.onServices = (desc: string): void => {
+      this.state.servicesText = desc;
+      this.emitState();
+    };
+    hooks.onRaw = (uuid: string, hex: string): void => {
+      AppLog.debug('gatt', `RAW ${uuid.substring(4, 8)} ${hex}`);
+    };
+    hooks.onFrame = (frame: HjFrame, hex: string): void => {
+      AppLog.debug('protocol', `帧 cmd=${frame.cmd}(0x${frame.cmd.toString(16).toUpperCase()}) ${hex}`);
+      this.pushInput(2, `帧 cmd=${frame.cmd} ${hex}`);
+    };
+    hooks.onEvent = (ev: HjInputEvent): void => {
+      const text: string = HjSession.describeEvent(ev);
+      this.pushInput(1, text);
+      for (let i = 0; i < this.listeners.length; i++) {
+        try {
+          this.listeners[i].onEvent(ev);
+        } catch (e) {
+          AppLog.warn('ui', '输入事件回调异常');
+        }
+      }
+    };
+    hooks.onInfo = (info: HjDeviceInfo): void => {
+      this.state.firmwareMajor = info.firmwareMajor;
+      this.state.firmwareMinor = info.firmwareMinor;
+      this.state.ic = info.ic;
+      this.state.serial = info.serial;
+      this.state.battery = info.battery;
+      this.state.connInterval = info.connInterval;
+      this.state.connLatency = info.connLatency;
+      this.state.connTimeout = info.connTimeout;
+      this.state.padType = info.padType;
+      this.state.connectType = info.connectType;
+      this.state.imageAbi = info.imageAbi;
+      this.emitState();
+    };
+    hooks.onRssi = (rssi: number): void => {
+      this.state.rssi = rssi;
+      this.emitState();
+    };
+    hooks.onXiaoyao = (st: XyStatus): void => {
+      this.state.xyAvailable = st.available;
+      this.state.xySpace = st.space;
+      this.state.xyRecoilCur = st.recoilCur;
+      this.state.xyRecoilParam = st.recoilParam;
+      for (let i = 0; i < this.listeners.length; i++) {
+        try {
+          this.listeners[i].onXiaoyao(st);
+        } catch (e) {
+          AppLog.warn('ui', '逍遥状态回调异常');
+        }
+      }
+      this.emitState();
+    };
+    hooks.onError = (msg: string): void => {
+      this.state.connecting = false;
+      this.state.errorText = msg;
+      AppLog.error('ble', msg);
+      this.pushInput(3, msg);
+      for (let i = 0; i < this.listeners.length; i++) {
+        this.listeners[i].onError(msg);
+      }
+      this.emitState();
+    };
+    this.ble.setHooks(hooks);
+  }
+
+  // ---------------- 订阅 ----------------
+
+  addListener(l: HjListener): void {
+    this.listeners.push(l);
+  }
+
+  removeListener(l: HjListener): void {
+    const idx: number = this.listeners.indexOf(l);
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+
+  private emitState(): void {
+    const snap: ConnSnapshot = this.snapshot();
+    for (let i = 0; i < this.listeners.length; i++) {
+      try {
+        this.listeners[i].onState(snap);
+      } catch (e) {
+        AppLog.warn('ui', '状态回调异常');
+      }
+    }
+  }
+
+  snapshot(): ConnSnapshot {
+    const s: ConnSnapshot = new ConnSnapshot();
+    s.scanning = this.state.scanning;
+    s.connected = this.state.connected;
+    s.connecting = this.state.connecting;
+    s.gen = this.state.gen;
+    s.deviceName = this.state.deviceName;
+    s.deviceId = this.state.deviceId;
+    s.statusText = this.state.statusText;
+    s.errorText = this.state.errorText;
+    s.servicesText = this.state.servicesText;
+    s.rssi = this.state.rssi;
+    s.firmwareMajor = this.state.firmwareMajor;
+    s.firmwareMinor = this.state.firmwareMinor;
+    s.ic = this.state.ic;
+    s.serial = this.state.serial;
+    s.battery = this.state.battery;
+    s.connInterval = this.state.connInterval;
+    s.connLatency = this.state.connLatency;
+    s.connTimeout = this.state.connTimeout;
+    s.padType = this.state.padType;
+    s.connectType = this.state.connectType;
+    s.imageAbi = this.state.imageAbi;
+    s.capability = this.state.capability;
+    s.xyAvailable = this.state.xyAvailable;
+    s.xySpace = this.state.xySpace;
+    s.xyRecoilCur = this.state.xyRecoilCur;
+    s.xyRecoilParam = this.state.xyRecoilParam;
+    return s;
+  }
+
+  get scanResult(): Array<HjScanItem> {
+    return this.scanItems;
+  }
+
+  recentInputs(): Array<InputRow> {
+    return this.inputs.slice();
+  }
+
+  clearInputs(): void {
+    this.inputs = [];
+  }
+
+  private pushInput(kind: number, text: string): void {
+    const row: InputRow = new InputRow();
+    row.ts = Date.now();
+    row.kind = kind;
+    row.text = text;
+    this.inputs.push(row);
+    if (this.inputs.length > HjSession.MAX_INPUT) {
+      this.inputs.splice(0, this.inputs.length - HjSession.MAX_INPUT);
+    }
+    for (let i = 0; i < this.listeners.length; i++) {
+      try {
+        this.listeners[i].onInput(row);
+      } catch (e) {
+        // 忽略单页异常
+      }
+    }
+  }
+
+  static describeEvent(ev: HjInputEvent): string {
+    switch (ev.kind) {
+      case HjEventKind.KEY:
+        return `按键 ${HjKeyCode.nameOf(ev.code)} ${ev.action === 1 ? '↓' : '↑'}（原始 ${ev.raw}）`;
+      case HjEventKind.MOUSE_MOVE:
+        return `鼠标位移 dx=${ev.x} dy=${ev.y}`;
+      case HjEventKind.MOUSE_WHEEL:
+        return `滚轮 ${ev.wheel}`;
+      case HjEventKind.JOYSTICK:
+        return `摇杆 x=${ev.x} y=${ev.y}`;
+      case HjEventKind.PAD_ABS:
+        return `触摸板 ${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
+      case HjEventKind.PAD_ACTION:
+        return ev.action === 1 ? '触摸板按下' : '触摸板抬起';
+      default:
+        return ev.desc;
+    }
+  }
+
+  // ---------------- 操作（转调 BLE） ----------------
+
+  async scan(): Promise<void> {
+    if (this.scanning) {
+      return;
+    }
+    this.scanning = true;
+    this.state.scanning = true;
+    this.emitState();
+    await this.ble.startScan();
+  }
+
+  stopScan(): void {
+    this.scanning = false;
+    this.state.scanning = false;
+    this.ble.stopScan();
+    this.emitState();
+  }
+
+  async connect(deviceId: string, name: string): Promise<void> {
+    this.stopScan();
+    this.cancelReconnect();
+    this.reconnectAttempts = 0;
+    this.manualDisconnect = false;
+    this.state.deviceId = deviceId;
+    this.state.deviceName = name;
+    this.state.connecting = true;
+    this.state.errorText = '';
+    this.state.serial = '';
+    this.state.firmwareMajor = -1;
+    this.state.firmwareMinor = -1;
+    this.state.ic = -1;
+    this.state.battery = -1;
+    this.emitState();
+    await this.ble.connect(deviceId, name);
+  }
+
+  disconnect(): void {
+    this.manualDisconnect = true;
+    this.cancelReconnect();
+    this.ble.disconnect();
+  }
+
+  async setConnectType(type: number): Promise<void> {
+    await this.ble.setConnectType(type);
+  }
+
+  async setPadType(type: number): Promise<void> {
+    await this.ble.setPadType(type);
+  }
+
+  async requestKeymap(slot: number): Promise<void> {
+    await this.ble.requestKeymap(slot);
+  }
+
+  async refreshInfo(): Promise<void> {
+    await this.ble.queryFirmwareInfo();
+    await this.ble.querySerial();
+    await this.ble.requestConnParams();
+    await this.ble.readRssi();
+  }
+
+  // ---------------- 逍遥模式 ----------------
+
+  xiaoyaoAvailable(): boolean {
+    return this.ble.xiaoyaoAvailable();
+  }
+
+  xiaoyaoStatus(): XyStatus {
+    return this.ble.xiaoyaoStatus;
+  }
+
+  async readDeviceMap(slot: number): Promise<Uint8Array> {
+    return await this.ble.readXiaoyaoMap(slot);
+  }
+
+  async writeDeviceConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
+    return await this.ble.writeXiaoyaoConfig(blob, support);
+  }
+
+  /** 读取写尾包 support（0x2011，4 字节） */
+  async readDeviceSupport(): Promise<Uint8Array> {
+    return await this.ble.readXiaoyaoRecoil();
+  }
+
+  async refreshXiaoyaoStatus(): Promise<void> {
+    await this.ble.probeXiaoyao();
+  }
+
+  runDemo(): number {
+    return this.ble.runDemo();
+  }
+
+  // ---------------- 自动重连 ----------------
+
+  private scheduleReconnect(): void {
+    if (this.manualDisconnect || !this.autoReconnect || this.state.deviceId.length === 0) {
+      return;
+    }
+    if (this.reconnectAttempts >= 3) {
+      AppLog.warn('conn', '自动重连已停止（连续 3 次失败），可手动重连');
+      return;
+    }
+    this.reconnectAttempts++;
+    this.cancelReconnect();
+    this.reconnectTimer = setTimeout(() => {
+      AppLog.info('conn', `自动重连（第 ${this.reconnectAttempts} 次）`);
+      this.connect(this.state.deviceId, this.state.deviceName);
+    }, 2000);
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer !== -1) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = -1;
+    }
+  }
+}

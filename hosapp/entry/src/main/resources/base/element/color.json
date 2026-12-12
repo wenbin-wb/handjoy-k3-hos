@@ -1,0 +1,72 @@
+{
+  "color": [
+    {
+      "name": "bg_page",
+      "value": "#F5F6F8"
+    },
+    {
+      "name": "bg_card",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "bg_card_alt",
+      "value": "#F0F2F5"
+    },
+    {
+      "name": "bg_nav",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "text_primary",
+      "value": "#1A1C21"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#5F6672"
+    },
+    {
+      "name": "text_tertiary",
+      "value": "#8B919C"
+    },
+    {
+      "name": "brand",
+      "value": "#1E64D6"
+    },
+    {
+      "name": "brand_soft",
+      "value": "#E6EFFC"
+    },
+    {
+      "name": "success",
+      "value": "#1F9254"
+    },
+    {
+      "name": "warning",
+      "value": "#B26A00"
+    },
+    {
+      "name": "danger",
+      "value": "#C4342B"
+    },
+    {
+      "name": "divider",
+      "value": "#E4E7EC"
+    },
+    {
+      "name": "chip_bg",
+      "value": "#EEF1F5"
+    },
+    {
+      "name": "btn_secondary_bg",
+      "value": "#E9EDF3"
+    },
+    {
+      "name": "overlay_scrim",
+      "value": "#66000000"
+    },
+    {
+      "name": "start_window_background",
+      "value": "#F5F6F8"
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { AppConst, StoreKey } from '../common/AppConst';
+import { AppLog } from '../common/AppLog';
+import { HjSession } from '../ble/HjSession';
+import { KeepAlive } from '../service/KeepAlive';
+import { SettingsStore } from '../common/SettingsStore';
+import { BreakpointUtil } from '../common/BreakpointUtil';
+
+export default class EntryAbility extends UIAbility {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    AppLog.info('ui', `应用启动 v${AppConst.APP_VERSION}`);
+    HjSession.get().init();
+    KeepAlive.init(this.context);
+    SettingsStore.init(this.context);
+    // 颜色模式跟随系统（用户可在设置页强制浅色/深色）
+    const mode: number = SettingsStore.getColorMode();
+    try {
+      if (mode === 0) {
+        this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+      } else if (mode === 1) {
+        this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
+      } else {
+        this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+      }
+    } catch (err) {
+      AppLog.warn('ui', '设置颜色模式失败');
+    }
+    HjSession.get().autoReconnect = SettingsStore.getAutoReconnect();
+    // 开发者选项：布局档位覆盖（-1 表示跟随窗口）
+    BreakpointUtil.setOverride(SettingsStore.getLayoutOverride());
+  }
+
+  onDestroy(): void {
+    AppLog.info('ui', 'Ability onDestroy');
+    KeepAlive.stop();
+  }
+
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    windowStage.loadContent('pages/Index', (err: BusinessError) => {
+      if (err.code) {
+        AppLog.error('ui', `加载首页失败：${err.code}`);
+        return;
+      }
+      AppLog.info('ui', '首页加载完成');
+    });
+  }
+
+  onWindowStageDestroy(): void {
+    AppLog.info('ui', '窗口销毁');
+  }
+
+  onForeground(): void {
+  }
+
+  onBackground(): void {
+    AppLog.info('ui', '应用进入后台');
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    AppLog.info('ui', '系统配置变化（语言/深浅色等）');
+  }
+}

@@ -1,0 +1,308 @@
+/**
+ * 映射预置页：内置预设浏览 + 原版 .d 文本导入解析 + 导出。
+ * 数据层：mapping/PresetLibrary + PresetCodec（由独立模块提供，页面只负责展示与交互）。
+ * 说明：鸿蒙端无法注入触摸，这里提供「配置数据可读、可校验、可导出」能力，便于与原安卓版配置互通。
+ */
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { resourceManager } from '@kit.LocalizationKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { PresetCodec } from '../mapping/PresetCodec';
+import { MappingKey, MappingPreset, PresetParseResult, MappingConst } from '../mapping/MappingTypes';
+import { PresetLibrary, PresetMeta } from '../mapping/PresetLibrary';
+import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
+import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+
+@Component
+export struct PresetPage {
+  @State tier: number = ScreenTier.COMPACT;
+  @State metas: Array<PresetMeta> = [];
+  @State selected: number = -1;
+  @State detailTitle: string = '';
+  @State detailGame: string = '';
+  @State detailDevice: number = 0;
+  @State detailRatio: string = '';
+  @State detailKeys: Array<MappingKey> = [];
+  @State detailJson: string = '';
+  @State detailError: string = '';
+  @State importText: string = '';
+  @State importResult: string = '';
+  @State loading: boolean = false;
+
+  aboutToAppear(): void {
+    this.tier = BreakpointUtil.tier(this.getUIContext());
+    this.loadList();
+  }
+
+  private rm(): resourceManager.ResourceManager {
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    return ctx.resourceManager;
+  }
+
+  private async loadList(): Promise<void> {
+    this.loading = true;
+    try {
+      this.metas = await PresetLibrary.listBuiltin(this.rm());
+    } catch (e) {
+      this.detailError = `读取内置预设失败：${(e as BusinessError).code}`;
+    }
+    this.loading = false;
+    if (this.metas.length > 0 && this.selected < 0) {
+      await this.selectIndex(0);
+    }
+  }
+
+  private async selectIndex(idx: number): Promise<void> {
+    if (idx < 0 || idx >= this.metas.length) {
+      return;
+    }
+    this.selected = idx;
+    const meta: PresetMeta = this.metas[idx];
+    const r: PresetParseResult = await PresetLibrary.loadBuiltin(this.rm(), meta.name);
+    if (!r.ok) {
+      this.detailError = r.error;
+      this.detailKeys = [];
+      return;
+    }
+    this.detailError = '';
+    this.detailTitle = r.preset.title.length > 0 ? r.preset.title : meta.name;
+    this.detailGame = r.preset.game;
+    this.detailDevice = r.preset.device;
+    this.detailRatio = r.preset.ratio;
+    this.detailKeys = r.preset.keys;
+    this.detailJson = r.preset.rawJson;
+  }
+
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: BreakpointUtil.gutter(this.tier) }) {
+          this.listCard()
+          this.detailCard()
+          this.importCard()
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
+        .padding({
+          left: BreakpointUtil.pagePadding(this.tier),
+          right: BreakpointUtil.pagePadding(this.tier),
+          top: 8,
+          bottom: 24
+        })
+      }
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .height('100%')
+      .align(Alignment.Top)
+    }
+    .title($r('app.string.nav_preset'))
+    .backgroundColor($r('app.color.bg_page'))
+  }
+
+  @Builder
+  listCard(): void {
+    SectionCard({ title: '内置预置', subtitle: `${this.metas.length} 个` }) {
+      Column({ space: 6 }) {
+        Text('来自原版 APK 的出厂预设，坐标系为 5760×3240 虚拟空间（未换算）。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+        if (this.metas.length === 0) {
+          EmptyTip(this.loading ? '正在读取…' : '没有可用的内置预设')
+        } else {
+          ForEach(this.metas, (meta: PresetMeta, idx: number) => {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(meta.title.length > 0 ? meta.title : meta.name)
+                  .fontSize(13)
+                  .fontColor($r('app.color.text_primary'))
+                Text(`${meta.game} · ${meta.keyCount} 键`)
+                  .fontSize(10)
+                  .fontColor($r('app.color.text_tertiary'))
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              StatusChip(this.selected === idx ? '当前' : '查看', this.selected === idx ? 1 : 0)
+            }
+            .width('100%')
+            .padding({ top: 8, bottom: 8 })
+            .onClick(() => {
+              this.selectIndex(idx);
+            })
+            .accessibilityText(`预设 ${meta.title}，${meta.keyCount} 个键位`)
+            Divider().color($r('app.color.divider'))
+          }, (meta: PresetMeta, idx: number) => `${idx}-${meta.name}`)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  detailCard(): void {
+    SectionCard({ title: '预置详情', subtitle: this.detailTitle }) {
+      Column({ space: 6 }) {
+        if (this.detailError.length > 0) {
+          Text(this.detailError)
+            .fontSize(11)
+            .fontColor($r('app.color.danger'))
+            .width('100%')
+        } else if (this.detailKeys.length === 0) {
+          EmptyTip(this.loading ? '正在读取…' : '没有可用的内置预设')
+        } else {
+          InfoRow('游戏包名', this.detailGame)
+          InfoRow('适用型号号段', `${this.detailDevice}`)
+          InfoRow('宽高比', this.detailRatio)
+          InfoRow('键位数量', `${this.detailKeys.length}`)
+          InfoRow('虚拟坐标系', `${MappingConst.VIRTUAL_WIDTH} × ${MappingConst.VIRTUAL_HEIGHT}`)
+          Divider().color($r('app.color.divider'))
+          List({ space: 2 }) {
+            ForEach(this.detailKeys, (k: MappingKey) => {
+              ListItem() {
+                Row({ space: 8 }) {
+                  Text(`#${k.id}`)
+                    .fontSize(10)
+                    .fontColor($r('app.color.text_tertiary'))
+                    .width(36)
+                  Text(PresetCodec.keyDisplayName(k.keyRaw))
+                    .fontSize(11)
+                    .fontColor($r('app.color.text_primary'))
+                    .layoutWeight(1)
+                  Text(`type ${k.type}`)
+                    .fontSize(10)
+                    .fontColor($r('app.color.text_tertiary'))
+                    .width(52)
+                  Text(`${k.x},${k.y}`)
+                    .fontSize(10)
+                    .fontColor($r('app.color.text_secondary'))
+                    .width(88)
+                    .textAlign(TextAlign.End)
+                }
+                .width('100%')
+                .padding({ top: 3, bottom: 3 })
+              }
+            }, (k: MappingKey, idx: number) => `${idx}-${k.id}-${k.keyRaw}`)
+          }
+          .height(200)
+          .scrollBar(BarState.Auto)
+
+          Row({ space: 10 }) {
+            ActionTile({
+              title: '复制为 .d 文本',
+              desc: '与原版配置格式互通',
+              onTap: (): void => {
+                this.exportSelected();
+              }
+            })
+              .layoutWeight(1)
+            ActionTile({
+              title: '复制原始 JSON',
+              desc: '便于比对与二次处理',
+              onTap: (): void => {
+                this.copyText(this.detailJson);
+              }
+            })
+              .layoutWeight(1)
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  importCard(): void {
+    SectionCard({ title: '导入解析', subtitle: '粘贴原版 .d 文本或纯 JSON' }) {
+      Column({ space: 8 }) {
+        TextArea({ text: this.importText, placeholder: '粘贴内容，例如：3/16:9/官方预设/{"keys":[...]}' })
+          .height(100)
+          .fontSize(11)
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+          .onChange((v: string) => {
+            this.importText = v;
+          })
+        Row({ space: 10 }) {
+          ActionTile({
+            title: '解析',
+            desc: '校验格式与坐标',
+            primary: true,
+            onTap: (): void => {
+              this.doImport();
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '清空',
+            desc: '清空输入与结果',
+            onTap: (): void => {
+              this.importText = '';
+              this.importResult = '';
+            }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        if (this.importResult.length > 0) {
+          Text(this.importResult)
+            .fontSize(11)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding(10)
+            .backgroundColor($r('app.color.bg_card_alt'))
+            .borderRadius($r('app.float.radius_chip'))
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  private doImport(): void {
+    const text: string = this.importText.trim();
+    if (text.length === 0) {
+      this.importResult = '请输入要解析的内容';
+      return;
+    }
+    const result: PresetParseResult = text.startsWith('{')
+      ? PresetCodec.parseJsonString('imported', text)
+      : PresetCodec.parseFileText(text);
+    if (!result.ok) {
+      this.importResult = `解析失败：${result.error}`;
+      return;
+    }
+    const warn: string = result.warnings.length > 0 ? `；警告 ${result.warnings.length} 条：${result.warnings[0]}` : '';
+    this.importResult =
+      `解析成功：${result.preset.title}（${result.preset.keys.length} 键，型号 ${result.preset.device}，比例 ${result.preset.ratio}）${warn}`;
+  }
+
+  private async exportSelected(): Promise<void> {
+    const preset: MappingPreset = new MappingPreset();
+    preset.device = this.detailDevice;
+    preset.ratio = this.detailRatio;
+    preset.title = this.detailTitle;
+    preset.game = this.detailGame;
+    preset.keys = this.detailKeys;
+    preset.rawJson = this.detailJson;
+    await this.copyText(PresetCodec.serialize(preset));
+  }
+
+  private async copyText(text: string): Promise<void> {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.toast('已复制到剪贴板');
+    } catch (e) {
+      this.toast(`复制失败：${(e as BusinessError).code}`);
+    }
+  }
+
+  private toast(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
+    } catch (e) {
+      // 忽略
+    }
+  }
+}

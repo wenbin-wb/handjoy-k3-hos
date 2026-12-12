@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Configuration and diagnostics for HandJoy keyboard/mouse"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Connect, configure and diagnose HandJoy keyboard/mouse"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "KeyMate"
+    },
+    {
+      "name": "reason_bluetooth",
+      "value": "Connect to HandJoy input devices and read their input data"
+    },
+    {
+      "name": "app_title",
+      "value": "HandJoy KeyMate"
+    },
+    {
+      "name": "nav_home",
+      "value": "Home"
+    },
+    {
+      "name": "nav_device",
+      "value": "Device"
+    },
+    {
+      "name": "nav_input",
+      "value": "Input Test"
+    },
+    {
+      "name": "nav_preset",
+      "value": "Presets"
+    },
+    {
+      "name": "nav_diagnose",
+      "value": "Diagnostics"
+    },
+    {
+      "name": "nav_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "privacy_title",
+      "value": "Privacy & Permissions"
+    },
+    {
+      "name": "privacy_agree",
+      "value": "Agree and continue"
+    },
+    {
+      "name": "privacy_exit",
+      "value": "Exit"
+    },
+    {
+      "name": "privacy_content",
+      "value": "This app uses Bluetooth only when you initiate it, to connect to HandJoy input devices and display their input, firmware and connection status for configuration and troubleshooting. All data stays on this device; nothing is uploaded and no personal data is collected."
+    },
+    {
+      "name": "nav_mapping",
+      "value": "Mapping"
+    }
+  ]
+}

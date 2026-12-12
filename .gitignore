@@ -1,0 +1,36 @@
+# ── 本仓库刻意不入库的内容（体积大 / 含本机凭据）──
+# 逆向输入与产物（137MB）：需要时从旧机器拷贝，或按 tools/README.md 重新反编译
+/re/
+/zhiwan.apk
+
+# 逆向工具二进制（145MB）：按 tools/README.md 下载
+/tools/jadx/
+/tools/*.jar
+
+# 本机签名配置（含绝对路径与 DevEco 加密口令）；仓库内保留无签名版本
+/hosapp/build-profile.local.json5
+
+# 构建产物（用本机证书签的，换机需重签）
+/dist/
+
+# 交接用的 git bundle
+/*.bundle
+
+# 通用忽略
+node_modules/
+oh_modules/
+local.properties
+.idea/
+**/build/
+**/.hvigor/
+.cxx/
+.clangd
+.clang-format
+.clang-tidy
+**/.test/
+.appanalyzer/
+*.log
+*.swp
+.DS_Store
+Thumbs.db
+

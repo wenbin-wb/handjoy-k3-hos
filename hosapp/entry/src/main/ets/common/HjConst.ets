@@ -1,0 +1,157 @@
+/**
+ * HandJoy 键鼠设备常量：GATT UUID、命令字、型号识别。
+ * 逆向依据：docs/01-ble-protocol.md（对应 APK 反编译 hjdevice/g.java、hjdevice/a.java）。
+ */
+
+/** GATT UUID（统一大写 128 位形式，便于大小写无关比较） */
+export class HjUuid {
+  static readonly BATT_SERVICE: string = '0000180F-0000-1000-8000-00805F9B34FB';
+  static readonly BATT_LEVEL: string = '00002A19-0000-1000-8000-00805F9B34FB';
+
+  /** V1：主服务 0xFF00，数据 0xFF01，命令 0xFF04，快速通道 0xFF02 */
+  static readonly V1_SERVICE: string = '0000FF00-0000-1000-8000-00805F9B34FB';
+  static readonly V1_DATA: string = '0000FF01-0000-1000-8000-00805F9B34FB';
+  static readonly V1_FAST: string = '0000FF02-0000-1000-8000-00805F9B34FB';
+  static readonly V1_CMD: string = '0000FF04-0000-1000-8000-00805F9B34FB';
+
+  /** V2：服务 0xFFF0 下的语义化特征值 */
+  static readonly V2_SERVICE: string = '0000FFF0-0000-1000-8000-00805F9B34FB';
+  static readonly V2_KEYMOTION: string = '0000FFF2-0000-1000-8000-00805F9B34FB';
+  static readonly V2_DATA: string = '0000FFF3-0000-1000-8000-00805F9B34FB';
+  static readonly V2_FWINFO: string = '0000FFF5-0000-1000-8000-00805F9B34FB';
+  static readonly V2_CONNTYPE: string = '0000FFF6-0000-1000-8000-00805F9B34FB';
+  static readonly V2_PHONETYPE: string = '0000FFF7-0000-1000-8000-00805F9B34FB';
+  static readonly V2_CONNPRM: string = '0000FFF9-0000-1000-8000-00805F9B34FB';
+  static readonly V2_SERIAL: string = '0000FFFC-0000-1000-8000-00805F9B34FB';
+
+  /** 自研 Chip559 OAD（固件升级） */
+  static readonly C559_OAD_SERVICE: string = 'F000FFD0-0451-4000-B000-000000000000';
+}
+
+/** 0x67 帧命令字（设备 -> App；App -> 设备的方向在注释中标注） */
+export enum HjCmd {
+  // --- 设备 -> App ---
+  HY_KEY = 254,             // 32 位按键位图（XOR 增量）
+  HY_MOUSE = 253,           // HY01 鼠标
+  HY_JOYSTICK = 252,        // HY 左摇杆
+  HY_PAD = 251,             // HY 触摸屏绝对坐标
+  NEW_KEY = 129,            // 新按键数据帧（32 位位图）
+  NEW_JOYSTICK = 130,       // 新摇杆数据帧（4×int16）
+  KEYBOARD = 215,           // 通用键盘数据帧
+  MOUSE = 214,              // 通用鼠标数据帧
+  KING_MERGE = 154,         // King1 鼠标+键盘合帧
+  KMAX_MERGE = 155,         // Kmax 鼠标+键盘合帧
+  PAD_TYPE = 190,           // 触摸板类型（双向）
+  PAD_RELATIVE = 189,       // 触摸板相对位移
+  PAD_ABSOLUTE = 191,       // 触摸板绝对坐标
+  HW_INFO = 220,            // 硬件信息（版本/IC/镜像）
+  SERIAL = 218,             // 序列号（双向：读）
+  SERIAL_SET = 224,         // 大厅设置序列号回包
+  CONNECT_TYPE = 221,       // 连接方式 BLE/HID（双向）
+  CONN_PARAM = 173,         // 请求连接参数（双向）
+  CONN_PARAM_QUERY = 174,   // 当前连接参数
+  MOUSE_CLOSE0 = 166,       // 关闭鼠标 000 数据
+  CJZC_GET = 151,           // 刺激战场键位获取
+  CJZC_BACK = 152           // 刺激战场键位回包
+}
+
+/** 连接模式（对应 cmd 221 的 payload 首字节） */
+export enum HjConnectType {
+  BLE = 0,
+  HID = 1
+}
+
+/** 触摸板工作模式（对应 cmd 190） */
+export enum HjPadType {
+  ABSOLUTE = 1,
+  RELATIVE = 2
+}
+
+/** 设备型号识别结果 */
+export class HjModelInfo {
+  name: string = '';
+  type: number = -1;
+  label: string = '';
+  /** 是否使用 V2（0xFFF0 服务）协议 */
+  isV2: boolean = false;
+}
+
+/** 设备名 -> 型号（依据 hjdevice/a.java:71-98 与 b.java:34-124） */
+export class HjDeviceName {
+  private static readonly TABLE: Array<Array<string>> = [
+    ['HANDJOY M2', '1', 'M2'],
+    ['HANDJOY NPRO', '2', 'nPro'],
+    ['HANDJOY PRO', '2', 'nPro'],
+    ['HANDJOYN', '2', 'nPro'],
+    ['HJ NPRO2', '2', 'nPro2'],
+    ['HJ KMAX', '3', 'Kmax'],
+    ['STK M', '3', 'Kmax'],
+    ['HJ D3', '3', 'D3'],
+    ['HJ D4', '3', 'D4'],
+    ['HJ TMAX', '4', 'Tmax'],
+    ['HY01', '5', 'HY01'],
+    ['HJ KING1', '6', 'King1'],
+    ['HJ K3', '6', 'K3'],
+    ['HSPRO', '7', 'HSPro'],
+    ['HJ XMAX', '8', 'Xmax'],
+    ['HJ NANO', '8', 'Nano'],
+    ['HANDJOY-X', '8', 'Xmax']
+  ];
+
+  /** 是否为 HandJoy 设备 */
+  static isHjDevice(name: string): boolean {
+    return HjDeviceName.matchType(name) !== -1;
+  }
+
+  /** 型号类型；-1 表示非 HandJoy 设备 */
+  static matchType(name: string): number {
+    if (!name) {
+      return -1;
+    }
+    const upper: string = name.toUpperCase().replace(/ /g, '');
+    for (let i = 0; i < HjDeviceName.TABLE.length; i++) {
+      const prefix: string = HjDeviceName.TABLE[i][0];
+      if (upper.startsWith(prefix)) {
+        return parseInt(HjDeviceName.TABLE[i][1], 10);
+      }
+    }
+    return -1;
+  }
+
+  /** 广播名以 HandJoy 开头但型号未识别（源实现返回 -1，这里只用于提示） */
+  static looksLikeHj(name: string): boolean {
+    return name !== undefined && name.length > 0 && name.toUpperCase().startsWith('HANDJOY');
+  }
+
+  static toModel(name: string): HjModelInfo {
+    const info = new HjModelInfo();
+    info.name = name;
+    info.type = HjDeviceName.matchType(name);
+    info.label = HjDeviceName.labelOf(name);
+    info.isV2 = HjDeviceName.isV2Name(name);
+    return info;
+  }
+
+  private static labelOf(name: string): string {
+    const upper: string = name.toUpperCase().replace(/ /g, '');
+    for (let i = 0; i < HjDeviceName.TABLE.length; i++) {
+      if (upper.startsWith(HjDeviceName.TABLE[i][0])) {
+        return HjDeviceName.TABLE[i][2];
+      }
+    }
+    return '未知型号';
+  }
+
+  /** OAD/DFU 模式（广播名带 U/D 后缀），或 V2 型号 */
+  static isV2Name(name: string): boolean {
+    const upper: string = name.toUpperCase();
+    // V2 特征：Kmax2 / D3 / K3 / King1 / Xmax / Nano / Tmax 的新固件；静态无法区分，
+    // 采用「探测到 0xFFF0 服务即视为 V2」的策略，此处仅做名称侧提示。
+    return upper.includes('V2');
+  }
+
+  /** OAD 升级模式判定：`HJ xxx Uabc` / `HJ xxx Dabc` */
+  static isOadMode(name: string): boolean {
+    return /^HJ \w+ +U[\da-fA-F]{3}$/.test(name) || /^HJ \w+ +D[\da-fA-F]{3}$/.test(name);
+  }
+}

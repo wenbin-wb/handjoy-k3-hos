@@ -1,0 +1,166 @@
+/**
+ * 通用 UI 组件。
+ * 规范：纯展示型小部件用全局 @Builder（性能优于自定义组件，符合 CodeLinter 建议）；
+ * 只有需要插槽（@BuilderParam）或复杂交互/状态的才用 @Component。
+ */
+
+/**
+ * 卡片容器（需要 @BuilderParam 插槽，必须为自定义组件）。
+ * 用法：SectionCard({ title: '标题' }) { ...内容... }
+ */
+@Component
+export struct SectionCard {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @BuilderParam content: () => void = this.emptyContent;
+
+  @Builder
+  emptyContent(): void {
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      if (this.title.length > 0) {
+        Row() {
+          Text(this.title)
+            .fontSize($r('app.float.font_card_title'))
+            .fontColor($r('app.color.text_primary'))
+            .fontWeight(FontWeight.Medium)
+          Blank()
+          if (this.subtitle.length > 0) {
+            Text(this.subtitle)
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_tertiary'))
+          }
+        }
+        .width('100%')
+      }
+      this.content()
+    }
+    .width('100%')
+    .padding($r('app.float.space_lg'))
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius($r('app.float.radius_card'))
+  }
+}
+
+/** 键值信息行（纯展示，用 Builder） */
+@Builder
+export function InfoRow(label: string, value: string, valueColor?: ResourceColor) {
+  Row() {
+    Text(label)
+      .fontSize($r('app.float.font_body'))
+      .fontColor($r('app.color.text_secondary'))
+    Blank()
+    Text(value)
+      .fontSize($r('app.float.font_body'))
+      .fontColor(valueColor === undefined ? $r('app.color.text_secondary') : valueColor)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .textAlign(TextAlign.End)
+      .layoutWeight(1)
+      .margin({ left: 12 })
+  }
+  .width('100%')
+  .constraintSize({ minHeight: 28 })
+  .accessibilityText(`${label}：${value}`)
+}
+
+/** 状态徽标（纯展示，用 Builder） */
+@Builder
+export function StatusChip(text: string, kind: number) {
+  Text(text)
+    .fontSize($r('app.float.font_caption'))
+    .fontColor(statusChipColor(kind))
+    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+    .backgroundColor($r('app.color.chip_bg'))
+    .borderRadius($r('app.float.radius_chip'))
+}
+
+/** 徽标前景色 */
+function statusChipColor(kind: number): ResourceColor {
+  if (kind === 1) {
+    return $r('app.color.success');
+  }
+  if (kind === 2) {
+    return $r('app.color.warning');
+  }
+  if (kind === 3) {
+    return $r('app.color.danger');
+  }
+  if (kind === 4) {
+    return $r('app.color.brand');
+  }
+  return $r('app.color.text_secondary');
+}
+
+/** 键帽（纯展示，用 Builder） */
+@Builder
+export function KeyCap(label: string, pressed: boolean, wide: boolean) {
+  Text(label)
+    .fontSize(11)
+    .fontColor(pressed ? Color.White : $r('app.color.text_primary'))
+    .textAlign(TextAlign.Center)
+    .width(wide ? 44 : 34)
+    .height(30)
+    .backgroundColor(pressed ? $r('app.color.brand') : $r('app.color.bg_card_alt'))
+    .borderRadius(6)
+    .accessibilityText(`${label} ${pressed ? '按下' : ''}`)
+}
+
+/**
+ * 操作块（含点击回调与启用态，属于交互组件，保留自定义组件；
+ * 调用方需要 layoutWeight 时自行包一层 Row/Column）。
+ */
+@Component
+export struct ActionTile {
+  @Prop title: string = '';
+  @Prop desc: string = '';
+  @Prop isEnabled: boolean = true;
+  @Prop primary: boolean = false;
+  onTap: () => void = () => {
+  };
+
+  build() {
+    Column({ space: 4 }) {
+      Text(this.title)
+        .fontSize(13)
+        .fontColor(this.primary && this.isEnabled ? Color.White : $r('app.color.text_primary'))
+        .fontWeight(FontWeight.Medium)
+      if (this.desc.length > 0) {
+        Text(this.desc)
+          .fontSize(10)
+          .fontColor(this.primary && this.isEnabled ? '#DCE9FF' : $r('app.color.text_tertiary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .constraintSize({ minHeight: 52 })
+    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+    .backgroundColor(this.primary && this.isEnabled ? $r('app.color.brand') : $r('app.color.bg_card_alt'))
+    .borderRadius($r('app.float.radius_button'))
+    .opacity(this.isEnabled ? 1 : 0.45)
+    .onClick(() => {
+      if (this.isEnabled) {
+        this.onTap();
+      }
+    })
+    .accessibilityText(this.title + (this.desc.length > 0 ? '，' + this.desc : ''))
+    .accessibilityLevel('yes')
+  }
+}
+
+/** 空状态提示（纯展示，用 Builder） */
+@Builder
+export function EmptyTip(text: string) {
+  Column() {
+    Text(text)
+      .fontSize($r('app.float.font_caption'))
+      .fontColor($r('app.color.text_tertiary'))
+      .textAlign(TextAlign.Center)
+  }
+  .width('100%')
+  .padding({ top: 18, bottom: 18 })
+}

@@ -1,0 +1,156 @@
+/**
+ * 本地设置持久化（@ohos.data.preferences）。
+ * 只保存本机设置与上次连接的设备地址，不做任何上传。
+ */
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { StoreKey } from './AppConst';
+import { AppLog } from './AppLog';
+
+export class SettingsStore {
+  private static store: preferences.Preferences | undefined = undefined;
+
+  static init(ctx: common.Context): void {
+    if (SettingsStore.store !== undefined) {
+      return;
+    }
+    try {
+      const options: preferences.Options = { name: StoreKey.PREF_FILE };
+      SettingsStore.store = preferences.getPreferencesSync(ctx, options);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.error('biz', `设置存储初始化失败：${err.code}`);
+    }
+  }
+
+  private static getBool(key: string, def: boolean): boolean {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return def;
+    }
+    try {
+      const v: preferences.ValueType = s.getSync(key, def);
+      return typeof v === 'boolean' ? v : def;
+    } catch (e) {
+      return def;
+    }
+  }
+
+  private static getStr(key: string, def: string): string {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return def;
+    }
+    try {
+      const v: preferences.ValueType = s.getSync(key, def);
+      return typeof v === 'string' ? v : def;
+    } catch (e) {
+      return def;
+    }
+  }
+
+  private static getNum(key: string, def: number): number {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return def;
+    }
+    try {
+      const v: preferences.ValueType = s.getSync(key, def);
+      return typeof v === 'number' ? v : def;
+    } catch (e) {
+      return def;
+    }
+  }
+
+  private static put(key: string, value: preferences.ValueType): void {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return;
+    }
+    try {
+      s.putSync(key, value);
+      s.flush().catch((e: BusinessError) => {
+        AppLog.warn('biz', `设置写入失败：${e.code}`);
+      });
+    } catch (e) {
+      AppLog.warn('biz', '设置写入异常');
+    }
+  }
+
+  // ---------------- 业务键 ----------------
+
+  static getPrivacyAgreed(): boolean {
+    return SettingsStore.getBool(StoreKey.PRIVACY_AGREED, false);
+  }
+
+  static setPrivacyAgreed(v: boolean): void {
+    SettingsStore.put(StoreKey.PRIVACY_AGREED, v);
+  }
+
+  static getAutoReconnect(): boolean {
+    return SettingsStore.getBool(StoreKey.AUTO_RECONNECT, true);
+  }
+
+  static setAutoReconnect(v: boolean): void {
+    SettingsStore.put(StoreKey.AUTO_RECONNECT, v);
+  }
+
+  static getKeepAlive(): boolean {
+    return SettingsStore.getBool(StoreKey.KEEP_ALIVE, true);
+  }
+
+  static setKeepAlive(v: boolean): void {
+    SettingsStore.put(StoreKey.KEEP_ALIVE, v);
+  }
+
+  /** 0 跟随系统 / 1 浅色 / 2 深色 */
+  static getColorMode(): number {
+    return SettingsStore.getNum(StoreKey.COLOR_MODE, 0);
+  }
+
+  static setColorMode(v: number): void {
+    SettingsStore.put(StoreKey.COLOR_MODE, v);
+  }
+
+
+  /** 布局档位覆盖：-1 跟随窗口（开发者选项） */
+  static getLayoutOverride(): number {
+    return SettingsStore.getNum(StoreKey.LAYOUT_OVERRIDE, -1);
+  }
+
+  static setLayoutOverride(v: number): void {
+    SettingsStore.put(StoreKey.LAYOUT_OVERRIDE, v);
+  }
+
+  /** 逍遥模式映射备份（十六进制字符串，空串表示无备份） */
+  static getXyBackup(slot: number): string {
+    return SettingsStore.getStr(slot === 2 ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, '');
+  }
+
+  static setXyBackup(slot: number, hex: string): void {
+    SettingsStore.put(slot === 2 ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, hex);
+  }
+
+  /** 写尾包 support（4 字节，来自 0x2011）备份 */
+  static getXySupport(slot: number): string {
+    return SettingsStore.getStr(slot === 2 ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, '');
+  }
+
+  static setXySupport(slot: number, hex: string): void {
+    SettingsStore.put(slot === 2 ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, hex);
+  }
+
+  static getLastDeviceId(): string {
+    return SettingsStore.getStr(StoreKey.LAST_DEVICE_ID, '');
+  }
+
+  static getLastDeviceName(): string {
+    return SettingsStore.getStr(StoreKey.LAST_DEVICE_NAME, '');
+  }
+
+  static saveLastDevice(id: string, name: string): void {
+    SettingsStore.put(StoreKey.LAST_DEVICE_ID, id);
+    SettingsStore.put(StoreKey.LAST_DEVICE_NAME, name);
+  }
+}

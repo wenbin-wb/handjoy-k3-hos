@@ -1,0 +1,333 @@
+/**
+ * 设置页：外观、连接行为、数据与隐私、关于。
+ * 规范：所有开关即时生效并持久化；危险操作二次确认；隐私声明可随时重看。
+ */
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { ConfigurationConstant } from '@kit.AbilityKit';
+import { HjSession } from '../ble/HjSession';
+import { KeepAlive } from '../service/KeepAlive';
+import { SettingsStore } from '../common/SettingsStore';
+import { AppConst } from '../common/AppConst';
+import { AppLog } from '../common/AppLog';
+import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
+import { SectionCard, InfoRow, ActionTile, StatusChip } from '../view/Widgets';
+
+@Component
+export struct SettingsPage {
+  @State tier: number = ScreenTier.COMPACT;
+  @State colorMode: number = 0;
+  @State autoReconnect: boolean = true;
+  @State keepAlive: boolean = true;
+  @State showPrivacy: boolean = false;
+  @State layoutOverride: number = -1;
+
+  aboutToAppear(): void {
+    this.tier = BreakpointUtil.tier(this.getUIContext());
+    this.colorMode = SettingsStore.getColorMode();
+    this.autoReconnect = SettingsStore.getAutoReconnect();
+    this.keepAlive = SettingsStore.getKeepAlive();
+    this.layoutOverride = SettingsStore.getLayoutOverride();
+    HjSession.get().autoReconnect = this.autoReconnect;
+    KeepAlive.setEnabled(this.keepAlive);
+  }
+
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: BreakpointUtil.gutter(this.tier) }) {
+          this.appearanceCard()
+          this.connectionCard()
+          this.dataCard()
+          this.developerCard()
+          this.aboutCard()
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
+        .padding({
+          left: BreakpointUtil.pagePadding(this.tier),
+          right: BreakpointUtil.pagePadding(this.tier),
+          top: 8,
+          bottom: 24
+        })
+      }
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .height('100%')
+      .align(Alignment.Top)
+    }
+    .title($r('app.string.nav_settings'))
+    .backgroundColor($r('app.color.bg_page'))
+  }
+
+  @Builder
+  appearanceCard(): void {
+    SectionCard({ title: '外观' }) {
+      Column({ space: 8 }) {
+        Text('颜色模式')
+          .fontSize($r('app.float.font_body'))
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        Row({ space: 8 }) {
+          ForEach([0, 1, 2], (mode: number) => {
+            Button(mode === 0 ? '跟随系统' : (mode === 1 ? '浅色' : '深色'))
+              .layoutWeight(1)
+              .height($r('app.float.touch_min'))
+              .fontSize(12)
+              .backgroundColor(this.colorMode === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+              .fontColor(this.colorMode === mode ? Color.White : $r('app.color.text_primary'))
+              .onClick(() => {
+                this.setColorMode(mode);
+              })
+              .accessibilityText(`颜色模式：${mode === 0 ? '跟随系统' : (mode === 1 ? '浅色' : '深色')}`)
+          }, (mode: number) => `cm-${mode}`)
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  connectionCard(): void {
+    SectionCard({ title: '连接行为' }) {
+      Column({ space: 4 }) {
+        Row() {
+          Column({ space: 2 }) {
+            Text('自动重连')
+              .fontSize($r('app.float.font_body'))
+              .fontColor($r('app.color.text_primary'))
+            Text('断连后自动尝试重连（最多 3 次）')
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.autoReconnect })
+            .onChange((on: boolean) => {
+              this.autoReconnect = on;
+              SettingsStore.setAutoReconnect(on);
+              HjSession.get().autoReconnect = on;
+            })
+            .accessibilityText('自动重连开关')
+        }
+        .width('100%')
+        .padding({ top: 4, bottom: 4 })
+
+        Divider().color($r('app.color.divider'))
+
+        Row() {
+          Column({ space: 2 }) {
+            Text('后台保活')
+              .fontSize($r('app.float.font_body'))
+              .fontColor($r('app.color.text_primary'))
+            Text('连接期间申请蓝牙长时任务，切到后台不轻易断开')
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.keepAlive })
+            .onChange((on: boolean) => {
+              this.keepAlive = on;
+              SettingsStore.setKeepAlive(on);
+              KeepAlive.setEnabled(on);
+              if (on) {
+                KeepAlive.start();
+              } else {
+                KeepAlive.stop();
+              }
+            })
+            .accessibilityText('后台保活开关')
+        }
+        .width('100%')
+        .padding({ top: 4, bottom: 4 })
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  dataCard(): void {
+    SectionCard({ title: '数据与隐私' }) {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          ActionTile({
+            title: '查看隐私说明',
+            desc: '本应用如何处理数据',
+            onTap: (): void => {
+              this.showPrivacy = !this.showPrivacy;
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '导出诊断日志',
+            desc: '复制到剪贴板',
+            onTap: (): void => {
+              this.copyLogs();
+            }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+
+        if (this.showPrivacy) {
+          Text($r('app.string.privacy_content'))
+            .fontSize(11)
+            .fontColor($r('app.color.text_secondary'))
+            .lineHeight(18)
+            .width('100%')
+            .padding(10)
+            .backgroundColor($r('app.color.bg_card_alt'))
+            .borderRadius($r('app.float.radius_chip'))
+        }
+
+        Divider().color($r('app.color.divider'))
+
+        Row() {
+          Text('重置本地设置')
+            .fontSize($r('app.float.font_body'))
+            .fontColor($r('app.color.danger'))
+          Blank()
+          Text('会清除隐私同意状态与全部偏好')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .width('100%')
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
+        .accessibilityText('重置本地设置，需要二次确认')
+        .onClick(() => {
+          this.confirmReset();
+        })
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  developerCard(): void {
+    SectionCard({ title: '开发者选项', subtitle: '布局调试' }) {
+      Column({ space: 8 }) {
+        Text('强制布局档位（用于在单一设备上验证手机/平板/2in1 版式；选择会保存，重启后仍生效）')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+        Row({ space: 8 }) {
+          ForEach([-1, 0, 1, 2], (mode: number) => {
+            Button(mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展')))
+              .layoutWeight(1)
+              .height($r('app.float.touch_min'))
+              .fontSize(12)
+              .accessibilityText(`布局档位：${mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展'))}`)
+              .backgroundColor(this.layoutOverride === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+              .fontColor(this.layoutOverride === mode ? Color.White : $r('app.color.text_primary'))
+              .onClick(() => {
+                this.layoutOverride = mode;
+                BreakpointUtil.setOverride(mode);
+                SettingsStore.setLayoutOverride(mode);
+                this.toast('已切换布局档位，重新进入页面生效');
+              })
+          }, (mode: number) => `lo-${mode}`)
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  aboutCard(): void {
+    SectionCard({ title: '关于' }) {
+      Column({ space: 6 }) {
+        InfoRow('应用版本', `v${AppConst.APP_VERSION}`)
+        InfoRow('系统 API', `${deviceInfo.sdkApiVersion}`)
+        InfoRow('设备型号', deviceInfo.productModel)
+        Divider().color($r('app.color.divider'))
+        Text('本应用为非官方维护工具，用于个人 HandJoy 键鼠设备的连接、配置与故障诊断，与设备厂商无隶属关系。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
+        Text('鸿蒙平台限制：第三方应用无法向其它应用注入触摸事件，故不提供「按键映射成游戏触摸」功能；请使用 HID 模式配合系统蓝牙使用设备。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
+      }
+      .width('100%')
+    }
+  }
+
+  /** 重置二次确认 */
+  private confirmReset(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '重置本地设置',
+        message: '将清除隐私同意状态、自动重连/保活开关与外观偏好，下次启动需重新同意隐私声明。是否继续？',
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '重置',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.doReset();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '重置确认弹窗失败');
+    }
+  }
+
+  private doReset(): void {
+    SettingsStore.setPrivacyAgreed(false);
+    SettingsStore.setAutoReconnect(true);
+    SettingsStore.setKeepAlive(true);
+    SettingsStore.setColorMode(0);
+    SettingsStore.setLayoutOverride(-1);
+    this.colorMode = 0;
+    this.autoReconnect = true;
+    this.keepAlive = true;
+    this.layoutOverride = -1;
+    this.toast('已重置，重新进入应用生效');
+  }
+
+  private setColorMode(mode: number): void {
+    this.colorMode = mode;
+    SettingsStore.setColorMode(mode);
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (mode === 0) {
+        ctx.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+      } else if (mode === 1) {
+        ctx.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
+      } else {
+        ctx.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+      }
+    } catch (e) {
+      AppLog.warn('ui', '切换颜色模式失败');
+    }
+  }
+
+  private async copyLogs(): Promise<void> {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, AppLog.exportText());
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.toast('日志已复制');
+    } catch (e) {
+      this.toast('复制失败');
+    }
+  }
+
+  private toast(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
+    } catch (e) {
+      // 忽略
+    }
+  }
+}
