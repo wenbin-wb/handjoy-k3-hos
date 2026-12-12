@@ -162,6 +162,18 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 ---
 
+## 5.1 GitHub 推送排障（本机实测）
+
+若 `git push` 报 `OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443`，而 `git ls-remote` 正常：
+
+```powershell
+# 本机可用的组合（代理 127.0.0.1:7897 + HTTP/1.1 + 关闭 Expect: 100-continue）
+git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
+    -c http.version=HTTP/1.1 -c http.extraHeader="Expect:" push origin main
+```
+
+原因：代理对大 POST 的 `Expect: 100-continue` 处理不兼容；关掉即可。拉取/克隆不受影响。
+
 ## 6. 接下来该做什么（建议顺序）
 
 | 优先级 | 任务 | 说明 |
