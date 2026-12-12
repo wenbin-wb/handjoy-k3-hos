@@ -43,6 +43,9 @@ export class ConnSnapshot {
   xySpace: number = -1;
   xyRecoilCur: number = -1;
   xyRecoilParam: string = '';
+  /** 最近一次键位槽回包：槽位与 7 个内部键码 */
+  cjzcSlot: number = 0;
+  cjzcKeys: Array<number> = [];
 
   firmwareText(): string {
     return this.firmwareMajor < 0 ? '未知' : `${this.firmwareMajor}.${this.firmwareMinor}`;
@@ -160,6 +163,11 @@ export class HjSession {
       this.pushInput(2, `帧 cmd=${frame.cmd} ${hex}`);
     };
     hooks.onEvent = (ev: HjInputEvent): void => {
+      if (ev.kind === HjEventKind.CJZC) {
+        this.state.cjzcSlot = ev.x;
+        this.state.cjzcKeys = ev.keyList.slice();
+        AppLog.info('protocol', `键位槽 ${ev.x} 回包：${ev.keyList.length} 键`);
+      }
       const text: string = HjSession.describeEvent(ev);
       this.pushInput(1, text);
       for (let i = 0; i < this.listeners.length; i++) {
@@ -267,6 +275,8 @@ export class HjSession {
     s.xySpace = this.state.xySpace;
     s.xyRecoilCur = this.state.xyRecoilCur;
     s.xyRecoilParam = this.state.xyRecoilParam;
+    s.cjzcSlot = this.state.cjzcSlot;
+    s.cjzcKeys = this.state.cjzcKeys.slice();
     return s;
   }
 
@@ -372,6 +382,11 @@ export class HjSession {
 
   async requestKeymap(slot: number): Promise<void> {
     await this.ble.requestKeymap(slot);
+  }
+
+  /** 写键位槽（7 个内部键码） */
+  async writeKeymap(slot: number, keys: Array<number>): Promise<void> {
+    await this.ble.writeCjzcKeymap(slot, keys);
   }
 
   async refreshInfo(): Promise<void> {

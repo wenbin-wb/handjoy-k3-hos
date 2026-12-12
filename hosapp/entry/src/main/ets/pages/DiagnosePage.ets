@@ -3,6 +3,7 @@
  * 自检不依赖真实硬件（构造帧→解析），用于验证协议实现；日志用于真机联调取证。
  */
 import { pasteboard } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession } from '../ble/HjSession';
@@ -10,6 +11,8 @@ import { HjSelfTest, SelfTestItem, SelfTestReport } from '../protocol/HjSelfTest
 import { runPresetSelfTest, runPresetLibrarySelfTest, PresetTestItem } from '../mapping/PresetSelfTest';
 import { runXiaoyaoSelfTest, XyTestItem } from '../protocol/XiaoyaoSelfTest';
 import { runXyBridgeTest, XyBridgeTestItem } from '../protocol/XyPresetBridgeTest';
+import { runMacroSelfTest, MacroTestItem } from '../protocol/MacroSelfTest';
+import { runEditSelfTest, EditTestItem } from '../protocol/EditSelfTest';
 import { resourceManager } from '@kit.LocalizationKit';
 import { common } from '@kit.AbilityKit';
 import { AppLog, LogEntry } from '../common/AppLog';
@@ -26,7 +29,10 @@ export struct DiagnosePage {
   @State presetItems: Array<PresetTestItem> = [];
   @State xyItems: Array<XyTestItem> = [];
   @State bridgeItems: Array<XyBridgeTestItem> = [];
+  @State macroItems: Array<MacroTestItem> = [];
+  @State editItems: Array<EditTestItem> = [];
   @State onlyError: boolean = false;
+  @State exportPath: string = '';
 
   private session: HjSession = HjSession.get();
   private refreshTimer: number = -1;
@@ -67,6 +73,8 @@ export struct DiagnosePage {
     this.runLibrarySelfTest();
     this.xyItems = runXiaoyaoSelfTest();
     this.bridgeItems = runXyBridgeTest();
+    this.macroItems = runMacroSelfTest();
+    this.editItems = runEditSelfTest();
   }
 
   /** 异步补充「内置预置资源可读性」自检 */
@@ -89,6 +97,8 @@ export struct DiagnosePage {
           this.presetTestCard()
           this.xiaoyaoTestCard()
           this.bridgeTestCard()
+          this.macroTestCard()
+          this.editTestCard()
           this.envCard()
           this.logCard()
         }
@@ -255,6 +265,68 @@ export struct DiagnosePage {
   }
 
   @Builder
+  macroTestCard(): void {
+    SectionCard({
+      title: '宏编码自检',
+      subtitle: `${this.macroItems.filter((i: MacroTestItem) => i.pass).length}/${this.macroItems.length}`
+    }) {
+      Column({ space: 3 }) {
+        if (this.macroItems.length === 0) {
+          EmptyTip('暂无自检项')
+        } else {
+          ForEach(this.macroItems, (item: MacroTestItem) => {
+            Row({ space: 8 }) {
+              Text(item.pass ? '✓' : '✗')
+                .fontSize(12)
+                .fontColor(item.pass ? $r('app.color.success') : $r('app.color.danger'))
+              Text(item.name)
+                .fontSize(10)
+                .fontColor($r('app.color.text_primary'))
+                .layoutWeight(1)
+              Text(item.pass ? '' : `${item.expected} ≠ ${item.actual}`)
+                .fontSize(9)
+                .fontColor($r('app.color.danger'))
+            }
+            .width('100%')
+          }, (item: MacroTestItem, idx: number) => `mc-${idx}-${item.name}`)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  editTestCard(): void {
+    SectionCard({
+      title: '映射编辑器自检',
+      subtitle: `${this.editItems.filter((i: EditTestItem) => i.pass).length}/${this.editItems.length}`
+    }) {
+      Column({ space: 3 }) {
+        if (this.editItems.length === 0) {
+          EmptyTip('暂无自检项')
+        } else {
+          ForEach(this.editItems, (item: EditTestItem) => {
+            Row({ space: 8 }) {
+              Text(item.pass ? '✓' : '✗')
+                .fontSize(12)
+                .fontColor(item.pass ? $r('app.color.success') : $r('app.color.danger'))
+              Text(item.name)
+                .fontSize(10)
+                .fontColor($r('app.color.text_primary'))
+                .layoutWeight(1)
+              Text(item.pass ? '' : `${item.expected} ≠ ${item.actual}`)
+                .fontSize(9)
+                .fontColor($r('app.color.danger'))
+            }
+            .width('100%')
+          }, (item: EditTestItem, idx: number) => `ed-${idx}-${item.name}`)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
   envCard(): void {
     SectionCard({ title: '环境信息' }) {
       Column({ space: 6 }) {
@@ -286,9 +358,20 @@ export struct DiagnosePage {
             .onClick(() => {
               this.copyLogs();
             })
+          Text('导出文件')
+            .fontSize(11)
+            .fontColor($r('app.color.brand'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.exportLogFile();
+            })
+            .accessibilityText('把诊断日志导出为文件，可用 hdc 取走')
           Text('清空')
             .fontSize(11)
             .fontColor($r('app.color.text_secondary'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               AppLog.clear();
               this.logs = [];
@@ -296,6 +379,13 @@ export struct DiagnosePage {
         }
         .width('100%')
 
+        if (this.exportPath.length > 0) {
+          Text(`已导出：${this.exportPath}`)
+            .fontSize(9)
+            .fontFamily('monospace')
+            .fontColor($r('app.color.success'))
+            .width('100%')
+        }
         if (this.filteredLogs().length === 0) {
           Text('暂无日志')
             .fontSize(11)
@@ -358,6 +448,29 @@ export struct DiagnosePage {
       return $r('app.color.warning');
     }
     return $r('app.color.text_tertiary');
+  }
+
+  /** 导出日志到应用沙箱（可用 hdc file recv 取走） */
+  private exportLogFile(): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const dir: string = `${ctx.filesDir}/logs`;
+      try {
+        fileIo.mkdirSync(dir, true);
+      } catch (e) {
+        // 目录已存在
+      }
+      const name: string = `hj-diag-${Date.now()}.log`;
+      const path: string = `${dir}/${name}`;
+      const f = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+      fileIo.writeSync(f.fd, AppLog.exportText());
+      fileIo.closeSync(f);
+      this.exportPath = path;
+      this.toast('已导出日志文件');
+      AppLog.info('biz', `诊断日志已导出：${path}`);
+    } catch (e) {
+      this.toast(`导出失败：${(e as BusinessError).code}`);
+    }
   }
 
   private async copyLogs(): Promise<void> {

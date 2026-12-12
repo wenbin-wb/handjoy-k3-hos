@@ -6,6 +6,7 @@ import { AppLog } from '../common/AppLog';
 import { HjSession } from '../ble/HjSession';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
+import { EditStore } from '../common/EditStore';
 import { BreakpointUtil } from '../common/BreakpointUtil';
 
 export default class EntryAbility extends UIAbility {
@@ -14,6 +15,7 @@ export default class EntryAbility extends UIAbility {
     HjSession.get().init();
     KeepAlive.init(this.context);
     SettingsStore.init(this.context);
+    EditStore.init(this.context.filesDir);
     // 颜色模式跟随系统（用户可在设置页强制浅色/深色）
     const mode: number = SettingsStore.getColorMode();
     try {

@@ -525,3 +525,106 @@ export class HjKeyCode {
     return m;
   }
 }
+
+/**
+ * CJCZ（刺激战场）键位槽的 page/code 编解码。
+ * 逆向依据：com/handjoy/utman/hjdevice/i.java:556-657。
+ * - K3（deviceType=6）与「King 系」使用表 a（`i.java#c()` + `a()`）
+ * - Kmax（deviceType=3）使用表 b（`i.java#d()` + `a()`）
+ */
+export class HjCjzcCode {
+  /** 内部键码 -> [page, code]；两套表都查，找不到返回 [255,255] */
+  static toPageCode(code: number, kingFamily: boolean): Array<number> {
+    const table: Map<number, Array<number>> = kingFamily ? HjCjzcCode.TABLE_KING : HjCjzcCode.TABLE_KMAX;
+    const hit: Array<number> | undefined = table.get(code);
+    return hit === undefined ? [255, 255] : hit;
+  }
+
+  /** [page, code] -> 内部键码；找不到返回 -999 */
+  static fromPageCode(page: number, code: number, kingFamily: boolean): number {
+    const table: Map<number, Array<number>> = kingFamily ? HjCjzcCode.TABLE_KING : HjCjzcCode.TABLE_KMAX;
+    let found: number = -999;
+    table.forEach((v: Array<number>, k: number) => {
+      if (v[0] === page && v[1] === code && found === -999) {
+        found = k;
+      }
+    });
+    return found;
+  }
+
+  /** 表 a：`i.java#c()` 的显式条目 + `a()` 的补充条目 */
+  private static readonly TABLE_KING: Map<number, Array<number>> = HjCjzcCode.buildKing();
+
+  /** 表 b：`i.java#d()` = 修饰键 + HID usage 反查 + `a()` 补充 */
+  private static readonly TABLE_KMAX: Map<number, Array<number>> = HjCjzcCode.buildKmax();
+
+  private static commonAdd(m: Map<number, Array<number>>): void {
+    m.set(25, [4, 1]);
+    m.set(26, [4, 2]);
+    m.set(27, [4, 4]);
+    m.set(34, [4, 8]);
+    m.set(35, [4, 16]);
+    m.set(36, [4, 32]);
+    m.set(37, [4, 64]);
+    m.set(38, [4, 128]);
+    m.set(28, [5, 1]);
+    m.set(29, [5, 255]);
+    m.set(10020, [7, 0]);
+  }
+
+  private static buildKing(): Map<number, Array<number>> {
+    const m: Map<number, Array<number>> = new Map<number, Array<number>>();
+    m.set(78, [0, 1]);
+    m.set(79, [0, 2]);
+    m.set(80, [0, 4]);
+    m.set(81, [0, 8]);
+    m.set(82, [0, 16]);
+    m.set(83, [0, 32]);
+    m.set(92, [1, 8]);
+    m.set(93, [1, 4]);
+    m.set(94, [1, 2]);
+    m.set(95, [1, 1]);
+    m.set(96, [0, 128]);
+    m.set(97, [0, 64]);
+    m.set(106, [1, 16]);
+    m.set(107, [1, 32]);
+    m.set(108, [1, 64]);
+    m.set(109, [1, 128]);
+    m.set(110, [2, 1]);
+    m.set(111, [2, 2]);
+    m.set(119, [2, 128]);
+    m.set(120, [2, 64]);
+    m.set(121, [2, 32]);
+    m.set(122, [2, 16]);
+    m.set(123, [2, 8]);
+    m.set(124, [2, 4]);
+    m.set(131, [3, 1]);
+    m.set(132, [3, 2]);
+    m.set(133, [3, 4]);
+    m.set(134, [3, 8]);
+    m.set(-999, [255, 255]);
+    HjCjzcCode.commonAdd(m);
+    return m;
+  }
+
+  private static buildKmax(): Map<number, Array<number>> {
+    const m: Map<number, Array<number>> = new Map<number, Array<number>>();
+    m.set(131, [1, 1]);
+    m.set(119, [1, 2]);
+    m.set(133, [1, 4]);
+    m.set(132, [1, 8]);
+    m.set(138, [1, 16]);
+    m.set(130, [1, 32]);
+    m.set(135, [1, 64]);
+    m.set(136, [1, 128]);
+    // i.java: for (i=0..127) { a2 = a(i+300); if != -999 → (0, i) }
+    for (let usage = 0; usage < 128; usage++) {
+      const code: number = HjKeyCode.normalize(usage + 300);
+      if (code !== K.KEY_ERROR && !m.has(code)) {
+        m.set(code, [0, usage]);
+      }
+    }
+    HjCjzcCode.commonAdd(m);
+    return m;
+  }
+}

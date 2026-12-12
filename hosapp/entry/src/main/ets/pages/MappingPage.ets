@@ -48,6 +48,7 @@ export struct MappingPage {
   @State gameId: number = 0;
   @State targetSlot: number = 1;
   @State presetError: string = '';
+  @State decodedSummary: string = '';
   @State backupAExists: boolean = false;
   @State backupMExists: boolean = false;
 
@@ -179,6 +180,15 @@ export struct MappingPage {
         }
         .width('100%')
 
+        if (this.decodedSummary.length > 0) {
+          Text(this.decodedSummary)
+            .fontSize(10)
+            .fontColor($r('app.color.brand'))
+            .width('100%')
+            .padding(8)
+            .backgroundColor($r('app.color.brand_soft'))
+            .borderRadius($r('app.float.radius_chip'))
+        }
         if (this.readResult.length > 0) {
           Text(this.readResult)
             .fontSize(10)
@@ -681,9 +691,13 @@ export struct MappingPage {
         return;
       }
       const rc: number = await this.session.writeDeviceConfig(blob, r.cfg.support);
-      this.writeResult = rc === 0
-        ? `预置「${item.name}」写入成功（${blob.length} 字节，槽位 ${this.targetSlot === 1 ? 'A' : 'M'}）`
-        : `写入失败，返回码 ${rc}`;
+      if (rc === 0) {
+        const verify: string = await this.verifyAfterWrite(this.targetSlot, blob);
+        this.writeResult =
+          `预置「${item.name}」写入成功（${blob.length} 字节，槽位 ${this.targetSlot === 1 ? 'A' : 'M'}）${verify}`;
+      } else {
+        this.writeResult = `写入失败，返回码 ${rc}`;
+      }
       AppLog.info('xy', `预置写入 ${item.name} 返回 ${rc}，长度 ${blob.length}`);
     } catch (e) {
       this.writeResult = `写入异常：${(e as BusinessError).code}`;
@@ -699,6 +713,38 @@ export struct MappingPage {
       return util.TextDecoder.create('utf-8').decodeToString(bytes);
     } catch (e) {
       return '';
+    }
+  }
+
+  /** 用编码器的解码器还原设备包内容，给用户一个可读摘要 */
+  private decodeSummary(bytes: Uint8Array): string {
+    try {
+      const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
+      const types: Map<number, number> = new Map<number, number>();
+      for (let i = 0; i < cfg.keys.length; i++) {
+        const t: number = cfg.keys[i].type;
+        types.set(t, (types.get(t) === undefined ? 1 : (types.get(t) as number) + 1));
+      }
+      let typeText: string = '';
+      types.forEach((count: number, type: number) => {
+        typeText += (typeText.length > 0 ? ' / ' : '') + `type${type}×${count}`;
+      });
+      const parts: Array<string> = [];
+      parts.push(`控件 ${cfg.keys.length} 个${typeText.length > 0 ? '（' + typeText + '）' : ''}`);
+      if (cfg.direction !== null) {
+        parts.push('方向盘 1');
+      }
+      if (cfg.mouse !== null) {
+        parts.push('鼠标控件 1');
+      }
+      if (cfg.motions.length > 0) {
+        parts.push(`摇杆 ${cfg.motions.length}`);
+      }
+      parts.push(`gameId=${cfg.gameId}`);
+      parts.push(`槽位=${cfg.slot}`);
+      return '设备内映射：' + parts.join('，');
+    } catch (e) {
+      return '解码失败（包结构可能不完整）';
     }
   }
 
@@ -760,6 +806,9 @@ export struct MappingPage {
       }
       if (valid.length === 0) {
         this.readResult = `槽位 ${slot} 回读成功：${bytes.length} 字节，已备份（含 support 尾）`;
+        this.decodedSummary = this.decodeSummary(bytes);
+      } else {
+        this.decodedSummary = '';
       }
       AppLog.info('xy', `回读槽位 ${slot} 成功 ${bytes.length} 字节`);
     } catch (e) {
@@ -821,6 +870,35 @@ export struct MappingPage {
     }
   }
 
+  /**
+   * 写入后自动回读并比对（真机验收的关键一步）。
+   * 返回追加文案：一致 / 不一致（差异字节数）/ 回读为空。
+   */
+  private async verifyAfterWrite(slot: number, expected: Uint8Array): Promise<string> {
+    try {
+      const back: Uint8Array = await this.session.readDeviceMap(slot);
+      if (back.length === 0) {
+        return '；写入后回读为空（设备可能未落盘）';
+      }
+      let diff: number = 0;
+      const n: number = Math.min(back.length, expected.length);
+      for (let i = 0; i < n; i++) {
+        if (back[i] !== expected[i]) {
+          diff++;
+        }
+      }
+      diff += Math.abs(back.length - expected.length);
+      if (diff === 0 && back.length === expected.length) {
+        AppLog.info('xy', `写入后回读一致（${back.length} 字节）`);
+        return '；回读比对：一致 ✅';
+      }
+      AppLog.warn('xy', `写入后回读不一致：差异 ${diff} 字节（写 ${expected.length} / 读 ${back.length}）`);
+      return `；回读比对：不一致（差异 ${diff} 字节，写 ${expected.length} / 读 ${back.length}）`;
+    } catch (e) {
+      return '；回读比对失败（可手动回读确认）';
+    }
+  }
+
   /** 备份里的 support 尾（4 字节），没有则全 0 */
   private supportOf(slot: number): Uint8Array {
     const hex: string = SettingsStore.getXySupport(slot);
@@ -847,7 +925,12 @@ export struct MappingPage {
     }
     try {
       const rc: number = await this.session.writeDeviceConfig(blob, new Uint8Array(4));
-      this.writeResult = rc === 0 ? `${label} 写入成功（${blob.length} 字节）` : `${label} 写入失败，返回码 ${rc}`;
+      if (rc === 0) {
+        const verify: string = await this.verifyAfterWrite(this.targetSlot, blob);
+        this.writeResult = `${label} 写入成功（${blob.length} 字节）${verify}`;
+      } else {
+        this.writeResult = `${label} 写入失败，返回码 ${rc}`;
+      }
       AppLog.info('xy', `${label} 返回 ${rc}`);
     } catch (e) {
       this.writeResult = `${label} 写入异常：${(e as BusinessError).code}`;
@@ -926,7 +1009,12 @@ export struct MappingPage {
     try {
       const support: Uint8Array = this.supportOf(slot);
       const rc: number = await this.session.writeDeviceConfig(blob, support);
-      this.writeResult = rc === 0 ? `槽位 ${slot} 写入成功（${blob.length} 字节）` : `写入失败，返回码 ${rc}`;
+      if (rc === 0) {
+        const verify: string = await this.verifyAfterWrite(slot, blob);
+        this.writeResult = `槽位 ${slot} 写入成功（${blob.length} 字节）${verify}`;
+      } else {
+        this.writeResult = `写入失败，返回码 ${rc}`;
+      }
       AppLog.info('xy', `写回槽位 ${slot} 返回 ${rc}`);
     } catch (e) {
       this.writeResult = `写入异常：${(e as BusinessError).code}`;

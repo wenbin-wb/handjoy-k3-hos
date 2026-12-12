@@ -635,15 +635,21 @@ export class HjBleCentral {
     return 0;
   }
 
-  /** 写入宏（对应 z1/abx.java + adl.a(byte[],long,byte)：通道 0x2100，头 [-1,len,chunks,index]） */
+  /**
+   * 写入宏（对应 z1/abx.java + z1/adl.java:129-166 的 `a(byte[],long,byte)`）：
+   *  通道 0x2100（adl.v）；头 [0xFF, 实际长度, 块数, 宏索引]（注意：长度用**实际字节数**，不是 块数*A）；
+   *  每块走同一个 `a(byte[],int)`（adl.java:240-256）：**若存在 0x2102（v3 服务）则块头为 [0xEF, 序号] 且块大小 16**，
+   *  否则才是不带块头的 70 字节块。
+   */
   async writeXiaoyaoMacro(bytes: Uint8Array, index: number): Promise<number> {
     if (this.xyRawChar === undefined) {
       return -4;
     }
-    const chunkSize: number = XyConst.CHUNK_LEGACY;
     if (bytes.length > 250) {
       return -3;
     }
+    const primary: boolean = this.xyCfgChar !== undefined;
+    const chunkSize: number = primary ? XyConst.CHUNK_PRIMARY : XyConst.CHUNK_LEGACY;
     const chunks: number = Math.floor((bytes.length - 1) / chunkSize) + 1;
     const head: Uint8Array = new Uint8Array([XyConst.HEAD_FF, bytes.length & 0xFF, chunks & 0xFF, index & 0xFF]);
     if (!await this.writeStrict(this.xyRawChar, head)) {
@@ -652,9 +658,19 @@ export class HjBleCentral {
     for (let i = 0; i < chunks; i++) {
       const from: number = chunkSize * i;
       const to: number = Math.min(chunkSize * (i + 1), bytes.length);
-      const buf: Uint8Array = new Uint8Array(to - from);
-      for (let k = from; k < to; k++) {
-        buf[k - from] = bytes[k];
+      let buf: Uint8Array;
+      if (primary) {
+        buf = new Uint8Array(chunkSize + 2);
+        buf[0] = XyConst.CHUNK_EF;
+        buf[1] = i & 0xFF;
+        for (let k = from; k < to; k++) {
+          buf[2 + k - from] = bytes[k];
+        }
+      } else {
+        buf = new Uint8Array(to - from);
+        for (let k = from; k < to; k++) {
+          buf[k - from] = bytes[k];
+        }
       }
       if (!await this.writeStrict(this.xyRawChar, buf)) {
         return -2;
@@ -880,6 +896,15 @@ export class HjBleCentral {
       return;
     }
     await this.writeFrame(HjFrameBuilder.requireSerial());
+  }
+
+  /** 写设备内 PUBG 键位槽（CMD 152；King 系用页表 a，Kmax 用页表 b） */
+  async writeCjzcKeymap(slot: number, keys: Array<number>): Promise<void> {
+    if (this.gen === HjProtoGen.V2) {
+      this.emitError('V2 设备协议内无键位槽写入命令');
+      return;
+    }
+    await this.writeFrame(HjFrameBuilder.cjzcWrite(slot, keys, this.parser.isCjzcKingFamily()));
   }
 
   /** 设置触摸板模式（仅 V1 有该命令） */

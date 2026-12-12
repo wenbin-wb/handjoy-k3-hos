@@ -1,0 +1,963 @@
+/**
+ * 映射编辑器（画布拖拽 + 属性面板 + 保存/加载 + 写入外设）。
+ *
+ * 数据层：protocol/EditModel + EditCodec（编辑器模型 ↔ 设备模型）、common/EditStore（本地保存）
+ * 写入：EditCodec.toXy → XiaoyaoCodec.encode → HjSession.writeDeviceConfig（写前自动备份 + 空间检查 + 写后回读比对）
+ */
+import { promptAction, display } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { resourceManager } from '@kit.LocalizationKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
+import { HjKeyCode } from '../protocol/HjKeyEvent';
+import { XyConfig, XyMotion, XyDirection } from '../protocol/XiaoyaoModel';
+import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
+import { XyConst } from '../common/XyUuids';
+import { EditControl, EditMapping } from '../protocol/EditModel';
+import { EditCodec, EditConst } from '../protocol/EditCodec';
+import { EditStore, EditedMappingMeta } from '../common/EditStore';
+import { SettingsStore } from '../common/SettingsStore';
+import { AppLog } from '../common/AppLog';
+import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
+import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+
+/** 类型下拉项 */
+class TypeOption {
+  label: string = '';
+  type: number = 1;
+
+  constructor(label: string, type: number) {
+    this.label = label;
+    this.type = type;
+  }
+}
+
+@Component
+export struct EditorPage {
+  @State tier: number = ScreenTier.COMPACT;
+  @State snap: ConnSnapshot = new ConnSnapshot();
+  @State mapping: EditMapping = EditCodec.blank();
+  @State selectedUid: string = '';
+  @State canvasW: number = 320;
+  @State canvasH: number = 180;
+  @State capturing: boolean = false;
+  @State status: string = '';
+  @State savedList: Array<EditedMappingMeta> = [];
+  @State presetNames: Array<string> = [];
+  @State presetIndex: number = -1;
+  @State saveName: string = 'my_map';
+  @State gameId: number = 0;
+  @State slot: number = 1;
+  @State renderTick: number = 0;
+  @State busy: boolean = false;
+
+  private session: HjSession = HjSession.get();
+  private listener: HjListener = new HjListener();
+  private static readonly TYPE_OPTIONS: Array<TypeOption> = EditorPage.buildTypes();
+  private static readonly DESIGN_W: number = 5760;
+  private static readonly DESIGN_H: number = 3240;
+
+  aboutToAppear(): void {
+    this.tier = BreakpointUtil.tier(this.getUIContext());
+    this.mapping = EditCodec.blank();
+    this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : 6;
+    this.listener.onState = (s: ConnSnapshot): void => {
+      this.snap = s;
+    };
+    this.listener.onEvent = (ev: HjInputEvent): void => {
+      this.handleInput(ev);
+    };
+    this.session.addListener(this.listener);
+    this.snap = this.session.snapshot();
+    this.loadSavedList();
+    this.loadPresetNames();
+  }
+
+  aboutToDisappear(): void {
+    this.session.removeListener(this.listener);
+  }
+
+  private static buildTypes(): Array<TypeOption> {
+    const list: Array<TypeOption> = [];
+    list.push(new TypeOption('普通点击(1)', 1));
+    list.push(new TypeOption('MOBA(3)', 3));
+    list.push(new TypeOption('连击(7)', 7));
+    list.push(new TypeOption('分身触点(8)', 8));
+    list.push(new TypeOption('一键两击(10)', 10));
+    list.push(new TypeOption('吃鸡视角(13)', 13));
+    list.push(new TypeOption('按下点击(17)', 17));
+    list.push(new TypeOption('辅助射击(20)', 20));
+    list.push(new TypeOption('按键宏(23)', 23));
+    return list;
+  }
+
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: BreakpointUtil.gutter(this.tier) }) {
+          this.toolbarCard()
+          this.canvasCard()
+          this.propertyCard()
+          this.listCard()
+          this.storageCard()
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
+        .padding({
+          left: BreakpointUtil.pagePadding(this.tier),
+          right: BreakpointUtil.pagePadding(this.tier),
+          top: 8,
+          bottom: 24
+        })
+      }
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .height('100%')
+      .align(Alignment.Top)
+    }
+    .title($r('app.string.nav_editor'))
+    .backgroundColor($r('app.color.bg_page'))
+  }
+
+  // ---------------- 工具栏 ----------------
+
+  @Builder
+  toolbarCard(): void {
+    SectionCard({ title: '映射编辑器', subtitle: EditCodec.summary(this.mapping) }) {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          ActionTile({
+            title: '新建空白',
+            desc: '从零开始',
+            onTap: (): void => {
+              this.mapping = EditCodec.blank();
+              this.selectedUid = '';
+              this.touch();
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: this.presetNames.length > 0 ? `预置：${this.presetNames[Math.max(0, this.presetIndex)]}` : '无预置',
+            desc: '点按切换，再点「导入」',
+            onTap: (): void => {
+              if (this.presetNames.length > 0) {
+                this.presetIndex = (this.presetIndex + 1) % this.presetNames.length;
+                this.status = `已选择预置：${this.presetNames[this.presetIndex]}`;
+              }
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '导入预置',
+            desc: '作为起点编辑',
+            isEnabled: this.presetIndex >= 0,
+            onTap: (): void => {
+              this.importPreset();
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '从设备回读',
+            desc: '读 A/M 后编辑',
+            isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
+            onTap: (): void => {
+              this.importFromDevice();
+            }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+
+        Row({ space: 10 }) {
+          ActionTile({
+            title: '写入设备',
+            desc: this.canWrite() ? '编码并写入外设' : '先修正校验问题',
+            primary: true,
+            isEnabled: this.canWrite() && !this.busy,
+            onTap: (): void => {
+              this.confirmWrite();
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '校验',
+            desc: '检查坐标/类型/半径',
+            onTap: (): void => {
+              this.doValidate();
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '添加控件',
+            desc: '在画布中心新增',
+            onTap: (): void => {
+              const c: EditControl = EditCodec.addControl(this.mapping, 1, 2880, 1620);
+              this.selectedUid = c.uid;
+              this.touch();
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '切换槽位',
+            desc: this.slot === 1 ? '当前 A（1）' : '当前 M（2）',
+            onTap: (): void => {
+              this.slot = this.slot === 1 ? 2 : 1;
+              this.mapping.slot = this.slot;
+              this.status = `写入槽位：${this.slot === 1 ? 'A' : 'M'}`;
+              this.touch();
+            }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+
+        if (this.status.length > 0) {
+          Text(this.status)
+            .fontSize(10)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+        }
+        if (this.capturing) {
+          Text('按键捕获中：请在设备上按下要绑定的键…')
+            .fontSize(10)
+            .fontColor($r('app.color.warning'))
+            .width('100%')
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  // ---------------- 画布 ----------------
+
+  @Builder
+  canvasCard(): void {
+    SectionCard({ title: '画布（5760×3240 等比缩放）', subtitle: '拖动控件调整位置，点按选中' }) {
+      Column({ space: 8 }) {
+        Stack() {
+          // 网格背景
+          Column() {
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+          .border({ width: 1, color: $r('app.color.divider') })
+
+          // 方向盘
+          if (this.mapping.direction !== null) {
+            Text('方向盘')
+              .fontSize(10)
+              .fontColor(Color.White)
+              .padding(6)
+              .backgroundColor('#3388FF')
+              .borderRadius(24)
+              .position({
+                x: this.toVpX(this.mapping.direction.centerX) - 26,
+                y: this.toVpY(this.mapping.direction.centerY) - 26
+              })
+              .onClick(() => {
+                this.selectedUid = EditConst.UID_DIRECTION;
+                this.touch();
+              })
+          }
+
+          // 摇杆
+          ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
+            Text(`摇杆${motion.motionId}`)
+              .fontSize(10)
+              .fontColor(Color.White)
+              .padding(6)
+              .backgroundColor('#FF9F43')
+              .borderRadius(20)
+              .position({
+                x: this.toVpX(motion.centerX) - 22,
+                y: this.toVpY(motion.centerY) - 22
+              })
+          }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}`)
+
+          // 鼠标视角
+          if (this.mapping.mouse !== null) {
+            Text('视角')
+              .fontSize(10)
+              .fontColor(Color.White)
+              .padding(6)
+              .backgroundColor('#9B59B6')
+              .borderRadius(20)
+              .position({
+                x: this.toVpX(this.mapping.mouse.centerX) - 22,
+                y: this.toVpY(this.mapping.mouse.centerY) - 22
+              })
+          }
+
+          // 控件
+          ForEach(this.mapping.controls, (ctrl: EditControl) => {
+            Column({ space: 1 }) {
+              Text(ctrl.label.length > 0 ? ctrl.label : EditCodec.typeName(ctrl.type))
+                .fontSize(9)
+                .fontColor(Color.White)
+                .maxLines(1)
+              Text(this.keyName(ctrl.keyRaw))
+                .fontSize(8)
+                .fontColor('#DCE9FF')
+                .maxLines(1)
+            }
+            .width(60)
+            .height(40)
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor(this.selectedUid === ctrl.uid ? '#E74C3C' : '#1E64D6')
+            .borderRadius(8)
+            .opacity(this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1)
+            .position({
+              x: this.toVpX(ctrl.x) - 30,
+              y: this.toVpY(ctrl.y) - 20
+            })
+            .onClick(() => {
+              this.selectedUid = ctrl.uid;
+              this.touch();
+            })
+            .gesture(
+              PanGesture({ fingers: 1 })
+                .onActionUpdate((event: GestureEvent) => {
+                  const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
+                  if (c === null) {
+                    return;
+                  }
+                  c.x = this.clamp(c.x + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+                  c.y = this.clamp(c.y + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+                  this.touch();
+                })
+            )
+          }, (ctrl: EditControl) => `${ctrl.uid}-${ctrl.x}-${ctrl.y}-${ctrl.keyRaw}-${this.renderTick}`)
+        }
+        .width('100%')
+        .aspectRatio(EditorPage.DESIGN_W / EditorPage.DESIGN_H)
+        .onAreaChange((oldArea: Area, newArea: Area) => {
+          this.canvasW = Number(newArea.width);
+          this.canvasH = Number(newArea.height);
+        })
+
+        Text('提示：坐标是游戏画面的相对位置（5760×3240）；半径 r 以屏幕像素存储，写入时自动换算。')
+          .fontSize(9)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  // ---------------- 属性面板 ----------------
+
+  @Builder
+  propertyCard(): void {
+    SectionCard({ title: '控件属性', subtitle: this.selectedUid.length > 0 ? this.selectedUid : '未选中' }) {
+      Column({ space: 8 }) {
+        if (this.selectedUid.length === 0) {
+          EmptyTip('点画布或下方列表选中一个控件')
+        } else if (this.current() === null) {
+          EmptyTip('当前选中的是特殊控件（方向盘/摇杆/视角），暂不支持在此编辑')
+        } else {
+          // 类型
+          Row() {
+            Text('类型').fontSize(11).fontColor($r('app.color.text_secondary'))
+            Blank()
+            Select(EditorPage.TYPE_OPTIONS.map((o: TypeOption): SelectOption => {
+              const s: SelectOption = { value: o.label };
+              return s;
+            }))
+              .selected(Math.max(0, this.typeIndex(this.currentType())))
+              .value(EditCodec.typeName(this.currentType()))
+              .font({ size: 11 })
+              .onSelect((index: number, value: string) => {
+                const c: EditControl | null = this.current();
+                if (c !== null) {
+                  c.type = EditorPage.TYPE_OPTIONS[index].type;
+                  this.touch();
+                }
+              })
+          }
+          .width('100%')
+
+          // 按键
+          Row({ space: 10 }) {
+            Text(`按键：${this.keyName(this.currentKeyRaw())}`)
+              .fontSize(11)
+              .fontColor($r('app.color.text_primary'))
+            Blank()
+            Button(this.capturing ? '捕获中…' : '捕获按键')
+              .height(34)
+              .fontSize(11)
+              .backgroundColor(this.capturing ? $r('app.color.warning') : $r('app.color.brand'))
+              .fontColor(Color.White)
+              .onClick(() => {
+                this.capturing = !this.capturing;
+                this.status = this.capturing ? '请在设备上按键' : '已退出捕获';
+              })
+            Button('清除')
+              .height(34)
+              .fontSize(11)
+              .backgroundColor($r('app.color.btn_secondary_bg'))
+              .fontColor($r('app.color.text_primary'))
+              .onClick(() => {
+                const c: EditControl | null = this.current();
+                if (c !== null) {
+                  c.keyRaw = 0;
+                  this.touch();
+                }
+              })
+          }
+          .width('100%')
+
+          // 坐标
+          Row({ space: 10 }) {
+            this.numField('X', this.currentX(), (v: number) => {
+              const c: EditControl | null = this.current();
+              if (c !== null) {
+                c.x = this.clamp(v, 0, EditorPage.DESIGN_W);
+                this.touch();
+              }
+            })
+            this.numField('Y', this.currentY(), (v: number) => {
+              const c: EditControl | null = this.current();
+              if (c !== null) {
+                c.y = this.clamp(v, 0, EditorPage.DESIGN_H);
+                this.touch();
+              }
+            })
+          }
+          .width('100%')
+
+          // 终点 + 半径 + 频率
+          Row({ space: 10 }) {
+            this.numField('终点X', this.currentEndX(), (v: number) => {
+              const c: EditControl | null = this.current();
+              if (c !== null) {
+                c.endX = this.clamp(v, 0, EditorPage.DESIGN_W);
+                this.touch();
+              }
+            })
+            this.numField('终点Y', this.currentEndY(), (v: number) => {
+              const c: EditControl | null = this.current();
+              if (c !== null) {
+                c.endY = this.clamp(v, 0, EditorPage.DESIGN_H);
+                this.touch();
+              }
+            })
+          }
+          .width('100%')
+
+          Row({ space: 10 }) {
+            this.numField('半径r', this.currentR(), (v: number) => {
+              const c: EditControl | null = this.current();
+              if (c !== null) {
+                c.r = this.clamp(v, 0, 2000);
+                this.touch();
+              }
+            })
+            this.numField('连击freq', this.currentFreq(), (v: number) => {
+              const c: EditControl | null = this.current();
+              if (c !== null) {
+                c.freq = this.clamp(v, 0, 10);
+                this.touch();
+              }
+            })
+          }
+          .width('100%')
+
+          Row({ space: 10 }) {
+            ActionTile({
+              title: '删除此控件',
+              desc: '从映射中移除',
+              onTap: (): void => {
+                if (EditCodec.removeControl(this.mapping, this.selectedUid)) {
+                  this.selectedUid = '';
+                  this.touch();
+                  this.status = '已删除控件';
+                }
+              }
+            })
+              .layoutWeight(1)
+            ActionTile({
+              title: '方向键/摇杆管理',
+              desc: this.mapping.direction !== null ? '方向盘已启用' : '点击启用方向盘',
+              onTap: (): void => {
+                this.toggleDirection();
+              }
+            })
+              .layoutWeight(1)
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  numField(label: string, value: number, onChange: (v: number) => void): void {
+    Column({ space: 2 }) {
+      Text(label).fontSize(9).fontColor($r('app.color.text_tertiary'))
+      TextInput({ text: `${Math.round(value)}` })
+        .type(InputType.Number)
+        .height(34)
+        .fontSize(11)
+        .backgroundColor($r('app.color.bg_card_alt'))
+        .onChange((v: string) => {
+          const n: number = parseInt(v, 10);
+          if (!isNaN(n)) {
+            onChange(n);
+          }
+        })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .layoutWeight(1)
+  }
+
+  // ---------------- 控件列表 ----------------
+
+  @Builder
+  listCard(): void {
+    SectionCard({ title: '控件列表', subtitle: `${this.mapping.controls.length} 个` }) {
+      Column({ space: 4 }) {
+        if (this.mapping.controls.length === 0) {
+          EmptyTip('还没有控件，点上方「添加控件」')
+        } else {
+          ForEach(this.mapping.controls, (ctrl: EditControl) => {
+            Row({ space: 8 }) {
+              StatusChip(this.selectedUid === ctrl.uid ? '选中' : '—', this.selectedUid === ctrl.uid ? 1 : 0)
+              Text(`${EditCodec.typeName(ctrl.type)}  ${this.keyName(ctrl.keyRaw)}`)
+                .fontSize(11)
+                .fontColor($r('app.color.text_primary'))
+                .layoutWeight(1)
+              Text(`${Math.round(ctrl.x)},${Math.round(ctrl.y)}`)
+                .fontSize(10)
+                .fontColor($r('app.color.text_tertiary'))
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
+            .onClick(() => {
+              this.selectedUid = ctrl.uid;
+              this.touch();
+            })
+            Divider().color($r('app.color.divider'))
+          }, (ctrl: EditControl) => `${ctrl.uid}-${this.renderTick}`)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  // ---------------- 保存/加载 ----------------
+
+  @Builder
+  storageCard(): void {
+    SectionCard({ title: '本地存档', subtitle: `${this.savedList.length} 个` }) {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          TextInput({ text: this.saveName, placeholder: '存档名' })
+            .height(36)
+            .fontSize(11)
+            .layoutWeight(1)
+            .backgroundColor($r('app.color.bg_card_alt'))
+            .onChange((v: string) => {
+              this.saveName = v;
+            })
+          Button('保存')
+            .height(36)
+            .fontSize(12)
+            .backgroundColor($r('app.color.brand'))
+            .fontColor(Color.White)
+            .onClick(() => {
+              this.doSave();
+            })
+        }
+        .width('100%')
+
+        if (this.savedList.length === 0) {
+          EmptyTip('暂无存档')
+        } else {
+          ForEach(this.savedList, (meta: EditedMappingMeta) => {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(meta.title.length > 0 ? meta.title : meta.name)
+                  .fontSize(11)
+                  .fontColor($r('app.color.text_primary'))
+                Text(`${meta.controls} 控件 · ${meta.name}`)
+                  .fontSize(9)
+                  .fontColor($r('app.color.text_tertiary'))
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              Button('加载')
+                .height(32)
+                .fontSize(11)
+                .backgroundColor($r('app.color.btn_secondary_bg'))
+                .fontColor($r('app.color.text_primary'))
+                .onClick(() => {
+                  this.doLoad(meta.name);
+                })
+              Button('删除')
+                .height(32)
+                .fontSize(11)
+                .backgroundColor($r('app.color.btn_secondary_bg'))
+                .fontColor($r('app.color.danger'))
+                .onClick(() => {
+                  EditStore.remove(meta.name);
+                  this.loadSavedList();
+                  this.toast('已删除存档');
+                })
+            }
+            .width('100%')
+          }, (meta: EditedMappingMeta) => `${meta.name}-${meta.updatedAt}`)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  // ---------------- 逻辑 ----------------
+
+  private touch(): void {
+    this.renderTick++;
+  }
+
+  private current(): EditControl | null {
+    return EditCodec.findControl(this.mapping, this.selectedUid);
+  }
+
+  private currentType(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 1 : c.type;
+  }
+
+  private typeIndex(type: number): number {
+    for (let i = 0; i < EditorPage.TYPE_OPTIONS.length; i++) {
+      if (EditorPage.TYPE_OPTIONS[i].type === type) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private currentKeyRaw(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.keyRaw;
+  }
+
+  private currentX(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.x;
+  }
+
+  private currentY(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.y;
+  }
+
+  private currentEndX(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.endX;
+  }
+
+  private currentEndY(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.endY;
+  }
+
+  private currentR(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.r;
+  }
+
+  private currentFreq(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.freq;
+  }
+
+  private keyName(code: number): string {
+    if (code === 0) {
+      return '未绑定';
+    }
+    return HjKeyCode.nameOf(code);
+  }
+
+  private handleInput(ev: HjInputEvent): void {
+    if (!this.capturing || ev.kind !== HjEventKind.KEY || ev.action !== 1) {
+      return;
+    }
+    const c: EditControl | null = this.current();
+    if (c === null) {
+      return;
+    }
+    c.keyRaw = ev.code;
+    this.capturing = false;
+    this.status = `已绑定：${this.keyName(ev.code)}`;
+    this.touch();
+  }
+
+  /** 构造一个居中的默认方向盘（5760×3240 设计坐标，r 以屏幕像素给一个可用的初值） */
+  private buildDirection(): XyDirection {
+    const d: XyDirection = new XyDirection();
+    d.centerX = 1440;
+    d.centerY = 1620;
+    d.r = 160;
+    d.up = 93;
+    d.right = 109;
+    d.down = 108;
+    d.left = 107;
+    d.walkOn = 0;
+    d.walkKey = 0;
+    return d;
+  }
+
+  private toggleDirection(): void {
+    if (this.mapping.direction !== null) {
+      this.mapping.direction = null;
+      this.status = '已关闭方向盘';
+    } else {
+      const d = EditCodec.blank().direction;
+      this.mapping.direction = d !== null ? d : this.buildDirection();
+      this.status = '已启用方向盘（中心在画布中央）';
+    }
+    this.touch();
+  }
+
+  private toVpX(designX: number): number {
+    return this.canvasW <= 0 ? 0 : designX / EditorPage.DESIGN_W * this.canvasW;
+  }
+
+  private toVpY(designY: number): number {
+    return this.canvasH <= 0 ? 0 : designY / EditorPage.DESIGN_H * this.canvasH;
+  }
+
+  private vpToDesignX(vp: number): number {
+    return this.canvasW <= 0 ? 0 : vp / this.canvasW * EditorPage.DESIGN_W;
+  }
+
+  private vpToDesignY(vp: number): number {
+    return this.canvasH <= 0 ? 0 : vp / this.canvasH * EditorPage.DESIGN_H;
+  }
+
+  private clamp(v: number, min: number, max: number): number {
+    return v < min ? min : (v > max ? max : v);
+  }
+
+  private screenMin(): number {
+    try {
+      const d = display.getDefaultDisplaySync();
+      return Math.min(d.width, d.height);
+    } catch (e) {
+      return 1080;
+    }
+  }
+
+  private canWrite(): boolean {
+    if (!this.snap.connected || !this.snap.xyAvailable) {
+      return false;
+    }
+    return EditCodec.validate(this.mapping).length === 0;
+  }
+
+  private doValidate(): void {
+    const issues: Array<string> = EditCodec.validate(this.mapping);
+    this.status = issues.length === 0 ? '校验通过，可写入设备' : `校验发现 ${issues.length} 个问题：${issues[0]}`;
+  }
+
+  private loadSavedList(): void {
+    try {
+      this.savedList = EditStore.list();
+    } catch (e) {
+      this.savedList = [];
+    }
+  }
+
+  private loadPresetNames(): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const rm: resourceManager.ResourceManager = ctx.resourceManager;
+      const files: Array<string> = rm.getRawFileListSync('presets_raw');
+      const names: Array<string> = [];
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].endsWith('.d')) {
+          names.push(files[i].substring(0, files[i].length - 2));
+        }
+      }
+      this.presetNames = names;
+      this.presetIndex = names.length > 0 ? 0 : -1;
+    } catch (e) {
+      this.presetNames = [];
+      this.presetIndex = -1;
+    }
+  }
+
+  private importPreset(): void {
+    if (this.presetIndex < 0 || this.presetIndex >= this.presetNames.length) {
+      return;
+    }
+    const name: string = this.presetNames[this.presetIndex];
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const rm: resourceManager.ResourceManager = ctx.resourceManager;
+      const bytes: Uint8Array = rm.getRawFileContentSync(`presets_raw/${name}.d`);
+      const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
+      this.mapping = EditCodec.fromPresetText(text, this.gameId, this.slot);
+      this.selectedUid = '';
+      this.touch();
+      this.status = `已导入预置 ${name}：${EditCodec.summary(this.mapping)}`;
+    } catch (e) {
+      this.status = `导入预置失败：${(e as BusinessError).code}`;
+    }
+  }
+
+  private async importFromDevice(): Promise<void> {
+    this.busy = true;
+    this.status = '正在从设备回读…';
+    try {
+      const bytes: Uint8Array = await this.session.readDeviceMap(this.slot);
+      if (bytes.length === 0) {
+        this.status = '回读为空（设备未返回数据）';
+        this.busy = false;
+        return;
+      }
+      const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
+      this.mapping = EditCodec.fromXy(cfg);
+      this.mapping.slot = this.slot;
+      this.selectedUid = '';
+      this.touch();
+      this.status = `已从设备槽位 ${this.slot === 1 ? 'A' : 'M'} 导入：${EditCodec.summary(this.mapping)}`;
+    } catch (e) {
+      this.status = `回读失败：${(e as BusinessError).code}`;
+    }
+    this.busy = false;
+  }
+
+  private doSave(): void {
+    if (!EditStore.isValidName(this.saveName)) {
+      this.toast('存档名不合法（禁 / \\ .. 等）');
+      return;
+    }
+    const ok: boolean = EditStore.save(this.saveName, this.mapping);
+    this.status = ok ? `已保存存档：${this.saveName}` : '保存失败';
+    this.loadSavedList();
+  }
+
+  private doLoad(name: string): void {
+    const m: EditMapping | null = EditStore.load(name);
+    if (m === null) {
+      this.toast('加载失败');
+      return;
+    }
+    this.mapping = m;
+    this.selectedUid = '';
+    this.touch();
+    this.status = `已加载存档：${name}（${EditCodec.summary(m)}）`;
+  }
+
+  private confirmWrite(): void {
+    const issues: Array<string> = EditCodec.validate(this.mapping);
+    if (issues.length > 0) {
+      this.status = `无法写入：${issues[0]}`;
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '写入外设',
+        message: `将把「${this.mapping.title}」（${this.mapping.controls.length} 个控件）写入槽位 ${this.slot === 1 ? 'A' : 'M'}，会覆盖设备内该槽位。是否继续？`,
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '写入',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.doWrite();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '编辑器写入确认失败');
+    }
+  }
+
+  private async doWrite(): Promise<void> {
+    this.busy = true;
+    this.status = '正在编码并写入…';
+    try {
+      const cfg: XyConfig = EditCodec.toXy(this.mapping, this.screenMin());
+      cfg.slot = this.slot;
+      cfg.gameId = this.gameId;
+      const blob: Uint8Array = XiaoyaoCodec.encode(cfg, this.screenMin());
+      if (XiaoyaoCodec.lastEncodeTruncated) {
+        this.status = '编码超长被截断，已中止';
+        this.busy = false;
+        return;
+      }
+      if (blob.length > XyConst.MAX_BLOB) {
+        this.status = `编码后 ${blob.length} 字节，超过 ${XyConst.MAX_BLOB} 上限`;
+        this.busy = false;
+        return;
+      }
+      // 写前备份
+      const before: Uint8Array = await this.session.readDeviceMap(this.slot);
+      if (before.length > 0) {
+        SettingsStore.setXyBackup(this.slot, this.bytesToHex(before));
+        AppLog.info('xy', `编辑器写入前已备份槽位 ${this.slot}`);
+      }
+      await this.session.refreshXiaoyaoStatus();
+      const space: number = this.snap.xySpace;
+      if (space >= 0 && space < blob.length) {
+        this.status = `剩余空间不足：${space} < ${blob.length}`;
+        this.busy = false;
+        return;
+      }
+      const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
+      if (rc !== 0) {
+        this.status = `写入失败，返回码 ${rc}`;
+        this.busy = false;
+        return;
+      }
+      // 写后回读比对
+      const after: Uint8Array = await this.session.readDeviceMap(this.slot);
+      let diff: number = 0;
+      if (after.length === 0) {
+        this.status = '写入成功，但回读为空（设备可能未落盘）';
+      } else {
+        const n: number = Math.min(after.length, blob.length);
+        for (let i = 0; i < n; i++) {
+          if (after[i] !== blob[i]) {
+            diff++;
+          }
+        }
+        diff += Math.abs(after.length - blob.length);
+        this.status = diff === 0
+          ? `写入成功并校验一致（${blob.length} 字节）✅`
+          : `写入完成但回读不一致：差异 ${diff} 字节`;
+      }
+      AppLog.info('xy', `编辑器写入槽位 ${this.slot}：rc=${rc}，${blob.length} 字节，diff=${diff}`);
+    } catch (e) {
+      this.status = `写入异常：${(e as BusinessError).code}`;
+    }
+    this.busy = false;
+  }
+
+  private bytesToHex(bytes: Uint8Array): string {
+    let s: string = '';
+    for (let i = 0; i < bytes.length; i++) {
+      const h: string = bytes[i].toString(16).toUpperCase();
+      s += (h.length < 2 ? '0' + h : h) + (i === bytes.length - 1 ? '' : ' ');
+    }
+    return s;
+  }
+
+  private toast(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
+    } catch (e) {
+      AppLog.warn('ui', msg);
+    }
+  }
+}

@@ -18,6 +18,7 @@ import { DevicePage } from './DevicePage';
 import { InputPage } from './InputPage';
 import { PresetPage } from './PresetPage';
 import { MappingPage } from './MappingPage';
+import { EditorPage } from './EditorPage';
 import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
 
@@ -109,6 +110,8 @@ struct Index {
       PresetPage()
     } else if (name === RouteName.MAPPING) {
       MappingPage()
+    } else if (name === RouteName.EDITOR) {
+      EditorPage()
     } else if (name === RouteName.DIAGNOSE) {
       DiagnosePage()
     } else if (name === RouteName.SETTINGS) {
@@ -344,6 +347,16 @@ struct Index {
 
         GridItem() {
           ActionTile({
+            title: '映射编辑器',
+            desc: '画布拖拽 / 写入外设',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.EDITOR });
+            }
+          })
+        }
+
+        GridItem() {
+          ActionTile({
             title: '映射预置',
             desc: '预设浏览 / 导入导出',
             onTap: (): void => {
@@ -362,7 +375,7 @@ struct Index {
           })
         }
       }
-      .columnsTemplate(this.tier === ScreenTier.COMPACT ? '1fr 1fr' : '1fr 1fr 1fr 1fr 1fr')
+      .columnsTemplate(this.tier === ScreenTier.COMPACT ? '1fr 1fr' : '1fr 1fr 1fr 1fr 1fr 1fr')
       .columnsGap(10)
       .rowsGap(10)
       .width('100%')

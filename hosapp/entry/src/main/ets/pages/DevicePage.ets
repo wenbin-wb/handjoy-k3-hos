@@ -6,6 +6,9 @@ import { promptAction } from '@kit.ArkUI';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjProtoGen } from '../ble/HjBleCentral';
 import { HjConnectType, HjPadType } from '../common/HjConst';
+import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
+import { HjKeyCode } from '../protocol/HjKeyEvent';
+import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile } from '../view/Widgets';
 
@@ -15,6 +18,9 @@ export struct DevicePage {
   @State snap: ConnSnapshot = new ConnSnapshot();
   @State showServices: boolean = false;
   @State keymapHint: string = '';
+  @State targetSlot: number = 1;
+  @State capturing: boolean = false;
+  @State capturedKeys: Array<number> = [];
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
@@ -28,6 +34,26 @@ export struct DevicePage {
       this.toast(msg);
     };
     this.listener.onInput = (): void => {
+    };
+    this.listener.onEvent = (ev: HjInputEvent): void => {
+      if (!this.capturing || ev.kind !== HjEventKind.KEY || ev.action !== 1) {
+        return;
+      }
+      for (let i = 0; i < this.capturedKeys.length; i++) {
+        if (this.capturedKeys[i] === ev.code) {
+          return;
+        }
+      }
+      if (this.capturedKeys.length >= 7) {
+        return;
+      }
+      const next: Array<number> = this.capturedKeys.slice();
+      next.push(ev.code);
+      this.capturedKeys = next;
+      if (next.length === 7) {
+        this.capturing = false;
+        this.keymapHint = '已录满 7 个键，可点「写入槽位」';
+      }
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
@@ -58,6 +84,46 @@ export struct DevicePage {
       return '当前固件无 OAD 服务';
     }
     return '未知（需连接后按服务探测）';
+  }
+
+  /** 键码列表 → 可读名称 */
+  private cjzcNames(keys: Array<number>): string {
+    let s: string = '';
+    for (let i = 0; i < keys.length; i++) {
+      const name: string = HjKeyCode.nameOf(keys[i]);
+      s += (s.length > 0 ? ' / ' : '') + (keys[i] === -999 ? '未绑定' : name);
+    }
+    return s.length > 0 ? s : '（空）';
+  }
+
+  private startCapture(): void {
+    this.capturedKeys = [];
+    this.capturing = true;
+    this.keymapHint = '请依次按下 7 个要绑定的键（同一键不会重复计数）';
+  }
+
+  private confirmWriteKeymap(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: `写入键位槽 ${this.targetSlot}`,
+        message: `将把 ${this.cjzcNames(this.capturedKeys)} 写入设备槽位 ${this.targetSlot}（覆盖原值）。是否继续？`,
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '写入',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.session.writeKeymap(this.targetSlot, this.capturedKeys);
+            this.keymapHint = `已写入槽位 ${this.targetSlot}，可点该槽位按钮回读核对`;
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '键位槽写入确认失败');
+    }
   }
 
   private isV2(): boolean {
@@ -267,8 +333,9 @@ export struct DevicePage {
                 .fontColor($r('app.color.text_primary'))
                 .enabled(this.canSetKeymap())
                 .onClick(() => {
+                  this.targetSlot = slot;
                   this.session.requestKeymap(slot);
-                  this.keymapHint = `已请求键位槽 ${slot}（只读），回包会显示在「输入测试」日志`;
+                  this.keymapHint = `已请求键位槽 ${slot}，回包稍后显示`;
                 })
                 .accessibilityText(`读取键位槽 ${slot}`)
             }, (slot: number) => `${slot}`)
@@ -281,6 +348,49 @@ export struct DevicePage {
               .fontColor($r('app.color.text_tertiary'))
               .width('100%')
           }
+
+          if (this.snap.cjzcKeys.length > 0) {
+            Text(`槽位 ${this.snap.cjzcSlot} 回包：${this.cjzcNames(this.snap.cjzcKeys)}`)
+              .fontSize(10)
+              .fontColor($r('app.color.brand'))
+              .width('100%')
+              .padding(8)
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+          }
+
+          if (this.capturing) {
+            Text(`录制中（${this.capturedKeys.length}/7）：${this.cjzcNames(this.capturedKeys)}`)
+              .fontSize(10)
+              .fontColor($r('app.color.warning'))
+              .width('100%')
+          }
+
+          Row({ space: 10 }) {
+            ActionTile({
+              title: this.capturing ? '停止录制' : '录制 7 个键',
+              desc: this.capturing ? '按设备上的键依次录入' : '按下要绑定的键',
+              isEnabled: this.canSetKeymap(),
+              onTap: (): void => {
+                if (this.capturing) {
+                  this.capturing = false;
+                } else {
+                  this.startCapture();
+                }
+              }
+            })
+              .layoutWeight(1)
+            ActionTile({
+              title: `写入槽位 ${this.targetSlot}`,
+              desc: this.capturedKeys.length === 7 ? '覆盖该槽位 7 个键' : '需先录满 7 个键',
+              isEnabled: this.canSetKeymap() && this.capturedKeys.length === 7 && !this.capturing,
+              onTap: (): void => {
+                this.confirmWriteKeymap();
+              }
+            })
+              .layoutWeight(1)
+          }
+          .width('100%')
         }
       }
       .width('100%')

@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.zhiwan.handjoykit",
     "vendor": "example",
-    "versionCode": 1000200,
-    "versionName": "2.0.0",
+    "versionCode": 1000400,
+    "versionName": "2.2.0",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

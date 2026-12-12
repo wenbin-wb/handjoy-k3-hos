@@ -6,7 +6,7 @@
  * 与原实现逐条对齐，易错点已在注释中标出（189/173/FFF9/154/155/254/滚轮/Tmax）。
  */
 import { HjCmd } from '../common/HjConst';
-import { HjKeyCode, K } from './HjKeyEvent';
+import { HjKeyCode, HjCjzcCode, K } from './HjKeyEvent';
 
 /** 一帧数据 */
 export class HjFrame {
@@ -21,7 +21,8 @@ export enum HjEventKind {
   MOUSE_WHEEL = 2,  // 滚轮
   JOYSTICK = 3,     // 摇杆
   PAD_ABS = 4,      // 触摸板/屏幕绝对坐标（已归一化到约 -1..1）
-  PAD_ACTION = 5    // 触摸板按下/抬起
+  PAD_ACTION = 5,   // 触摸板按下/抬起
+  CJZC = 6          // 键位槽回包（x=槽位，keyList=7 个内部键码）
 }
 
 /** 统一的输入事件 */
@@ -38,6 +39,8 @@ export class HjInputEvent {
   wheel: number = 0;
   /** 只读描述 */
   desc: string = '';
+  /** CJZC 键位槽的 7 个内部键码 */
+  keyList: Array<number> = [];
 }
 
 /** 0x67 帧组装器（用于下行命令） */
@@ -95,6 +98,23 @@ export class HjFrameBuilder {
   /** 设置触摸板模式：1=绝对 2=相对（仅 V1） */
   static setPadType(type: number): Uint8Array {
     return HjFrameBuilder.build(HjCmd.PAD_TYPE, new Uint8Array([type & 0xFF]));
+  }
+
+  /**
+   * 写设备内 PUBG 键位槽（CMD 152）。
+   * King 系（K3）：[152][len][0][slot][7×(page,code)][chk]；Kmax：编码表不同（同一 CMD）。
+   */
+  static cjzcWrite(slot: number, keys: Array<number>, kingFamily: boolean): Uint8Array {
+    const payload: Uint8Array = new Uint8Array(16);
+    payload[0] = 0;
+    payload[1] = slot & 0xFF;
+    for (let i = 0; i < 7; i++) {
+      const code: number = i < keys.length ? keys[i] : -999;
+      const pc: Array<number> = HjCjzcCode.toPageCode(code, kingFamily);
+      payload[2 + i * 2] = pc[0] & 0xFF;
+      payload[3 + i * 2] = pc[1] & 0xFF;
+    }
+    return HjFrameBuilder.build(HjCmd.CJZC_BACK, payload);
   }
 
   /** 请求读取设备内 PUBG 键位槽（仅 V1） */
@@ -220,6 +240,8 @@ export class HjProtocolParser {
   private prevMouseButtons: number = 0;
   private padDown: boolean = false;
   private deviceType: number = -1;
+  /** CJZC 使用哪套 page/code 表：King 系（K3/King1）为 true，Kmax 为 false */
+  private cjzcKingFamily: boolean = true;
   private prevV2KeyBits: number = 0;
   private prevTmaxKeyBits: number = 0;
   private tmaxPadDown: boolean = false;
@@ -228,8 +250,15 @@ export class HjProtocolParser {
   private hyPadY: number = -1;
   private hyKeyBits: number = 0;
 
+  /** true = King 系表（K3），false = Kmax 表 */
+  isCjzcKingFamily(): boolean {
+    return this.cjzcKingFamily;
+  }
+
   setDeviceType(type: number): void {
     this.deviceType = type;
+    // 源实现：type 6 用 i.a 表（King），type 3 用 i.b 表（Kmax）
+    this.cjzcKingFamily = type !== 3;
   }
 
   reset(): void {
@@ -304,6 +333,9 @@ export class HjProtocolParser {
         break;
       case HjCmd.CONNECT_TYPE:
         this.info.connectType = p.length > 0 ? p[0] : -1;
+        break;
+      case HjCmd.CJZC_GET:
+        this.parseCjzc(p, out);
         break;
       default:
         break;
@@ -736,6 +768,30 @@ export class HjProtocolParser {
     ev2.y = HjProtocolParser.lerp(rawY, -1, 1, 260, 1311);
     ev2.desc = `触摸板 ${ev2.x.toFixed(2)},${ev2.y.toFixed(2)}`;
     out.push(ev2);
+  }
+
+  /** CMD 151：槽位号 + 7 对 (page, code)（源 z1/aex.java） */
+  private parseCjzc(p: Uint8Array, out: Array<HjInputEvent>): void {
+    if (p.length < 4) {
+      return;
+    }
+    const slot: number = p[1] & 0xFF;
+    const keys: Array<number> = [];
+    for (let i = 0; i < 7; i++) {
+      const idx: number = 2 + i * 2;
+      if (idx + 1 >= p.length) {
+        break;
+      }
+      const page: number = p[idx] & 0xFF;
+      const code: number = p[idx + 1] & 0xFF;
+      keys.push(HjCjzcCode.fromPageCode(page, code, this.cjzcKingFamily));
+    }
+    const ev: HjInputEvent = new HjInputEvent();
+    ev.kind = HjEventKind.CJZC;
+    ev.x = slot;
+    ev.keyList = keys;
+    ev.desc = `键位槽 ${slot}：${keys.length} 个键`;
+    out.push(ev);
   }
 
   private parseHardwareInfo(p: Uint8Array): void {

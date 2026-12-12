@@ -63,6 +63,10 @@
     {
       "name": "nav_mapping",
       "value": "映射配置"
+    },
+    {
+      "name": "nav_editor",
+      "value": "映射编辑器"
     }
   ]
 }

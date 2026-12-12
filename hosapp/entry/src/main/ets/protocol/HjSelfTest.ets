@@ -54,6 +54,7 @@ export class HjSelfTest {
     HjSelfTest.checkV2KeyMotion(report);
     HjSelfTest.checkV2ConnParam(report);
     HjSelfTest.checkTmaxKeyMotion(report);
+    HjSelfTest.checkCjzcKeymap(report);
     return report;
   }
 
@@ -273,6 +274,49 @@ export class HjSelfTest {
     parser.parseV2ConnParam(new Uint8Array([12, 0, 0xAA, 0xBB, 3, 0, 100, 0]));
     HjSelfTest.add(report, 'V2 连接参数(FFF9)：12/3/100', '12/3/100',
       `${parser.info.connInterval}/${parser.info.connLatency}/${parser.info.connTimeout}`);
+  }
+
+  /** CMD 151 键位槽回读 + CMD 152 写入的编码/解码闭环 */
+  private static checkCjzcKeymap(report: SelfTestReport): void {
+    // 回读解析：payload[1]=槽位，随后 7 对 (page, code)
+    const slot: number = 1;
+    const pairs: Array<number> = [0, 1, 0, 4, 1, 1, 2, 128, 4, 1, 5, 1, 0, 2];
+    const payload: Uint8Array = new Uint8Array(2 + pairs.length);
+    payload[0] = 0;
+    payload[1] = slot;
+    for (let i = 0; i < pairs.length; i++) {
+      payload[2 + i] = pairs[i];
+    }
+    const parser: HjProtocolParser = HjSelfTest.parser(6);
+    const frames: Array<HjFrame> = HjSelfTest.framesOf(HjFrameBuilder.build(HjCmd.CJZC_GET, payload));
+    const events: Array<HjInputEvent> = parser.parseFrame(frames[0]);
+    let cjzcSlot: number = -1;
+    let keys: Array<number> = [];
+    for (let i = 0; i < events.length; i++) {
+      if (events[i].kind === HjEventKind.CJZC) {
+        cjzcSlot = events[i].x;
+        keys = events[i].keyList;
+      }
+    }
+    HjSelfTest.add(report, '键位槽回包：槽位号', '1', `${cjzcSlot}`);
+    HjSelfTest.add(report, '键位槽回包：7 个键（King 表）', '78,80,95,119,25,28,79', keys.join(','));
+
+    // 写入闭环：cjzcWrite 生成 payload（CMD 152）→ 用同样的 payload 构造读帧（CMD 151）→ 解析回同样 7 键
+    // （注意：写入帧的 CMD 是 152，解析器只认 151，所以不能直接解析写入帧）
+    const wf: Uint8Array = HjFrameBuilder.cjzcWrite(slot, keys, true);
+    const wframes: Array<HjFrame> = HjSelfTest.framesOf(wf);
+    const writePayload: Uint8Array = wframes[0].payload;
+    const readFrame: Uint8Array = HjFrameBuilder.build(HjCmd.CJZC_GET, writePayload);
+    const rframes: Array<HjFrame> = HjSelfTest.framesOf(readFrame);
+    const wevents: Array<HjInputEvent> = HjSelfTest.parser(6).parseFrame(rframes[0]);
+    let back: Array<number> = [];
+    for (let i = 0; i < wevents.length; i++) {
+      if (wevents[i].kind === HjEventKind.CJZC) {
+        back = wevents[i].keyList;
+      }
+    }
+    HjSelfTest.add(report, '键位槽写入→回读闭环', '78,80,95,119,25,28,79', back.join(','));
+    HjSelfTest.add(report, '键位槽写入帧长度', '20', `${wf.length}`);
   }
 
   /** Tmax V2 0xFFF2：16 位键位在 payload[4..5]（大端），bit i → 归一化(508+i) */
