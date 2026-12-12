@@ -195,10 +195,8 @@ export class EditCodec {
    * 这不是遗漏：编码器只在这些回显字段 >=0 时才优先用它们，默认值即"按语义重新算"。
    */
   static toXy(m: EditMapping, screenMin: number): XyConfig {
+    // 纯函数：不修改入参（调用方如需同步短边请自行赋值）
     const eff: number = screenMin > 0 ? screenMin : m.screenMin;
-    if (eff > 0 && m.screenMin !== eff) {
-      m.screenMin = eff;
-    }
     const cfg: XyConfig = new XyConfig();
     cfg.slot = m.slot;
     cfg.gameId = m.gameId;

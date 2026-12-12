@@ -182,7 +182,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 | P0 | 验证 gameId 与 A/M | 从回读包头第 6 字节取 gameId；两个槽位分别读、分别写 |
 | ✅ | 拖拽式映射编辑器 | 已完成：画布/拖拽/属性面板/按键捕获/存档/校验/写入 |
 | P1 | 宏编辑器 UI | 编码器（55 项自检）与写通道（`writeXiaoyaoMacro`）已就绪，缺动作编辑界面与宏表存储 |
-| P2 | 键位槽（CJCZ）写入 | 目前只读；写入需真机校验 8 键编码 |
+| P2 | 键位槽（CJCZ）写入 | 已实现：读取(CMD151) + 录制 7 键写入(CMD152)；设备回执未解析，需回读核对 |
 | P2 | 固件升级 | 协议已逆向，风险高，需断电/CRC 保护联调 |
 | P3 | 手机/2in1 真机版式 | 断点逻辑已就绪，需真机截图确认 |
 
@@ -203,13 +203,14 @@ hosapp/entry/src/main/ets/
 │   └── HjSession.ets         # 状态中枢（多页订阅）
 ├── pages/
 │   ├── Index.ets             # Navigation 宿主 + 首页
-│   ├── DevicePage.ets        # 设备信息 / HID 切换 / 键位槽只读
-│   ├── MappingPage.ets       # ← 逍遥模式主界面（回读/写回/预置写入/手动 hex）
+│   ├── DevicePage.ets        # 设备信息 / HID 切换 / 键位槽读+录制写入
+│   ├── MappingPage.ets       # 逍遥模式主界面（回读/写回/预置写入/手动 hex）
+│   ├── EditorPage.ets        # ← 映射编辑器（画布拖拽 + 属性面板 + 存档 + 写入）
 │   ├── InputPage.ets         # 输入诊断
 │   ├── PresetPage.ets        # 预置浏览与导入导出
 │   ├── DiagnosePage.ets      # 全部自检 + 日志
 │   └── SettingsPage.ets      # 主题/保活/开发者选项
-├── common/                   # 常量、日志、设置、断点、权限、能力矩阵
+├── common/                   # 常量、日志、设置、断点、权限、能力矩阵、EditStore（映射存档）
 └── service/KeepAlive.ets     # 蓝牙长时任务
 ```
 

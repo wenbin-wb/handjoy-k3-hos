@@ -9,6 +9,7 @@ import { HjConnectType, HjPadType } from '../common/HjConst';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { AppLog } from '../common/AppLog';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile } from '../view/Widgets';
 
@@ -96,6 +97,16 @@ export struct DevicePage {
     return s.length > 0 ? s : '（空）';
   }
 
+  private async doWriteKeymap(): Promise<void> {
+    try {
+      this.keymapHint = `正在写入槽位 ${this.targetSlot}…`;
+      await this.session.writeKeymap(this.targetSlot, this.capturedKeys);
+      this.keymapHint = `已下发写入槽位 ${this.targetSlot}，请点该槽位按钮回读核对`;
+    } catch (e) {
+      this.keymapHint = `写入失败：${(e as BusinessError).code}`;
+    }
+  }
+
   private startCapture(): void {
     this.capturedKeys = [];
     this.capturing = true;
@@ -116,8 +127,7 @@ export struct DevicePage {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
-            this.session.writeKeymap(this.targetSlot, this.capturedKeys);
-            this.keymapHint = `已写入槽位 ${this.targetSlot}，可点该槽位按钮回读核对`;
+            this.doWriteKeymap();
           }
         }
       });

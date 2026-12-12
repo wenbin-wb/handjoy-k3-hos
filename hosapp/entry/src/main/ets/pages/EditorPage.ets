@@ -12,7 +12,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
-import { XyConfig, XyMotion, XyDirection } from '../protocol/XiaoyaoModel';
+import { XyConfig, XyMotion, XyDirection, XyMouse } from '../protocol/XiaoyaoModel';
 import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
 import { XyConst } from '../common/XyUuids';
 import { EditControl, EditMapping } from '../protocol/EditModel';
@@ -266,6 +266,7 @@ export struct EditorPage {
               })
               .onClick(() => {
                 this.selectedUid = EditConst.UID_DIRECTION;
+                this.status = '已选中方向盘（r/按键可在后续版本编辑）';
                 this.touch();
               })
           }
@@ -502,10 +503,27 @@ export struct EditorPage {
             })
               .layoutWeight(1)
             ActionTile({
-              title: '方向键/摇杆管理',
-              desc: this.mapping.direction !== null ? '方向盘已启用' : '点击启用方向盘',
+              title: this.mapping.direction !== null ? '关闭方向盘' : '启用方向盘',
+              desc: '方向盘控制移动方向',
               onTap: (): void => {
                 this.toggleDirection();
+              }
+            })
+              .layoutWeight(1)
+            ActionTile({
+              title: '添加摇杆',
+              desc: `${this.mapping.motions.length} 个（最多 2）`,
+              isEnabled: this.mapping.motions.length < 2,
+              onTap: (): void => {
+                this.addMotion();
+              }
+            })
+              .layoutWeight(1)
+            ActionTile({
+              title: this.mapping.mouse !== null ? '移除视角控件' : '添加视角控件',
+              desc: 'FPS 视角/鼠标',
+              onTap: (): void => {
+                this.toggleMouse();
               }
             })
               .layoutWeight(1)
@@ -734,13 +752,39 @@ export struct EditorPage {
     return d;
   }
 
+  private addMotion(): void {
+    const m: XyMotion = new XyMotion();
+    m.motionId = this.mapping.motions.length + 1;
+    m.centerX = 4320;
+    m.centerY = 1620;
+    m.r = 160;
+    m.lockRun = 0;
+    this.mapping.motions.push(m);
+    this.touch();
+    this.status = `已添加摇杆 ${m.motionId}`;
+  }
+
+  private toggleMouse(): void {
+    if (this.mapping.mouse !== null) {
+      this.mapping.mouse = null;
+      this.status = '已移除视角控件';
+    } else {
+      const mo: XyMouse = new XyMouse();
+      mo.centerX = 4320;
+      mo.centerY = 2000;
+      mo.moveSpeed = 32;
+      this.mapping.mouse = mo;
+      this.status = '已添加视角控件（可拖动画布上的「视角」调整位置）';
+    }
+    this.touch();
+  }
+
   private toggleDirection(): void {
     if (this.mapping.direction !== null) {
       this.mapping.direction = null;
       this.status = '已关闭方向盘';
     } else {
-      const d = EditCodec.blank().direction;
-      this.mapping.direction = d !== null ? d : this.buildDirection();
+      this.mapping.direction = this.buildDirection();
       this.status = '已启用方向盘（中心在画布中央）';
     }
     this.touch();
@@ -923,18 +967,22 @@ export struct EditorPage {
         this.busy = false;
         return;
       }
-      // 写前备份
-      const before: Uint8Array = await this.session.readDeviceMap(this.slot);
-      if (before.length > 0) {
-        SettingsStore.setXyBackup(this.slot, this.bytesToHex(before));
-        AppLog.info('xy', `编辑器写入前已备份槽位 ${this.slot}`);
-      }
+      // 先检查空间（避免白备份），再备份，最后写
       await this.session.refreshXiaoyaoStatus();
       const space: number = this.snap.xySpace;
       if (space >= 0 && space < blob.length) {
         this.status = `剩余空间不足：${space} < ${blob.length}`;
         this.busy = false;
         return;
+      }
+      const before: Uint8Array = await this.session.readDeviceMap(this.slot);
+      let backupNote: string = '';
+      if (before.length > 0) {
+        SettingsStore.setXyBackup(this.slot, this.bytesToHex(before));
+        AppLog.info('xy', `编辑器写入前已备份槽位 ${this.slot}（${before.length} 字节）`);
+      } else {
+        backupNote = '；注意：写前备份读取为空（设备可能不支持回读），建议先手动回读一次';
+        AppLog.warn('xy', '编辑器写入前回读为空，跳过备份');
       }
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
       if (rc !== 0) {
@@ -955,9 +1003,9 @@ export struct EditorPage {
           }
         }
         diff += Math.abs(after.length - blob.length);
-        this.status = diff === 0
+        this.status = (diff === 0
           ? `写入成功并校验一致（${blob.length} 字节）✅`
-          : `写入完成但回读不一致：差异 ${diff} 字节`;
+          : `写入完成但回读不一致：差异 ${diff} 字节`) + backupNote;
       }
       AppLog.info('xy', `编辑器写入槽位 ${this.slot}：rc=${rc}，${blob.length} 字节，diff=${diff}`);
     } catch (e) {
