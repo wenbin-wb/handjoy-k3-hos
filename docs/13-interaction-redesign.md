@@ -355,3 +355,73 @@
 而编辑器必须横屏才能与横屏游戏截图对齐（安卓同为横屏全屏）。
 **取舍**：放弃 2in1/PC 安装能力，换取手机/平板上的正确横屏编辑体验。
 若后续需要 2in1 支持，需另找不触发该告警的横屏方案。
+---
+
+## 11. 编辑器复刻结果（2026-12-13，按安卓源码逐项实现）
+
+本节记录最终实现状态。**所有依据均来自反编译源码与资源**，行号对应 `re/jadx/sources/` 与 `re/apktool/res/`。
+
+### 11.1 已对齐安卓的部分
+
+| 项 | 安卓依据 | 实现 |
+|---|---|---|
+| 按键生成方式 | `DragViewContainer.java:2283-2374` | 按键盘的键生成对应按键；同键重复按只选中，不重复生成 |
+| 「添加按键」菜单 | `KeysMapToolBar.java:244-261` | K3 经 `adapter/a.b(6)`=4096，安卓只显示「键鼠方向键」；鸿蒙另留「添加摇杆 / 添加视角」两个备用入口（标注非安卓入口，主入口为摇杆移动 / 鼠标位移事件，见 11.5） |
+| 按键背景图 | `DragViewKey.java` 的 `getTheme().l` | APK 原图入库（逐像素一致）：`single_key_mode_normal / _freq_click / _divide / _pop_win_down / _vision / _press_click / _record_macro` |
+| 按键布局 | `layout/drag_item_view.xml` | 圆形 40dp（`KEY_SIZE_VP=40`），居中单行键名（白字），无第二行 |
+| 方向盘 / 摇杆 / 视角外观 | `drawable/drag_item_key_r_bg.xml`（底色 `#22000000`、虚线 1dp/2dp）；`DragViewDor/Motion/Mouse` 的 `getTheme().m` | 半透明黑圆 + 1dp 白色虚线描边；尺寸方向盘/视角 55dp、摇杆 60dp（`dimens.xml`）；图标 `icon_shangxiazuoyou_gao` / `ls_mode_normal` / `rs_mode_normal` / `icon_shubiao` |
+| 工具栏 | `layout-land/keys_map_main_ios_ui.xml`；`DragViewContainer.java:525-528` | 六项顺序一致，顶部水平居中 |
+| 进入/退出编辑的设备模式 | `DragViewActivity.java:167-169`；`app/a.java:84-89` | 进入切配置模式（1），退出切回 HID（0） |
+| 设置面板结构 | `layout-land/drag_view_config.xml` | 左栏功能项列表 + 右栏说明与控件 + 底部「保存」 |
+
+### 11.2 各面板的左栏功能项（依据 `acj.java` 与 `DragViewConfigContainer.java:492-544`）
+
+| 控件 | 取左栏的方法 | 逍遥模式下的项 | 说明文案 |
+|---|---|---|---|
+| 普通按键 | `acj.b(int)` | 普通点击、按下点击、按下抬起点击、连续点击、分身模式、吃鸡视角、按键宏 | 见 `acj.a(Context,int)` |
+| 摇杆 `DragViewMotion` | `acj.j()` | 200 普通模式 | 摇杆普通设置。 |
+| 视角 `DragViewMouse` | `acj.g()` | 102 普通点击 | 摇杆普通设置。 |
+| 方向盘 `DragViewDor` | `acj.i()` | 502 基本设置 | 方向键，可在映射界面双指放大。 |
+
+K3 上不出现的项（源码条件不成立）：
+- 普通按键的「辅助射击（22）」：条件 `!a.b() && i.f(key)`，`a.b()` 为 deviceType∈{4,8}，K3 为 6
+- 普通按键的「MOBA 模式（25）」：条件 `a.a()` 为 deviceType==4
+
+### 11.3 各面板的专属控件
+
+| 面板 | 安卓依据 | 控件 |
+|---|---|---|
+| 普通点击 | `DragViewConfigKeyNormalUtman` | 「防止【吃鸡类游戏】视觉失灵：」+ 关闭 / 开启 / 上/下车专用（→ upmouse）。**无压枪滑杆**（其容器在该面板从未被设为可见，XML 默认 gone） |
+| 连续点击 | `DragViewConfigKeyRepeatUtman`；`layout/drag_config_setting_repeat_view_utman.xml` | 「速度设置：」滑杆 1..10 默认 5；「开关键（全局）」+ 设置按键 / 清除按键 |
+| 按下抬起点击 | `DragViewConfigKeyDoubleClickUtman` | 关闭 / 开启两个按钮（→ upmouse 0/1；第三项在该面板隐藏） |
+| 分身模式 | `DragViewConfigKeyDivideUtman`；`arrays.xml` 的 `key_divide_values` | 「分身设置：」数量 2 / 3，默认 2；关闭 / 开启 |
+| 吃鸡视角 | `DragViewConfigKeyVision` | 仅说明文字 |
+| 摇杆 | `DragViewConfigMotionNormal` | 疾跑锁定开关；锁定键与设置按钮 |
+| 视角 | `DragViewConfigMouseFpsUtman` | 「鼠标速度：」滑杆 1..255 默认 5（代码 `:165` 改范围，写 `moveSpeed`）+ 建议值说明（建议 32） |
+| 方向盘 | `DragViewConfigDorNormalUtman`；`layout/dragv_dor_config_view_utman.xml` | 疾跑切换开关；依次按下四个键设置方向键 |
+
+### 11.4 有意不显示的安卓控件
+
+| 面板 | 不显示的控件 | 原因（源码依据） |
+|---|---|---|
+| 按下抬起点击 | 抬起延迟滑杆（`downupDelay`） | 该容器在 Utman 面板中从未被设为可见（复核确认）；逍遥模式编码器 `z1/acd.java` 也不写该字段，对写入键盘的数据没有作用 |
+| 视角 | 半径滑杆 | 逍遥模式编码器 `z1/acf.java` 只写圆心与 `moveSpeed`，不写半径 |
+| 普通点击 | 「防止视觉失灵」选项区 | **（更正，此前写反了）该区在 K3 上是显示的**：源码是 `if (a.b()) 隐藏`，`a.b()` 为 deviceType∈{4,8}（`a.java:151-154`），K3=6 时为 false，不隐藏。已按显示实现 |
+
+### 11.5 未对齐的部分（如实列出）
+
+| 项 | 说明 |
+|---|---|
+| **按键宏面板** | 安卓为完整宏管理界面（`DragViewConfigKeyRecordMacroUtman2`，约 800 行）：「我的配置 / 官方配置」页签、搜索、上传、编辑、重命名、删除、执行方式。数据来自宏文件 `touchdata/<包名>/macro/macro_touch.d` 与云端。鸿蒙端没有宏数据与录制功能，**未实现**，目前只显示说明文字 |
+| 「添加摇杆 / 添加视角」入口 | **不是安卓的入口位置**。安卓里摇杆由「摇杆移动事件」（motionId=1 且坐标非 0，`ControllerAdapter$1.java:241-243`）、视角由「鼠标位移事件」（`:417`）生成，键码 KEY_LS=10001 / KEY_MOUSE=10003。鸿蒙端已按同一事件实现生成（`handleInput` 处理 JOYSTICK / MOUSE_MOVE）；菜单里的两项只是无该硬件时的备用入口，已标注 |
+| 被点按键飞到左上角的动画 | 安卓 `DragViewConfigContainer.java:307-330` 有 300ms 动画，**未实现** |
+| 「导入游戏截图」 | **鸿蒙独有**。安卓自动截屏，鸿蒙不允许截取其它应用，只能从相册导入，放在「更多」菜单 |
+| 「演示按键（无键盘时验证）」 | **鸿蒙独有**，仅用于无键盘环境验证 |
+| 连续点击的「开关键（全局）」 | **（已修复）**此前编辑器把该值存在页面自己的状态里，没传到映射对象。现已按原版逻辑（`DragViewConfigKeyRepeatUtman.java:146-156`）写入映射对象的 `repeatSwitch`（编码器 `XiaoyaoCodec.ets:598-603` 读取并写入「重复点击尾」），并复刻了鼠标键不可作开关键的提示（`i.f()`：键码 25-29 / 34-38） |
+| 分身点 | 生成的分身点与主键坐标相同，**没有提供单独拖动分身点的交互** |
+
+### 11.6 验证情况
+
+- 门禁：`build clean` 0 告警；`lint` 0 error / 11 warning；协议自检 42 条断言
+- **模拟器验证**（Pura 90 Pro，API 26）：按键外观与生成、普通点击 / 连续点击 / 分身模式 / 摇杆 / 视角 / 方向盘面板均已截图
+- **真机验证**（Pura 80 Pro+）：仅验证了「按键盘的键能生成按键」（进入编辑后设备切到配置模式，日志可见按键帧）。各面板的真机显示**未验证**

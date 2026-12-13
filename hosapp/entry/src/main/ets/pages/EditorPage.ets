@@ -89,7 +89,8 @@ export struct EditorPage {
    * 浮动面板：0=无 1=属性 2=列表 3=存档 */
   @State panelTab: number = 0;
   /** 连续点击的全局开关键（原版 getGlobalConfigBean().repeatClickSwitch，0=未设） */
-  @State repeatSwitch: number = 0;
+  /** 正在捕获连续点击的「开关键（全局）」 */
+  @State repeatCapture: boolean = false;
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
   /** 当前选中的摇杆下标 */
@@ -107,10 +108,14 @@ export struct EditorPage {
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
   private static readonly TYPE_OPTIONS: Array<TypeOption> = EditorPage.buildTypes();
-  /** 按键尺寸：安卓 drag_item_view.xml 的 drag_no_scale_container 为 40dp */
-  private static readonly KEY_SIZE_VP: number = 56;
-  /** 方向盘/摇杆/视角的尺寸（安卓 drag_item_view_width 的放大档，对应方向键图 312px） */
-  private static readonly SPECIAL_SIZE_VP: number = 96;
+  // 尺寸取安卓 dimens.xml（DragViewContainer.java:196-201 读取）：
+  //   drag_item_view_width/height = 40dp（普通按键）
+  //   drag_dor_view_width/height  = 55dp（方向盘、视角）
+  //   drag_motion_view_width/height = 60dp（摇杆）
+  private static readonly KEY_SIZE_VP: number = 40;
+  private static readonly DOR_SIZE_VP: number = 55;
+  private static readonly MOUSE_SIZE_VP: number = 55;
+  private static readonly MOTION_SIZE_VP: number = 60;
   private static readonly DESIGN_W: number = 5760;
   private static readonly DESIGN_H: number = 3240;
 
@@ -372,6 +377,9 @@ export struct EditorPage {
         .backgroundColor('#CC222222')
         .borderRadius(8)
 
+      // 「添加按键」菜单：KeysMapToolBar.java:247-261 —— K3（deviceType=6）经 adapter/a.b(6) 得 4096，
+      // 只加入「键鼠方向键」一项（没有手柄方向键）。摇杆与视角不在此菜单：
+      // 安卓由摇杆移动 / 鼠标位移事件生成（ControllerAdapter$1.java:190、:417），见 handleInput。
       Text('添加按键')
         .fontSize(12)
         .fontColor(Color.White)
@@ -379,15 +387,14 @@ export struct EditorPage {
         .backgroundColor('#CC333333')
         .borderRadius(8)
         .bindMenu([
-          { value: '手柄方向键', action: (): void => { this.addDirection(); } },
           { value: '键鼠方向键', action: (): void => { this.addDirection(); } },
-          // 以下两项不是安卓的入口：安卓里摇杆（10001/10002）与视角由特定键盘事件生成，
-          // 触发键码未能从源码确认，这里提供菜单入口以保证功能可用。
-          { value: '添加摇杆', action: (): void => { this.addMotion(); } },
-          { value: '添加视角', action: (): void => { this.toggleMouse(); } }
+          // 以下两项不是安卓的入口，仅作无摇杆/鼠标硬件时的备用入口
+          { value: '添加摇杆（备用入口）', action: (): void => { this.addMotion(); } },
+          { value: '添加视角（备用入口）', action: (): void => { this.toggleMouse(); } }
         ])
 
-      Text(this.slot === 1 ? 'A 空间' : 'M 空间')
+      // 工具栏第 3 项：原版文案为「切换数据」（keys_map_btn_select_data），这里是 A / M 两个存储空间
+      Text('切换数据')
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
@@ -395,18 +402,20 @@ export struct EditorPage {
         .borderRadius(8)
         .bindMenu([
           {
-            value: 'A 空间',
+            value: '保存到A空间',
             action: (): void => {
               this.slot = 1;
               this.mapping.slot = 1;
+              this.status = '当前存储空间：A';
               this.touch();
             }
           },
           {
-            value: 'M 空间',
+            value: '保存到M空间',
             action: (): void => {
               this.slot = 2;
               this.mapping.slot = 2;
+              this.status = '当前存储空间：M';
               this.touch();
             }
           }
@@ -428,28 +437,25 @@ export struct EditorPage {
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
         .backgroundColor('#CC333333')
         .borderRadius(8)
+        // 「更多」菜单按 KeysMapToolBar.java:174-183 的顺序与文案：
+        //   保存到外设（子项：保存到A空间 / 保存到M空间）、恢复默认、保存到本地、查看包名和分辨率
+        // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
         .bindMenu([
           {
-            value: '导入游戏截图',
-            action: (): void => {
-              this.importBackground();
-            }
-          },
-          {
-            value: '保存到键盘',
+            value: '保存到外设',
             action: (): void => {
               this.confirmWrite();
             }
           },
           {
-            value: '重置映射',
+            value: '恢复默认',
             action: (): void => {
               this.mapping = EditCodec.blank();
               this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : 6;
               this.selectedUid = '';
               this.panelTab = 0;
               this.touch();
-              this.status = '已重置映射';
+              this.status = '已恢复默认';
             }
           },
           {
@@ -459,16 +465,24 @@ export struct EditorPage {
             }
           },
           {
-            value: '演示按键（无键盘时验证）',
+            value: '查看包名和分辨率',
             action: (): void => {
-              this.demoKeyPress();
+              const d: display.Display = display.getDefaultDisplaySync();
+              // 原版格式 pkg_and_ratio：「包名：%s,分辨率比例：%s」
+              this.status = '包名：' + (this.mapping.game.length > 0 ? this.mapping.game : '未设置') +
+                ',分辨率比例：' + d.width + '×' + d.height;
             }
           },
           {
-            value: '查看包名比例',
+            value: '导入游戏截图（鸿蒙补充）',
             action: (): void => {
-              const d: display.Display = display.getDefaultDisplaySync();
-              this.status = '包名：' + (this.mapping.title.length > 0 ? this.mapping.title : '未设置') + '；屏幕：' + d.width + '×' + d.height;
+              this.importBackground();
+            }
+          },
+          {
+            value: '演示按键（无键盘时验证）',
+            action: (): void => {
+              this.demoKeyPress();
             }
           }
         ])
@@ -560,23 +574,23 @@ export struct EditorPage {
       if (this.renderTick >= 0 && this.mapping.direction !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
-            .width(EditorPage.SPECIAL_SIZE_VP)
-            .height(EditorPage.SPECIAL_SIZE_VP)
-            .fill('#66000000')
+            .width(EditorPage.DOR_SIZE_VP)
+            .height(EditorPage.DOR_SIZE_VP)
+            .fill('#22000000')
             .stroke(Color.White)
             .strokeWidth(1)
-            .strokeDashArray([2, 3])
+            .strokeDashArray([1, 2])
           Image($r('app.media.icon_shangxiazuoyou_gao'))
             .width('78%')
             .height('78%')
             .objectFit(ImageFit.Contain)
             .draggable(false)
         }
-        .width(EditorPage.SPECIAL_SIZE_VP)
-        .height(EditorPage.SPECIAL_SIZE_VP)
+        .width(EditorPage.DOR_SIZE_VP)
+        .height(EditorPage.DOR_SIZE_VP)
         .position({
-          x: this.toVpX(this.mapping.direction.centerX) - EditorPage.SPECIAL_SIZE_VP / 2,
-          y: this.toVpY(this.mapping.direction.centerY) - EditorPage.SPECIAL_SIZE_VP / 2
+          x: this.toVpX(this.mapping.direction.centerX) - EditorPage.DOR_SIZE_VP / 2,
+          y: this.toVpY(this.mapping.direction.centerY) - EditorPage.DOR_SIZE_VP / 2
         })
         .onClick(() => {
           this.selectedUid = EditConst.UID_DIRECTION;
@@ -590,23 +604,23 @@ export struct EditorPage {
       ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
-            .width(EditorPage.SPECIAL_SIZE_VP)
-            .height(EditorPage.SPECIAL_SIZE_VP)
-            .fill('#66000000')
+            .width(EditorPage.MOTION_SIZE_VP)
+            .height(EditorPage.MOTION_SIZE_VP)
+            .fill('#22000000')
             .stroke(Color.White)
             .strokeWidth(1)
-            .strokeDashArray([2, 3])
+            .strokeDashArray([1, 2])
           Image(motion.motionId === 1 ? $r('app.media.ls_mode_normal') : $r('app.media.rs_mode_normal'))
             .width('82%')
             .height('82%')
             .objectFit(ImageFit.Contain)
             .draggable(false)
         }
-        .width(EditorPage.SPECIAL_SIZE_VP)
-        .height(EditorPage.SPECIAL_SIZE_VP)
+        .width(EditorPage.MOTION_SIZE_VP)
+        .height(EditorPage.MOTION_SIZE_VP)
         .position({
-          x: this.toVpX(motion.centerX) - EditorPage.SPECIAL_SIZE_VP / 2,
-          y: this.toVpY(motion.centerY) - EditorPage.SPECIAL_SIZE_VP / 2
+          x: this.toVpX(motion.centerX) - EditorPage.MOTION_SIZE_VP / 2,
+          y: this.toVpY(motion.centerY) - EditorPage.MOTION_SIZE_VP / 2
         })
         .onClick(() => {
           // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
@@ -621,23 +635,23 @@ export struct EditorPage {
       if (this.renderTick >= 0 && this.mapping.mouse !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
-            .width(EditorPage.SPECIAL_SIZE_VP)
-            .height(EditorPage.SPECIAL_SIZE_VP)
-            .fill('#66000000')
+            .width(EditorPage.MOUSE_SIZE_VP)
+            .height(EditorPage.MOUSE_SIZE_VP)
+            .fill('#22000000')
             .stroke(Color.White)
             .strokeWidth(1)
-            .strokeDashArray([2, 3])
+            .strokeDashArray([1, 2])
           Image($r('app.media.icon_shubiao'))
             .width('82%')
             .height('82%')
             .objectFit(ImageFit.Contain)
             .draggable(false)
         }
-        .width(EditorPage.SPECIAL_SIZE_VP)
-        .height(EditorPage.SPECIAL_SIZE_VP)
+        .width(EditorPage.MOUSE_SIZE_VP)
+        .height(EditorPage.MOUSE_SIZE_VP)
         .position({
-          x: this.toVpX(this.mapping.mouse.centerX) - EditorPage.SPECIAL_SIZE_VP / 2,
-          y: this.toVpY(this.mapping.mouse.centerY) - EditorPage.SPECIAL_SIZE_VP / 2
+          x: this.toVpX(this.mapping.mouse.centerX) - EditorPage.MOUSE_SIZE_VP / 2,
+          y: this.toVpY(this.mapping.mouse.centerY) - EditorPage.MOUSE_SIZE_VP / 2
         })
         .onClick(() => {
           // 选中视角并打开它的设置（此前误设为方向盘的 id）
@@ -814,31 +828,29 @@ export struct EditorPage {
                 .fontColor('#7FD3FF')
                 .width('100%')
             }
-            // 自定义方向键（drag_view_config_direction_key_setting_reminder）
+            // 自定义方向键（drag_view_config_direction_key_setting_reminder）：
+            // 安卓为十字表格（custom_keys_denoter）——「上」居中独占一行，下一行「左 / 下 / 右」，
+            // 格内直接显示键名（点击格子后按键盘设置该方向）
             Text('请依次按下四个键进行设置').fontSize(12).fontColor(Color.White).width('100%')
-            Row({ space: 8 }) {
-              this.dirKeyBtn('上', (): void => {
+            Row() {
+              Blank()
+              this.dirKeyCell('上', this.dirUpName(), (): void => {
                 this.startDirKeyCapture(0);
               })
-              this.dirKeyBtn('左', (): void => {
-                this.startDirKeyCapture(1);
-              })
-              this.dirKeyBtn('下', (): void => {
-                this.startDirKeyCapture(2);
-              })
-              this.dirKeyBtn('右', (): void => {
-                this.startDirKeyCapture(3);
-              })
+              Blank()
             }
             .width('100%')
-            Row({ space: 8 }) {
-              Text('当前：上 ' + this.keyName(this.mapping.direction !== null ? this.mapping.direction.up : 0) +
-                ' / 下 ' + this.keyName(this.mapping.direction !== null ? this.mapping.direction.down : 0) +
-                ' / 左 ' + this.keyName(this.mapping.direction !== null ? this.mapping.direction.left : 0) +
-                ' / 右 ' + this.keyName(this.mapping.direction !== null ? this.mapping.direction.right : 0))
-                .fontSize(10)
-                .fontColor('#CCCCCC')
-                .layoutWeight(1)
+            Divider().color('#FF333333').strokeWidth(1)
+            Row() {
+              this.dirKeyCell('左', this.dirLeftName(), (): void => {
+                this.startDirKeyCapture(1);
+              })
+              this.dirKeyCell('下', this.dirDownName(), (): void => {
+                this.startDirKeyCapture(2);
+              })
+              this.dirKeyCell('右', this.dirRightName(), (): void => {
+                this.startDirKeyCapture(3);
+              })
             }
             .width('100%')
           } else if (this.isMotionSelected()) {
@@ -880,13 +892,14 @@ export struct EditorPage {
             }
           } else if (this.isMouseSelected()) {
             // ---- 视角（DragViewConfigMouseFpsUtman + drag_config_setting_mouse_fps_view.xml）----
-            // 逍遥模式保留「图标速度」滑杆（icon_speed_seekbar，慢—快，1..10）→ MouseBean.moveSpeed。
-            // 面板里另有「半径」滑杆，这里不显示：逍遥模式编码器 acf.java 只写圆心与 moveSpeed，
-            // 不写半径，该值对写入键盘的数据没有作用（且 XyMouse 没有对应字段）。
+            // 逍遥模式只显示「鼠标速度：」滑杆（icon_speed_seekbar）：布局里写的是 1..10，
+            // 但代码把范围改成 1..255、默认 5（DragViewConfigMouseFpsUtman.java:165
+            // 的 getConfigBuilder().c(5).b(255).a(1)），写入 MouseBean.moveSpeed。
+            // 同面板的「FPS 移动速度」「半径」「滚轮」等容器在 Utman 版里全部隐藏（:106-109）。
+            Text('鼠标速度：').fontSize(12).fontColor(Color.White).width('100%')
             Row({ space: 8 }) {
-              Text('图标速度').fontSize(11).fontColor(Color.White).width(64)
               Text('慢').fontSize(11).fontColor('#CCCCCC')
-              Slider({ value: this.cfgMoveSpeed(), min: 1, max: 10, step: 1, style: SliderStyle.OutSet })
+              Slider({ value: this.cfgMoveSpeed(), min: 1, max: 255, step: 1, style: SliderStyle.OutSet })
                 .layoutWeight(1)
                 .onChange((v: number) => {
                   if (this.mapping.mouse !== null) {
@@ -897,9 +910,20 @@ export struct EditorPage {
               Text('快').fontSize(11).fontColor('#CCCCCC')
             }
             .width('100%')
+            Text(`${this.cfgMoveSpeed()}`).fontSize(11).fontColor('#7FD3FF').width('100%')
+            // drag_config_container_icon_speed_desc（:110 设为可见）
+            Text('速度建议设置成【32】，如果鼠标速度过慢，建议调整鼠标自身DPI。32为鼠标原始速度，平滑度最好。超过32会在原始速度上增加倍速，影响平滑度。')
+              .fontSize(10)
+              .fontColor('#CCCCCC')
+              .width('100%')
           } else if (this.current() !== null) {
-            // ---- 普通点击（DragViewConfigKeyNormalUtman）：触发方式三选一 关闭/开启/上/下车专用 ----
+            // ---- 普通点击（DragViewConfigKeyNormalUtman）----
+            // 右栏为「防止【吃鸡类游戏】视觉失灵：」标题 + 关闭 / 开启 / 上/下车专用 三态
+            // （drag_config_normal_avoid_eye_not_work*；K3 上 a.b() 为 false，所以这块是显示的）。
+            // 不显示「压枪力度」滑杆：其容器 drag_config_fps_fire_balance_container 在 Utman 面板里
+            // 从未被设为可见（DragViewConfigKeyNormalUtman.java:83 仅 findView，XML 默认 gone）。
             if (this.currentType() === 1) {
+              Text('防止【吃鸡类游戏】视觉失灵：').fontSize(12).fontColor(Color.White).width('100%')
               Row({ space: 6 }) {
                 this.segBtn('关闭', this.currentUpmouse() === 0, (): void => {
                   this.setUpmouse(0);
@@ -910,21 +934,6 @@ export struct EditorPage {
                 this.segBtn('上/下车专用', this.currentUpmouse() === 2, (): void => {
                   this.setUpmouse(2);
                 })
-              }
-              .width('100%')
-              // 压枪力度（drag_config_fps_fire_balance_seek_bar：范围 0..50）
-              Row({ space: 8 }) {
-                Text('小').fontSize(11).fontColor('#CCCCCC')
-                Slider({ value: this.cfgFreq(), min: 0, max: 50, step: 1, style: SliderStyle.OutSet })
-                  .layoutWeight(1)
-                  .onChange((v: number) => {
-                    const c: EditControl | null = this.current();
-                    if (c !== null) {
-                      c.freq = v;
-                      this.touch();
-                    }
-                  })
-                Text('大').fontSize(11).fontColor('#CCCCCC')
               }
               .width('100%')
             }
@@ -951,7 +960,7 @@ export struct EditorPage {
               Row({ space: 8 }) {
                 Text('开关键（全局）').fontSize(12).fontColor(Color.White)
                 Blank()
-                Text(this.capturing ? '点击键鼠/手柄输入按键' : this.cfgRepeatSwitchText())
+                Text(this.repeatCapture ? '点击键鼠/手柄输入按键' : this.cfgRepeatSwitchText())
                   .fontSize(12)
                   .fontColor('#7FD3FF')
                 Button('设置按键')
@@ -960,8 +969,9 @@ export struct EditorPage {
                   .backgroundColor('#1E64D6')
                   .fontColor(Color.White)
                   .onClick(() => {
-                    this.capturing = !this.capturing;
-                    this.status = this.capturing ? '点击键鼠/手柄输入按键' : '';
+                    // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
+                    this.repeatCapture = !this.repeatCapture;
+                    this.status = this.repeatCapture ? '点击键鼠/手柄输入按键' : '';
                   })
                 Button('清除按键')
                   .height(30)
@@ -969,25 +979,28 @@ export struct EditorPage {
                   .backgroundColor('#555555')
                   .fontColor(Color.White)
                   .onClick(() => {
-                    this.repeatSwitch = 0;
-                    this.capturing = false;
+                    // 原版 sbtn_assist_clear（文案 keys_map_btn_reset「恢复默认」）：
+                    // 把全局开关键清回未设置。写映射对象的 repeatSwitch，编码器读的正是这个字段。
+                    this.mapping.repeatSwitch = 0;
+                    this.repeatCapture = false;
                     this.touch();
                   })
               }
               .width('100%')
             }
             // ---- 按下抬起点击（DragViewConfigKeyDoubleClickUtman）----
-            // 只有「开启」开关（toggle_is_mouse_protect → upmouse 0/1，:156-160）。
-            // 原版面板里的抬起延迟滑杆（downupDelay）不显示：逍遥模式编码器 acd.java 不写该字段，
-            // 在本模式下对写入键盘的数据没有作用；且 EditControl 没有对应字段，不能借 r 字段保存。
+            // 「关闭 / 开启」两个按钮（:114-118 加 close/open，onClick :204-207 写 upmouse 0/1），
+            // 第三项「上/下车专用」在该面板被隐藏（:114 m.setVisibility(8)）。
+            // 原版面板里的抬起延迟滑杆（downupDelay）不显示：该容器在 Utman 面板中从未被设为可见，
+            // 逍遥模式编码器也不写该字段（复核确认，此前注释只说对了一半）。
             else if (this.currentType() === 10) {
               Row({ space: 8 }) {
-                Text('开启').fontSize(12).fontColor(Color.White)
-                Blank()
-                Toggle({ type: ToggleType.Switch, isOn: this.currentUpmouse() === 1 })
-                  .onChange((on: boolean) => {
-                    this.setUpmouse(on ? 1 : 0);
-                  })
+                this.segBtn('关闭', this.currentUpmouse() === 0, (): void => {
+                  this.setUpmouse(0);
+                })
+                this.segBtn('开启', this.currentUpmouse() === 1, (): void => {
+                  this.setUpmouse(1);
+                })
               }
               .width('100%')
             }
@@ -1074,7 +1087,7 @@ export struct EditorPage {
    */
   private cfgItems(): Array<CfgItem> {
     const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
-    // 左栏功能项按控件种类取（DragViewConfigContainer.java:492-544 的 instanceof 分支）：
+    // 左栏功能项按控件种类取（DragViewConfigContainer.java:379-544 的 instanceof 分支（Key 379 / Motion 492 / Mouse 512 / Dor 536））：
     //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]「普通模式」
     //   DragViewMouse  视角 → acj.g()   逍遥模式 = [102]「普通点击」
     //   DragViewDor    方向盘 → acj.i() 逍遥模式 = [502]「基本设置」
@@ -1153,23 +1166,31 @@ export struct EditorPage {
       return '摇杆普通设置。';
     }
     if (this.isMouseSelected()) {
-      // acj.a(ctx,102) 与 100 共用 DOC_OF_MOTION_NORMAL
-      return '摇杆普通设置。';
+      // acj.a(ctx,102) → DOC_OF_MOUSE_NORMAL（与 100 共用）
+      return '鼠标滑动方式，FPS移动速度，指针速度设置';
     }
     switch (this.cfgSel()) {
       case 0:
+        // acj.a(ctx,19) → DOC_OF_KEY_NORMAL
         return '普通模式，模拟一次在屏幕上的点击。';
       case 1:
+        // acj.a(ctx,16) → DOC_OF_PRESS_CLICK
         return '按下按钮点击';
       case 2:
+        // acj.a(ctx,21) → drag_view_config_one_key_two_clicking_mode
         return '弹窗模式：按下当前键点击红色区域，松开点击蓝色区域。';
       case 3:
+        // acj.a(ctx,23) → DOC_OF_KEY_REPEAT
+        return '连击模式，表示在屏幕上某一个点进行固定频率的点击。';
       case 4:
-        return '';
+        // acj.a(ctx,24) → DOC_OF_KEY_DIVIDE
+        return '点击设置区域，即可生成分身，最多可拥有两个分身，点击分身即可删除分身。';
       case 5:
+        // acj.a(ctx,20) → DOC_OF_LOCAL_MOUSE
         return '适用于吃鸡类游戏小眼睛自由查看视角功能';
       case 6:
-        return '模拟手指操作';
+        // acj.a(ctx,27) 无返回值，安卓此处说明为空
+        return '';
       default:
         return '';
     }
@@ -1275,21 +1296,37 @@ export struct EditorPage {
     return tick < 0 || m === null || m.moveSpeed <= 0 ? 5 : m.moveSpeed;
   }
 
-  /** 方向键按钮（dragv_dor_config_view_utman.xml 的 up/left/down/right_key_denoter） */
+  /** 方向键格子（dragv_dor_config_view_utman.xml 的 up/left/down/right_key_denoter：格内直接显示键名） */
   @Builder
-  dirKeyBtn(text: string, onTap: () => void): void {
-    Text(text)
-      .fontSize(13)
+  dirKeyCell(dir: string, key: string, onTap: () => void): void {
+    Text(dir + '\n' + key)
+      .fontSize(12)
       .fontColor(Color.White)
       .textAlign(TextAlign.Center)
       .layoutWeight(1)
-      .height(36)
-      .backgroundColor('#55222222')
+      .height(56)
+      .backgroundColor('#33222222')
       .borderRadius(8)
       .border({ width: 1, color: '#66FFFFFF' })
       .onClick(() => {
         onTap();
       })
+  }
+
+  private dirUpName(): string {
+    return this.keyName(this.mapping.direction !== null ? this.mapping.direction.up : 0);
+  }
+
+  private dirDownName(): string {
+    return this.keyName(this.mapping.direction !== null ? this.mapping.direction.down : 0);
+  }
+
+  private dirLeftName(): string {
+    return this.keyName(this.mapping.direction !== null ? this.mapping.direction.left : 0);
+  }
+
+  private dirRightName(): string {
+    return this.keyName(this.mapping.direction !== null ? this.mapping.direction.right : 0);
   }
 
   /**
@@ -1376,9 +1413,12 @@ export struct EditorPage {
     }
   }
 
-  /** 连续点击的「开关键（全局）」显示文字（原版 alb.a(code)：0 → 171 默认键） */
+  /** 连续点击「开关键（全局）」的显示文字。读映射对象的 repeatSwitch（编码器写入时用的同一字段）；
+   *  未设置时显示默认键（原版 alb.a(171)：0 等价于 171） */
   private cfgRepeatSwitchText(): string {
-    return this.repeatSwitch === 0 ? this.keyName(171) : this.keyName(this.repeatSwitch);
+    const tick: number = this.renderTick; // 建立 @State 依赖
+    const v: number = this.mapping.repeatSwitch;
+    return this.keyName(v === 0 ? 171 : v);
   }
 
   // ---------------- 控件列表 ----------------
@@ -1551,14 +1591,50 @@ export struct EditorPage {
   }
 
   /**
-   * 键盘按键进入编辑器（对齐安卓 DragViewContainer.java:2283-2374 的 a(key, action, mode)）：
-   * - 设置面板打开时：按键用于「绑定按键」
-   * - 否则按下(action==1)一个键：
-   *     · 该键已有映射 → 选中它并打开设置（同键重复按只选中，不重复生成）
-   *     · 没有 → 在画面中央生成该键的透明按键（默认类型：普通点击），可直接拖动
+   * 输入事件进入编辑器。
+   * 键盘按键：对齐安卓 DragViewContainer.java:2283-2374 的 a(key, action, mode)
+   *   - 设置面板打开时：按键用于「绑定按键」
+   *   - 否则按下(action==1)一个键：
+   *       · 该键已有映射 → 只选中它（DragViewContainer.java:2294-2296 仅切换按下态，不打开面板）
+   *       · 没有 → 在画面中央生成该键的透明按键（默认类型：普通点击），可直接拖动
+   * 摇杆 / 视角：对齐 ControllerAdapter$1.java:241-243 与 :417
+   *   - 摇杆坐标不为 0 → 生成摇杆（KEY_LS=10001）
+   *   - 鼠标位移不为 0 → 生成视角（KEY_MOUSE=10003）
    */
   private handleInput(ev: HjInputEvent): void {
+    if (ev.kind === HjEventKind.JOYSTICK) {
+      // K3（V2）的摇杆帧 0xFFF2 只带一组 X/Y，协议里没有第二个摇杆，所以只对应摇杆 1
+      if (this.panelTab !== 1 && (ev.x !== 0 || ev.y !== 0) && this.mapping.motions.length === 0) {
+        this.addMotion();
+      }
+      return;
+    }
+    if (ev.kind === HjEventKind.MOUSE_MOVE) {
+      if (this.panelTab !== 1 && (ev.x !== 0 || ev.y !== 0) && this.mapping.mouse === null) {
+        this.toggleMouse();
+      }
+      return;
+    }
     if (ev.kind !== HjEventKind.KEY) {
+      return;
+    }
+    // 连续点击的「开关键（全局）」捕获：写入映射对象的 repeatSwitch（原版 a(int,int) :146-156 → setRepeatClickSwitch）。
+    // 必须排在「重绑定当前键」之前，否则会被当成给当前按键换键。
+    if (this.repeatCapture) {
+      if (ev.action !== 1) {
+        return;
+      }
+      this.repeatCapture = false;
+      // 原版 DragViewConfigKeyRepeatUtman.java:149-151：鼠标键（i.f(code) 为 true：键码 25-29 或 34-38）
+      // 不能作为开关键，提示 key_repeat_tips_no_mouse
+      const isMouseKey: boolean = (ev.code >= 25 && ev.code <= 29) || (ev.code >= 34 && ev.code <= 38);
+      if (isMouseKey) {
+        this.status = '暂不支持鼠标按键作为开关键，请使用键盘按键';
+        return;
+      }
+      this.mapping.repeatSwitch = ev.code;
+      this.touch();
+      this.status = '已设置开关键：' + this.keyName(ev.code);
       return;
     }
     if (this.panelTab === 1 && this.capturing && this.dirCaptureSlot >= 0) {
@@ -1587,8 +1663,8 @@ export struct EditorPage {
     }
     const exist: EditControl | null = this.findByKey(ev.code);
     if (exist !== null) {
+      // 与安卓一致：同键重复按只选中并高亮，不打开设置面板（要改设置就点它）
       this.selectedUid = exist.uid;
-      this.panelTab = 1;
       this.touch();
       this.status = '已选中：' + this.keyName(ev.code);
       return;
@@ -1649,7 +1725,8 @@ export struct EditorPage {
     d.centerX = 1440;
     d.centerY = 1620;
     d.r = 160;
-    d.up = 93;
+    // 默认方向键取安卓 DragViewConfigDorNormalUtman.java:91-94：上 94 / 下 108 / 左 107 / 右 109
+    d.up = 94;
     d.right = 109;
     d.down = 108;
     d.left = 107;
