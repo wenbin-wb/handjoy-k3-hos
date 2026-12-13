@@ -323,18 +323,16 @@ export struct EditorPage {
         .backgroundColor('#CC333333')
         .borderRadius(8)
         .bindMenu([
-          {
-            value: '手柄方向键',
-            action: (): void => {
-              this.addDirection();
-            }
-          },
-          {
-            value: '键鼠方向键',
-            action: (): void => {
-              this.addDirection();
-            }
-          }
+          { value: '普通点击', action: (): void => { this.addKeyByType(1); } },
+          { value: '连击', action: (): void => { this.addKeyByType(7); } },
+          { value: '分身触点', action: (): void => { this.addKeyByType(8); } },
+          { value: '一键两击', action: (): void => { this.addKeyByType(10); } },
+          { value: '吃鸡视角', action: (): void => { this.addKeyByType(13); } },
+          { value: '按下点击', action: (): void => { this.addKeyByType(17); } },
+          { value: '辅助射击', action: (): void => { this.addKeyByType(20); } },
+          { value: '按键宏', action: (): void => { this.addKeyByType(23); } },
+          { value: '手柄方向键', action: (): void => { this.addDirection(); } },
+          { value: '键鼠方向键', action: (): void => { this.addDirection(); } }
         ])
 
       Text(this.slot === 1 ? 'A 空间' : 'M 空间')
@@ -426,6 +424,15 @@ export struct EditorPage {
     .padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor('#99000000')
     .borderRadius(10)
+  }
+
+  /** 添加指定类型的透明按键（安卓：从按键类型图标拖到画面上） */
+  private addKeyByType(type: number): void {
+    const c: EditControl = EditCodec.addControl(this.mapping, type, 2880, 1620);
+    this.selectedUid = c.uid;
+    this.panelTab = 0;
+    this.touch();
+    this.status = '已添加「' + EditCodec.typeName(type) + '」：先拖到游戏按钮上，再点它设按键';
   }
 
   /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
@@ -564,8 +571,9 @@ export struct EditorPage {
         .width(60)
         .height(40)
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(this.selectedUid === ctrl.uid ? '#E74C3C' : '#1E64D6')
+        .backgroundColor(this.selectedUid === ctrl.uid ? '#99E74C3C' : '#8C1E64D6')
         .borderRadius(8)
+        .border({ width: 1, color: '#CCFFFFFF' })
         .opacity(this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1)
         .position({
           x: this.toVpX(ctrl.x) - 30,
