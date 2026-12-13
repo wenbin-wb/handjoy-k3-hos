@@ -138,6 +138,22 @@ export struct EditorPage {
   /** 连续点击的全局开关键（原版 getGlobalConfigBean().repeatClickSwitch，0=未设） */
   /** 正在捕获连续点击的「开关键（全局）」 */
   @State repeatCapture: boolean = false;
+  // ---- 被点按键的飞行动画（安卓 DragViewConfigContainer.java:307-330 / i():337-349）----
+  /** 飞行浮层是否显示（true = 面板打开中，按键离开画布） */
+  @State flyActive: boolean = false;
+  /** 飞行是否已落到面板徽标位 */
+  @State flyLanded: boolean = false;
+  /** 飞行按键的当前中心（vp） */
+  @State flyX: number = 0;
+  @State flyY: number = 0;
+  /** 按键在画布上的原中心（vp），「保存」时飞回 */
+  @State flyFromX: number = 0;
+  @State flyFromY: number = 0;
+  /** 删除区 = 顶部工具栏（安卓 DragView.java:296-306：拖入工具栏范围内松手即删除）；vp 坐标 */
+  @State delX: number = -1;
+  @State delY: number = -1;
+  @State delW: number = 0;
+  @State delH: number = 0;
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
   /** 当前选中的摇杆下标 */
@@ -364,15 +380,43 @@ export struct EditorPage {
       // 控件浮在画布之上，不再用「卡片 + 长列表」式布局。
       Stack({ alignContent: Alignment.TopStart }) {
         this.canvasArea()
-        // 原版：工具栏顶部居中、topMargin=100px
+        // 原版：工具栏顶部居中、topMargin=100px；同时它就是删除区（拖按键进来松手即删）
         Row() {
           this.toolbarBar()
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
         .margin({ top: 33 })
+        .onAreaChange((_o: Area, n: Area) => {
+          this.delX = n.globalPosition.x as number;
+          this.delY = n.globalPosition.y as number;
+          this.delW = n.width as number;
+          this.delH = n.height as number;
+        })
         if (this.panelTab > 0) {
           this.panelOverlay()
+        }
+        // 飞行中的按键（面板打开时从画布飞到面板徽标位，「保存」时飞回）；
+        // 类型/键名读当前值：面板里切换功能后外观跟着变（安卓 setTheme 同理）
+        if (this.flyActive) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(this.keyImage(this.currentType()))
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+            Text(this.keyName(this.currentKeyRaw()))
+              .fontSize(10)
+              .fontColor(Color.White)
+              .fontWeight(FontWeight.Bold)
+              .maxLines(1)
+          }
+          .width(EditorPage.KEY_SIZE_VP)
+          .height(EditorPage.KEY_SIZE_VP)
+          .position({
+            x: this.flyX - EditorPage.KEY_SIZE_VP / 2,
+            y: this.flyY - EditorPage.KEY_SIZE_VP / 2
+          })
         }
         // 顶部左侧状态（摘要 + 提示）
         Row({ space: 8 }) {
@@ -733,10 +777,11 @@ export struct EditorPage {
           x: this.toVpX(ctrl.x) - EditorPage.KEY_SIZE_VP / 2,
           y: this.toVpY(ctrl.y) - EditorPage.KEY_SIZE_VP / 2
         })
+        // 面板打开期间该按键「飞」到了面板徽标位：原画布位置不再显示（安卓是同一个视图被移动）
+        .visibility(this.selectedUid === ctrl.uid && this.panelTab === 1 ? Visibility.None : Visibility.Visible)
         .onClick(() => {
-          this.selectedUid = ctrl.uid;
-          this.panelTab = 1;
-          this.touch();
+          // 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角）
+          this.openKeyConfig(ctrl);
         })
         .gesture(
           PanGesture({ fingers: 1 })
@@ -762,6 +807,22 @@ export struct EditorPage {
               c.x = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
               c.y = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
               this.touch();
+            })
+            .onActionEnd(() => {
+              // 删除判定（DragView.java:296-306）：松手时按键在工具栏（删除区）范围内 → 删除
+              const c2: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
+              if (c2 === null || this.delW <= 0) {
+                return;
+              }
+              const cx2: number = this.toVpX(c2.x);
+              const cy2: number = this.toVpY(c2.y);
+              if (cx2 >= this.delX && cx2 <= this.delX + this.delW && cy2 >= this.delY && cy2 <= this.delY + this.delH) {
+                if (EditCodec.removeControl(this.mapping, ctrl.uid)) {
+                  this.selectedUid = this.selectedUid === ctrl.uid ? '' : this.selectedUid;
+                  this.touch();
+                  this.status = '已删除「' + this.keyName(c2.keyRaw) + '」';
+                }
+              }
             })
         )
       }, (ctrl: EditControl) => `${ctrl.uid}-${ctrl.x}-${ctrl.y}-${ctrl.keyRaw}-${this.renderTick}`)
@@ -1097,14 +1158,15 @@ export struct EditorPage {
 
         // 底部按钮：100dp 宽、居中（原版 drag_config_back）
         Row() {
-          // 原版底部按钮：非待机键时文案为「保存」（DragViewConfigContainer.java:607，R.string.drag_config_btn_save）
+          // 原版底部按钮：非待机键时文案为「保存」（DragViewConfigContainer.java:607，R.string.drag_config_btn_save）；
+          // 点击后按键飞回画布原位、面板淡出（i():337-349）
           Button('保存')
             .width(100)
             .fontSize(13)
             .backgroundColor('#1E64D6')
             .fontColor(Color.White)
             .onClick(() => {
-              this.panelTab = 0;
+              this.closeCfgPanel();
             })
         }
         .width('100%')
@@ -1118,23 +1180,85 @@ export struct EditorPage {
     }
     .width('100%')
     .height('100%')
+    // 面板淡入 / 淡出（原版 alpha 0↔1，300ms，DragViewConfigContainer.java:326、:343）
+    .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
   }
 
-  /** 左栏顶部的按键图标（被点的那个按键） */
+  /** 左栏顶部的按键徽标：普通按键显示其外观（飞行落位后露出），其它控件显示功能名 */
   @Builder
   cfgKeyBadge(): void {
-    Column() {
-      Text(this.cfgFuncName())
-        .fontSize(11)
-        .fontColor(Color.White)
-        .maxLines(1)
+    if (this.current() !== null) {
+      Stack({ alignContent: Alignment.Center }) {
+        Image(this.keyImage(this.currentType()))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Contain)
+          .draggable(false)
+        Text(this.keyName(this.currentKeyRaw()))
+          .fontSize(9)
+          .fontColor(Color.White)
+          .fontWeight(FontWeight.Bold)
+          .maxLines(1)
+      }
+      .width(40)
+      .height(40)
+      .opacity(this.flyActive && !this.flyLanded ? 0 : 1)
+    } else {
+      Column() {
+        Text(this.cfgFuncName())
+          .fontSize(11)
+          .fontColor(Color.White)
+          .maxLines(1)
+      }
+      .width(40)
+      .height(40)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor('#1E64D6')
+      .borderRadius(8)
+      .border({ width: 1, color: Color.White })
     }
-    .width(40)
-    .height(40)
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor('#1E64D6')
-    .borderRadius(8)
-    .border({ width: 1, color: Color.White })
+  }
+
+  /** 点按键：按键飞到面板左上角徽标位（300ms，DragViewConfigContainer.h():307-330）后面板淡入 */
+  private openKeyConfig(ctrl: EditControl): void {
+    if (this.flyActive) {
+      return;
+    }
+    const cx: number = this.toVpX(ctrl.x);
+    const cy: number = this.toVpY(ctrl.y);
+    this.flyFromX = cx;
+    this.flyFromY = cy;
+    this.flyX = cx;
+    this.flyY = cy;
+    this.flyLanded = false;
+    this.flyActive = true;
+    this.selectedUid = ctrl.uid;
+    this.panelTab = 1;
+    this.touch();
+    this.getUIContext().animateTo({ duration: 300 }, () => {
+      // 徽标位中心：左栏顶部 40×40 徽标的中心（左栏 padding 4 + 徽标半径 20）
+      this.flyX = 24;
+      this.flyY = 32;
+    });
+    setTimeout(() => {
+      this.flyLanded = true;
+    }, 320);
+  }
+
+  /** 「保存」：按键飞回画布原位（i():337-341）、面板淡出（:343-349） */
+  private closeCfgPanel(): void {
+    if (this.flyActive) {
+      this.getUIContext().animateTo({ duration: 300 }, () => {
+        this.flyX = this.flyFromX;
+        this.flyY = this.flyFromY;
+      });
+      setTimeout(() => {
+        this.flyActive = false;
+        this.panelTab = 0;
+      }, 280);
+    } else {
+      this.panelTab = 0;
+    }
   }
 
   
