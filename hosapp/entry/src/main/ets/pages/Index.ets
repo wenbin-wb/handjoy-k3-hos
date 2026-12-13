@@ -279,6 +279,16 @@ struct Index {
             kind: this.permState === PermState.GRANTED ? 1 : 2
           })
           Blank()
+          // 设备测试不依赖连接（演示回放无需硬件），未连接时也要能进
+          Text('设备测试')
+            .fontSize(11)
+            .fontColor($r('app.color.brand'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.pathStack.pushPath({ name: RouteName.INPUT });
+            })
+            .accessibilityText('打开设备测试')
           Text(this.permState === PermState.GRANTED ? '重新申请' : '申请权限')
             .fontSize(11)
             .fontColor($r('app.color.brand'))

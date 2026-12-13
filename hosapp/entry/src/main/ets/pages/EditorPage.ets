@@ -249,6 +249,16 @@ export struct EditorPage {
     this.applyOrientation(false);
     // 退出编辑：设备恢复 HID，键盘继续能操作手机
     this.leaveConfigMode();
+    // 清掉未完成的交互状态（飞行动画、按键捕获、删除图标态）
+    this.flyActive = false;
+    this.flyLanded = false;
+    this.capturing = false;
+    this.repeatCapture = false;
+    this.lockCapture = false;
+    this.lockUiOn = false;
+    this.dragInProgress = false;
+    this.dirCaptureSlot = -1;
+    this.panelTab = 0;
   }
 
   /**
@@ -520,36 +530,15 @@ export struct EditorPage {
           { value: '添加视角（备用入口）', action: (): void => { this.toggleMouse(); } }
         ])
 
-      // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版打开数据选择界面——
-      // 这里提供读取 A/M 空间到编辑器与官方预置入口（读取只读不写，M 空间读法与原版一致：直接读）
+      // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版打开数据选择界面
+      // （布局文件列表 + 载入 + 添加）。这里对应为：读取 A/M 空间 + 本地存档载入 + 官方预置
       Text('切换数据')
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
         .backgroundColor('#CC333333')
         .borderRadius(8)
-        .bindMenu([
-          {
-            value: '读取A空间到编辑器',
-            action: (): void => {
-              this.readToEditor(XyConst.SLOT_A);
-            }
-          },
-          {
-            value: '读取M空间到编辑器',
-            action: (): void => {
-              this.readToEditor(XyConst.SLOT_M);
-            }
-          },
-          {
-            value: '官方预置',
-            action: (): void => {
-              if (this.pathStack !== undefined) {
-                this.pathStack.pushPath({ name: RouteName.PRESET });
-              }
-            }
-          }
-        ])
+        .bindMenu(this.switchDataMenu())
 
       Text('按键宏')
         .fontSize(12)
@@ -643,6 +632,42 @@ export struct EditorPage {
     .padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor('#99000000')
     .borderRadius(10)
+  }
+
+  /** 「切换数据」的菜单（原版 DragViewLoadContainer：布局文件列表 + 载入；此处含读取外设与存档） */
+  private switchDataMenu(): Array<MenuElement> {
+    const list: Array<MenuElement> = [];
+    list.push({
+      value: '读取A空间到编辑器',
+      action: (): void => {
+        this.readToEditor(XyConst.SLOT_A);
+      }
+    });
+    list.push({
+      value: '读取M空间到编辑器',
+      action: (): void => {
+        this.readToEditor(XyConst.SLOT_M);
+      }
+    });
+    // 本地存档（原版切换数据的主体就是本地布局文件列表，点选载入）
+    for (let i = 0; i < this.savedList.length; i++) {
+      const meta: EditedMappingMeta = this.savedList[i];
+      list.push({
+        value: '载入「' + (meta.title.length > 0 ? meta.title : meta.name) + '」（' + meta.controls + ' 控件）',
+        action: (): void => {
+          this.doLoad(meta.name);
+        }
+      });
+    }
+    list.push({
+      value: '官方预置',
+      action: (): void => {
+        if (this.pathStack !== undefined) {
+          this.pathStack.pushPath({ name: RouteName.PRESET });
+        }
+      }
+    });
+    return list;
   }
 
   /** 添加指定类型的透明按键（安卓：从按键类型图标拖到画面上） */
@@ -766,6 +791,10 @@ export struct EditorPage {
                   this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
                 this.touch();
               })
+              .onActionCancel(() => {
+                this.dragInProgress = false;
+                this.dragUid = '';
+              })
               .onActionEnd(() => {
                 this.dragInProgress = false;
                 // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
@@ -866,6 +895,10 @@ export struct EditorPage {
                   this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
                 this.touch();
               })
+              .onActionCancel(() => {
+                this.dragInProgress = false;
+                this.dragUid = '';
+              })
               .onActionEnd(() => {
                 this.dragInProgress = false;
                 // 拖到删除图标（dev_denoter）上松手 = 删除
@@ -963,6 +996,10 @@ export struct EditorPage {
                 this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
               this.touch();
             })
+            .onActionCancel(() => {
+              this.dragInProgress = false;
+              this.dragUid = '';
+            })
             .onActionEnd(() => {
               this.dragInProgress = false;
               // 拖到删除图标（dev_denoter）上松手 = 删除
@@ -1043,6 +1080,10 @@ export struct EditorPage {
               c.x = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
               c.y = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
               this.touch();
+            })
+            .onActionCancel(() => {
+              this.dragInProgress = false;
+              this.dragUid = '';
             })
             .onActionEnd(() => {
               this.dragInProgress = false;
@@ -1925,108 +1966,6 @@ export struct EditorPage {
     const tick: number = this.renderTick; // 建立 @State 依赖
     const v: number = this.mapping.repeatSwitch;
     return this.keyName(v === 0 ? 171 : v);
-  }
-
-  // ---------------- 控件列表 ----------------
-
-  @Builder
-  listCard(): void {
-    SectionCard({ title: '按键列表', subtitle: `${this.mapping.controls.length} 个` }) {
-      Column({ space: 4 }) {
-        if (this.mapping.controls.length === 0) {
-          EmptyTip('还没有按键，点上方「添加控件」')
-        } else {
-          ForEach(this.mapping.controls, (ctrl: EditControl) => {
-            Row({ space: 8 }) {
-              StatusChip({ text: this.selectedUid === ctrl.uid ? '选中' : '—', kind: this.selectedUid === ctrl.uid ? 1 : 0 })
-              Text(`${EditCodec.typeName(ctrl.type)}  ${this.keyName(ctrl.keyRaw)}`)
-                .fontSize(11)
-                .fontColor($r('app.color.text_primary'))
-                .layoutWeight(1)
-              Text(`${Math.round(ctrl.x)},${Math.round(ctrl.y)}`)
-                .fontSize(10)
-                .fontColor($r('app.color.text_tertiary'))
-            }
-            .width('100%')
-            .padding({ top: 6, bottom: 6 })
-            .onClick(() => {
-              this.selectedUid = ctrl.uid;
-              this.touch();
-            })
-            Divider().color($r('app.color.divider'))
-          }, (ctrl: EditControl) => `${ctrl.uid}-${this.renderTick}`)
-        }
-      }
-      .width('100%')
-    }
-  }
-
-  // ---------------- 保存/加载 ----------------
-
-  @Builder
-  storageCard(): void {
-    SectionCard({ title: '我的存档', subtitle: `${this.savedList.length} 个` }) {
-      Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          TextInput({ text: this.saveName, placeholder: '存档名' })
-            .height(36)
-            .fontSize(11)
-            .layoutWeight(1)
-            .backgroundColor($r('app.color.bg_card_alt'))
-            .onChange((v: string) => {
-              this.saveName = v;
-            })
-          Button('保存')
-            .height(36)
-            .fontSize(12)
-            .backgroundColor($r('app.color.brand'))
-            .fontColor(Color.White)
-            .onClick(() => {
-              this.doSave();
-            })
-        }
-        .width('100%')
-
-        if (this.savedList.length === 0) {
-          EmptyTip('暂无存档')
-        } else {
-          ForEach(this.savedList, (meta: EditedMappingMeta) => {
-            Row({ space: 8 }) {
-              Column({ space: 2 }) {
-                Text(meta.title.length > 0 ? meta.title : meta.name)
-                  .fontSize(11)
-                  .fontColor($r('app.color.text_primary'))
-                Text(`${meta.controls} 控件 · ${meta.name}`)
-                  .fontSize(9)
-                  .fontColor($r('app.color.text_tertiary'))
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-              Button('加载')
-                .height(32)
-                .fontSize(11)
-                .backgroundColor($r('app.color.btn_secondary_bg'))
-                .fontColor($r('app.color.text_primary'))
-                .onClick(() => {
-                  this.doLoad(meta.name);
-                })
-              Button('删除')
-                .height(32)
-                .fontSize(11)
-                .backgroundColor($r('app.color.btn_secondary_bg'))
-                .fontColor($r('app.color.danger'))
-                .onClick(() => {
-                  EditStore.remove(meta.name);
-                  this.loadSavedList();
-                  this.toast('已删除存档');
-                })
-            }
-            .width('100%')
-          }, (meta: EditedMappingMeta) => `${meta.name}-${meta.updatedAt}`)
-        }
-      }
-      .width('100%')
-    }
   }
 
   // ---------------- 逻辑 ----------------

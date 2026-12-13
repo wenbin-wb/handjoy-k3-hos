@@ -5,6 +5,8 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener, InputRow } from '../ble/HjSession';
+import { HjConnectType } from '../common/HjConst';
+import { AppLog } from '../common/AppLog';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode, K } from '../protocol/HjKeyEvent';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
@@ -25,6 +27,34 @@ class KeyDef {
 
 class KeyRow {
   keys: Array<KeyDef> = [];
+}
+
+/**
+ * 数值小块（鼠标/滚轮/摇杆/触摸板）。
+ * 必须是 @Component + @Prop：@Builder 的参数按值传递，数值变化后不会刷新（同 SegBtn 的坑）。
+ */
+@Component
+struct AxisItem {
+  @Prop label: string = '';
+  @Prop value: string = '';
+
+  build() {
+    Column({ space: 3 }) {
+      Text(this.label)
+        .fontSize(10)
+        .fontColor($r('app.color.text_tertiary'))
+      Text(this.value)
+        .fontSize(15)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .layoutWeight(1)
+    .padding(10)
+    .backgroundColor($r('app.color.bg_card_alt'))
+    .borderRadius($r('app.float.radius_chip'))
+  }
 }
 
 @Component
@@ -51,6 +81,12 @@ export struct InputPage {
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.rows = this.session.recentInputs().slice(-200).reverse();
     this.eventCount = this.session.recentInputs().length;
+    // 设备测试也要切配置模式（HjDevTestActivity.onStart：f.a().a(f.a().f(), 1)）——
+    // 否则键盘停在 HID 模式，按键直接给系统，本页收不到（用户实测踩坑）
+    if (this.session.snapshot().connected) {
+      this.session.setConnectType(HjConnectType.CONFIG);
+      AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)');
+    }
     this.listener.onState = (s: ConnSnapshot): void => {
       this.snap = s;
     };
@@ -75,6 +111,11 @@ export struct InputPage {
     if (this.flushTimer !== -1) {
       clearTimeout(this.flushTimer);
       this.flushTimer = -1;
+    }
+    // 退出测试：设备恢复 HID（HjDevTestActivity.onStop：f.a().a(f.a().f(), 0)）
+    if (this.session.snapshot().connected) {
+      this.session.setConnectType(HjConnectType.HID);
+      AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)');
     }
   }
 
@@ -181,7 +222,8 @@ export struct InputPage {
                 KeyCap(k.label, this.pressed.indexOf(k.code) >= 0, k.wide)
               }
               .margin({ right: 4, bottom: 4 })
-            }, (k: KeyDef) => `${ri}-${k.code}-${k.label}`)
+              // 键函数带按下状态：否则 @Builder 按值传参不刷新，按键按下不会亮
+            }, (k: KeyDef) => `${ri}-${k.code}-${k.label}-${this.pressed.indexOf(k.code) >= 0}`)
           }
           .width('100%')
         }, (row: KeyRow, ri: number) => `row-${ri}`)
@@ -201,37 +243,18 @@ export struct InputPage {
     SectionCard({ title: '鼠标 / 摇杆 / 触摸板' }) {
       Column({ space: 6 }) {
         Row({ space: 8 }) {
-          this.axisItem('鼠标按键', this.mouseText)
-          this.axisItem('滚轮', this.wheelText)
+          AxisItem({ label: '鼠标按键', value: this.mouseText })
+          AxisItem({ label: '滚轮', value: this.wheelText })
         }
         .width('100%')
         Row({ space: 8 }) {
-          this.axisItem('摇杆', this.joyText)
-          this.axisItem('触摸板', this.padText)
+          AxisItem({ label: '摇杆', value: this.joyText })
+          AxisItem({ label: '触摸板', value: this.padText })
         }
         .width('100%')
       }
       .width('100%')
     }
-  }
-
-  @Builder
-  axisItem(label: string, value: string): void {
-    Column({ space: 3 }) {
-      Text(label)
-        .fontSize(10)
-        .fontColor($r('app.color.text_tertiary'))
-      Text(value)
-        .fontSize(15)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .alignItems(HorizontalAlign.Start)
-    .layoutWeight(1)
-    .padding(10)
-    .backgroundColor($r('app.color.bg_card_alt'))
-    .borderRadius($r('app.float.radius_chip'))
   }
 
   @Builder
