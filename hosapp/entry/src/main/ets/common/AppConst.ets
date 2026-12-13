@@ -2,7 +2,7 @@
  * 全局常量：路由名、存储键、版本信息。
  */
 export class AppConst {
-  static readonly APP_VERSION: string = '2.2.1';
+  static readonly APP_VERSION: string = '2.2.2';
   static readonly APP_NAME: string = 'HandJoy 键鼠助手';
   static readonly BUNDLE: string = 'com.zhiwan.handjoykit';
 
@@ -32,6 +32,8 @@ export class StoreKey {
   static readonly KEEP_ALIVE: string = 'keep_alive';
   static readonly COLOR_MODE: string = 'color_mode';
   static readonly LAYOUT_OVERRIDE: string = 'layout_override';
+  /** 开发者模式：开启后界面显示协议编号、原始数据等专业内容（默认关闭，面向普通玩家） */
+  static readonly DEVELOPER_MODE: string = 'developer_mode';
   static readonly XY_BACKUP_A: string = 'xy_backup_A';
   static readonly XY_BACKUP_M: string = 'xy_backup_M';
   static readonly XY_SUPPORT_A: string = 'xy_support_A';

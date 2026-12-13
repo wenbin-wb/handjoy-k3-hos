@@ -87,15 +87,15 @@ export struct EditorPage {
 
   private static buildTypes(): Array<TypeOption> {
     const list: Array<TypeOption> = [];
-    list.push(new TypeOption('普通点击(1)', 1));
+    list.push(new TypeOption('普通点击', 1));
     list.push(new TypeOption('MOBA(3)', 3));
-    list.push(new TypeOption('连击(7)', 7));
-    list.push(new TypeOption('分身触点(8)', 8));
-    list.push(new TypeOption('一键两击(10)', 10));
-    list.push(new TypeOption('吃鸡视角(13)', 13));
-    list.push(new TypeOption('按下点击(17)', 17));
-    list.push(new TypeOption('辅助射击(20)', 20));
-    list.push(new TypeOption('按键宏(23)', 23));
+    list.push(new TypeOption('连击', 7));
+    list.push(new TypeOption('分身触点', 8));
+    list.push(new TypeOption('一键两击', 10));
+    list.push(new TypeOption('吃鸡视角', 13));
+    list.push(new TypeOption('按下点击', 17));
+    list.push(new TypeOption('辅助射击', 20));
+    list.push(new TypeOption('按键宏', 23));
     return list;
   }
 
@@ -165,8 +165,8 @@ export struct EditorPage {
           })
             .layoutWeight(1)
           ActionTile({
-            title: '从设备回读',
-            desc: '读 A/M 后编辑',
+            title: '从键盘读取',
+            desc: '读 A 或 M 空间来编辑',
             isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
             onTap: (): void => {
               this.importFromDevice();
@@ -178,8 +178,8 @@ export struct EditorPage {
 
         Row({ space: 10 }) {
           ActionTile({
-            title: '写入设备',
-            desc: this.canWrite() ? '编码并写入外设' : '先修正校验问题',
+            title: '保存到键盘',
+            desc: this.canWrite() ? '把当前映射存进键盘' : '先修正下面的问题',
             primary: true,
             isEnabled: this.canWrite() && !this.busy,
             onTap: (): void => {
@@ -189,7 +189,7 @@ export struct EditorPage {
             .layoutWeight(1)
           ActionTile({
             title: '校验',
-            desc: '检查坐标/类型/半径',
+            desc: '检查有没有填错的地方',
             onTap: (): void => {
               this.doValidate();
             }
@@ -206,12 +206,12 @@ export struct EditorPage {
           })
             .layoutWeight(1)
           ActionTile({
-            title: '切换槽位',
-            desc: this.slot === 1 ? '当前 A（1）' : '当前 M（2）',
+            title: '切换空间',
+            desc: this.slot === 1 ? '当前 A 空间' : '当前 M 空间',
             onTap: (): void => {
               this.slot = this.slot === 1 ? 2 : 1;
               this.mapping.slot = this.slot;
-              this.status = `写入槽位：${this.slot === 1 ? 'A' : 'M'}`;
+              this.status = `保存到：${this.slot === 1 ? 'A' : 'M'} 空间`;
               this.touch();
             }
           })
@@ -226,7 +226,7 @@ export struct EditorPage {
             .width('100%')
         }
         if (this.capturing) {
-          Text('按键捕获中：请在设备上按下要绑定的键…')
+          Text('正在等按键：请在键盘上按下想绑定的键…')
             .fontSize(10)
             .fontColor($r('app.color.warning'))
             .width('100%')
@@ -240,7 +240,7 @@ export struct EditorPage {
 
   @Builder
   canvasCard(): void {
-    SectionCard({ title: '画布（5760×3240 等比缩放）', subtitle: '拖动控件调整位置，点按选中' }) {
+    SectionCard({ title: '按键位置', subtitle: '拖动可移动，点一下选中' }) {
       Column({ space: 8 }) {
         Stack() {
           // 网格背景
@@ -266,7 +266,7 @@ export struct EditorPage {
               })
               .onClick(() => {
                 this.selectedUid = EditConst.UID_DIRECTION;
-                this.status = '已选中方向盘（r/按键可在后续版本编辑）';
+                this.status = '已选中方向盘';
                 this.touch();
               })
           }
@@ -362,7 +362,7 @@ export struct EditorPage {
           this.canvasH = Number(newArea.height);
         })
 
-        Text('提示：坐标是游戏画面的相对位置（5760×3240）；半径 r 以屏幕像素存储，写入时自动换算。')
+        Text('提示：位置按游戏画面比例保存，换手机会自动适配。')
           .fontSize(9)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
@@ -375,12 +375,12 @@ export struct EditorPage {
 
   @Builder
   propertyCard(): void {
-    SectionCard({ title: '控件属性', subtitle: this.selectedUid.length > 0 ? this.selectedUid : '未选中' }) {
+    SectionCard({ title: '按键属性', subtitle: this.selectedUid.length > 0 ? '已选中' : '未选中' }) {
       Column({ space: 8 }) {
         if (this.selectedUid.length === 0) {
-          EmptyTip('点画布或下方列表选中一个控件')
+          EmptyTip('点画布上的按键，或从下方列表里选一个')
         } else if (this.current() === null) {
-          EmptyTip('当前选中的是特殊控件（方向盘/摇杆/视角），暂不支持在此编辑')
+          EmptyTip('方向盘、摇杆、视角暂不支持在这里改参数')
         } else {
           // 类型
           Row() {
@@ -409,14 +409,14 @@ export struct EditorPage {
               .fontSize(11)
               .fontColor($r('app.color.text_primary'))
             Blank()
-            Button(this.capturing ? '捕获中…' : '捕获按键')
+            Button(this.capturing ? '等待按键…' : '按一下键盘来设置')
               .height(34)
               .fontSize(11)
               .backgroundColor(this.capturing ? $r('app.color.warning') : $r('app.color.brand'))
               .fontColor(Color.White)
               .onClick(() => {
                 this.capturing = !this.capturing;
-                this.status = this.capturing ? '请在设备上按键' : '已退出捕获';
+                this.status = this.capturing ? '请在键盘上按键' : '已取消';
               })
             Button('清除')
               .height(34)
@@ -491,13 +491,13 @@ export struct EditorPage {
 
           Row({ space: 10 }) {
             ActionTile({
-              title: '删除此控件',
-              desc: '从映射中移除',
+              title: '删除这个按键',
+              desc: '从当前映射里去掉',
               onTap: (): void => {
                 if (EditCodec.removeControl(this.mapping, this.selectedUid)) {
                   this.selectedUid = '';
                   this.touch();
-                  this.status = '已删除控件';
+                  this.status = '已删除该按键';
                 }
               }
             })
@@ -559,14 +559,14 @@ export struct EditorPage {
 
   @Builder
   listCard(): void {
-    SectionCard({ title: '控件列表', subtitle: `${this.mapping.controls.length} 个` }) {
+    SectionCard({ title: '按键列表', subtitle: `${this.mapping.controls.length} 个` }) {
       Column({ space: 4 }) {
         if (this.mapping.controls.length === 0) {
-          EmptyTip('还没有控件，点上方「添加控件」')
+          EmptyTip('还没有按键，点上方「添加控件」')
         } else {
           ForEach(this.mapping.controls, (ctrl: EditControl) => {
             Row({ space: 8 }) {
-              StatusChip(this.selectedUid === ctrl.uid ? '选中' : '—', this.selectedUid === ctrl.uid ? 1 : 0)
+              StatusChip({ text: this.selectedUid === ctrl.uid ? '选中' : '—', kind: this.selectedUid === ctrl.uid ? 1 : 0 })
               Text(`${EditCodec.typeName(ctrl.type)}  ${this.keyName(ctrl.keyRaw)}`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_primary'))
@@ -593,7 +593,7 @@ export struct EditorPage {
 
   @Builder
   storageCard(): void {
-    SectionCard({ title: '本地存档', subtitle: `${this.savedList.length} 个` }) {
+    SectionCard({ title: '我的存档', subtitle: `${this.savedList.length} 个` }) {
       Column({ space: 10 }) {
         Row({ space: 10 }) {
           TextInput({ text: this.saveName, placeholder: '存档名' })
@@ -767,14 +767,14 @@ export struct EditorPage {
   private toggleMouse(): void {
     if (this.mapping.mouse !== null) {
       this.mapping.mouse = null;
-      this.status = '已移除视角控件';
+      this.status = '已移除视角';
     } else {
       const mo: XyMouse = new XyMouse();
       mo.centerX = 4320;
       mo.centerY = 2000;
       mo.moveSpeed = 32;
       this.mapping.mouse = mo;
-      this.status = '已添加视角控件（可拖动画布上的「视角」调整位置）';
+      this.status = '已添加视角（可拖动「视角」调整位置）';
     }
     this.touch();
   }
@@ -785,7 +785,7 @@ export struct EditorPage {
       this.status = '已关闭方向盘';
     } else {
       this.mapping.direction = this.buildDirection();
-      this.status = '已启用方向盘（中心在画布中央）';
+      this.status = '已添加方向盘（在画面中央，可拖动）';
     }
     this.touch();
   }
@@ -828,7 +828,7 @@ export struct EditorPage {
 
   private doValidate(): void {
     const issues: Array<string> = EditCodec.validate(this.mapping);
-    this.status = issues.length === 0 ? '校验通过，可写入设备' : `校验发现 ${issues.length} 个问题：${issues[0]}`;
+    this.status = issues.length === 0 ? '检查通过，可以保存到键盘' : `发现 ${issues.length} 个问题：${issues[0]}`;
   }
 
   private loadSavedList(): void {
@@ -879,11 +879,11 @@ export struct EditorPage {
 
   private async importFromDevice(): Promise<void> {
     this.busy = true;
-    this.status = '正在从设备回读…';
+    this.status = '正在从键盘读取…';
     try {
       const bytes: Uint8Array = await this.session.readDeviceMap(this.slot);
       if (bytes.length === 0) {
-        this.status = '回读为空（设备未返回数据）';
+        this.status = '读取为空：键盘没有返回数据（这个空间可能是空的）';
         this.busy = false;
         return;
       }
@@ -892,16 +892,16 @@ export struct EditorPage {
       this.mapping.slot = this.slot;
       this.selectedUid = '';
       this.touch();
-      this.status = `已从设备槽位 ${this.slot === 1 ? 'A' : 'M'} 导入：${EditCodec.summary(this.mapping)}`;
+      this.status = `已从键盘 ${this.slot === 1 ? 'A' : 'M'} 空间导入：${EditCodec.summary(this.mapping)}`;
     } catch (e) {
-      this.status = `回读失败：${(e as BusinessError).code}`;
+      this.status = `读取失败（错误码 ${(e as BusinessError).code}）`;
     }
     this.busy = false;
   }
 
   private doSave(): void {
     if (!EditStore.isValidName(this.saveName)) {
-      this.toast('存档名不合法（禁 / \\ .. 等）');
+      this.toast('这个名字不能用，别包含 / \\ .. 等符号');
       return;
     }
     const ok: boolean = EditStore.save(this.saveName, this.mapping);
@@ -922,6 +922,12 @@ export struct EditorPage {
   }
 
   private confirmWrite(): void {
+    // M 空间没有写入通道：设备只提供 0x2102（A），继续会覆盖 A 空间里的映射
+    if (this.slot === 2) {
+      this.status = '暂不支持保存到 M 空间：设备只有 A 空间的写入通道，保存到 M 会覆盖 A。'
+        + '请先点「切换空间」回到 A 空间再保存（M 空间仍可读取）。';
+      return;
+    }
     const issues: Array<string> = EditCodec.validate(this.mapping);
     if (issues.length > 0) {
       this.status = `无法写入：${issues[0]}`;
@@ -929,8 +935,8 @@ export struct EditorPage {
     }
     try {
       this.getUIContext().showAlertDialog({
-        title: '写入外设',
-        message: `将把「${this.mapping.title}」（${this.mapping.controls.length} 个控件）写入槽位 ${this.slot === 1 ? 'A' : 'M'}，会覆盖设备内该槽位。是否继续？`,
+        title: '保存到键盘',
+        message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到 ${this.slot === 1 ? 'A' : 'M'} 空间，会覆盖键盘里原来的内容。继续吗？`,
         primaryButton: {
           value: '取消',
           action: (): void => {
@@ -951,14 +957,14 @@ export struct EditorPage {
 
   private async doWrite(): Promise<void> {
     this.busy = true;
-    this.status = '正在编码并写入…';
+    this.status = '正在保存到键盘…';
     try {
       const cfg: XyConfig = EditCodec.toXy(this.mapping, this.screenMin());
       cfg.slot = this.slot;
       cfg.gameId = this.gameId;
       const blob: Uint8Array = XiaoyaoCodec.encode(cfg, this.screenMin());
       if (XiaoyaoCodec.lastEncodeTruncated) {
-        this.status = '编码超长被截断，已中止';
+        this.status = '内容太长，已停止（避免写坏键盘）';
         this.busy = false;
         return;
       }
@@ -981,7 +987,7 @@ export struct EditorPage {
         SettingsStore.setXyBackup(this.slot, this.bytesToHex(before));
         AppLog.info('xy', `编辑器写入前已备份槽位 ${this.slot}（${before.length} 字节）`);
       } else {
-        backupNote = '；注意：写前备份读取为空（设备可能不支持回读），建议先手动回读一次';
+        backupNote = '；注意：保存前没能读到键盘原有内容，建议先手动读取一次做备份';
         AppLog.warn('xy', '编辑器写入前回读为空，跳过备份');
       }
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
@@ -994,7 +1000,7 @@ export struct EditorPage {
       const after: Uint8Array = await this.session.readDeviceMap(this.slot);
       let diff: number = 0;
       if (after.length === 0) {
-        this.status = '写入成功，但回读为空（设备可能未落盘）';
+        this.status = '保存完成，但读回来是空的（可能没真的写进去）';
       } else {
         const n: number = Math.min(after.length, blob.length);
         for (let i = 0; i < n; i++) {

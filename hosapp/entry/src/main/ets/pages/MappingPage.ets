@@ -62,7 +62,7 @@ export struct MappingPage {
     };
     this.listener.onXiaoyao = (st: XyStatus): void => {
       if (st.lastReadHex.length > 0) {
-        this.readResult = `槽位 ${st.lastReadSlot} 回读 ${st.lastReadHex.length / 3} 字节：${st.lastReadHex.substring(0, 120)}…`;
+        this.readResult = `槽位 ${st.lastReadSlot} 回读 ${MappingPage.hexByteCount(st.lastReadHex)} 字节：${st.lastReadHex.substring(0, 120)}…`;
       }
     };
     this.session.addListener(this.listener);
@@ -86,7 +86,9 @@ export struct MappingPage {
           this.readCard()
           this.writeCard()
           this.presetWriteCard()
+          if (this.snap.developerMode) {
           this.helpCard()
+        }
         }
         .width('100%')
         .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
@@ -108,27 +110,29 @@ export struct MappingPage {
 
   @Builder
   statusCard(): void {
-    SectionCard({ title: '外设映射通道', subtitle: this.snap.connected ? this.snap.protoText() : '未连接' }) {
+    SectionCard({ title: '逍遥模式', subtitle: this.snap.connected ? this.snap.protoText() : '未连接' }) {
       Column({ space: 6 }) {
         Row({ space: 8 }) {
-          StatusChip(this.snap.xyAvailable ? '逍遥模式可用' : '不可用', this.snap.xyAvailable ? 1 : 3)
-          Text(this.snap.xyAvailable ? '映射数据存储在键盘芯片中，写入后可脱离 App 使用' : '该设备/固件不支持写入外设映射')
+          StatusChip({ text: this.snap.xyAvailable ? '可以使用' : '不可用', kind: this.snap.xyAvailable ? 1 : 3 })
+          Text(this.snap.xyAvailable ? '映射存在键盘里，保存后不开 App 也能玩' : '这台设备暂不支持把映射存进键盘')
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
             .layoutWeight(1)
         }
         .width('100%')
-        InfoRow('剩余空间', this.snap.xySpace < 0 ? '-' : `${this.snap.xySpace} 字节`)
-        InfoRow('当前压枪档', this.snap.xyRecoilCur < 0 ? '-' : `${this.snap.xyRecoilCur}`)
-        InfoRow('压枪参数', this.snap.xyRecoilParam.length > 0 ? this.snap.xyRecoilParam : '-')
-        InfoRow('映射槽位', `A（1）/ M（2）`)
+        // 「剩余空间」不显示：K3 的原版策略（z1/adl.java）从不主动读取空间特征值，设备不应答，显示只会是「-」
+        InfoRow({ label: '当前压枪档', value: this.snap.xyRecoilCur < 0 ? '-' : `${this.snap.xyRecoilCur}` })
+        if (this.snap.developerMode) {
+          InfoRow({ label: '压枪参数', value: this.snap.xyRecoilParam.length > 0 ? this.snap.xyRecoilParam : '-' })
+        }
+        InfoRow({ label: '可用的空间', value: 'A / M 两个' })
         if (this.busy) {
           Text('正在与设备通信…').fontSize(10).fontColor($r('app.color.warning'))
         }
         Row({ space: 10 }) {
           ActionTile({
-            title: '刷新通道状态',
-            desc: '空间 / 压枪 / 通道探测',
+            title: '刷新状态',
+            desc: '重新读取键盘当前状态',
             isEnabled: this.snap.connected && !this.busy,
             onTap: (): void => {
               this.refreshStatus();
@@ -138,12 +142,12 @@ export struct MappingPage {
         }
         .width('100%')
         if (!this.snap.connected) {
-          Text('未连接：请先在首页连接 K3（BLE 模式）')
+          Text('还没连接设备：请先回首页连上键盘')
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
         } else if (!this.snap.xyAvailable) {
-          Text(`当前设备（${this.snap.capability.label}）未暴露 0x2000 映射通道：可能是老固件或非 V2 型号。`)
+          Text('这台设备（' + this.snap.capability.label + '）不支持把映射存进键盘，可能需要升级固件。')
             .fontSize(10)
             .fontColor($r('app.color.warning'))
             .width('100%')
@@ -155,12 +159,12 @@ export struct MappingPage {
 
   @Builder
   readCard(): void {
-    SectionCard({ title: '回读设备内映射', subtitle: '只读，安全' }) {
+    SectionCard({ title: '读取键盘里的映射', subtitle: '只读，不会改动键盘' }) {
       Column({ space: 10 }) {
         Row({ space: 10 }) {
           ActionTile({
-            title: '回读槽位 A',
-            desc: '读取键盘里的 A 套映射并备份',
+            title: '读取 A 空间',
+            desc: '把 A 空间里的映射读到手机并备份',
             isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
             primary: true,
             onTap: (): void => {
@@ -169,8 +173,8 @@ export struct MappingPage {
           })
             .layoutWeight(1)
           ActionTile({
-            title: '回读槽位 M',
-            desc: '读取键盘里的 M 套映射并备份',
+            title: '读取 M 空间',
+            desc: '把 M 空间里的映射读到手机并备份',
             isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
             onTap: (): void => {
               this.doRead(XyConst.SLOT_M);
@@ -202,18 +206,21 @@ export struct MappingPage {
 
         Divider().color($r('app.color.divider'))
 
-        Text('本地备份')
+        Text('已备份到手机')
           .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_primary'))
           .width('100%')
-        InfoRow('A 套备份', this.backupAExists ? `${this.slotAHex.length / 3} 字节` : '无')
-        InfoRow('M 套备份', this.backupMExists ? `${this.slotMHex.length / 3} 字节` : '无')
+        // 直接按备份内容判断而不是 backupAExists：回读成功后这一行曾停留在进页面时的「无」。
+        // 现 InfoRow 已改为 @Component + @Prop（会随 slotAHex 这个 @State 刷新），
+        // 这里仍以内容为准，避免状态位与内容不一致时显示错。
+        InfoRow({ label: 'A 空间备份', value: this.slotAHex.length > 0 ? `${MappingPage.hexByteCount(this.slotAHex)} 字节` : '无' })
+        InfoRow({ label: 'M 空间备份', value: this.slotMHex.length > 0 ? `${MappingPage.hexByteCount(this.slotMHex)} 字节` : '无' })
 
         if (this.backupAExists || this.backupMExists) {
           Row({ space: 10 }) {
             ActionTile({
               title: '复制备份',
-              desc: '十六进制文本',
+              desc: '复制成文本',
               onTap: (): void => {
                 this.copyBackup();
               }
@@ -221,7 +228,7 @@ export struct MappingPage {
               .layoutWeight(1)
             ActionTile({
               title: '清空备份',
-              desc: '仅清本地，不动设备',
+              desc: '只清手机上的备份',
               onTap: (): void => {
                 this.clearBackup();
               }
@@ -252,16 +259,16 @@ export struct MappingPage {
 
   @Builder
   writeCard(): void {
-    SectionCard({ title: '写回设备', subtitle: '谨慎操作' }) {
+    SectionCard({ title: '保存到键盘', subtitle: '谨慎操作' }) {
       Column({ space: 10 }) {
-        Text('写回会把「本地备份」原样写入键盘芯片；若写坏，设备里的映射会丢失（可用另一套槽位或安卓端恢复）。')
+        Text('会把手机上的备份原样写回键盘。万一写坏，键盘里的映射会丢失，可以用另一个空间或安卓版 App 恢复。')
           .fontSize(10)
           .fontColor($r('app.color.warning'))
           .width('100%')
 
         Row({ space: 10 }) {
           ActionTile({
-            title: '写回 A 套',
+            title: '保存到 A 空间',
             desc: this.backupAExists ? '使用本地备份' : '无备份，先回读',
             isEnabled: this.snap.connected && this.snap.xyAvailable && this.backupAExists && !this.busy,
             onTap: (): void => {
@@ -270,11 +277,14 @@ export struct MappingPage {
           })
             .layoutWeight(1)
           ActionTile({
-            title: '写回 M 套',
-            desc: this.backupMExists ? '使用本地备份' : '无备份，先回读',
-            isEnabled: this.snap.connected && this.snap.xyAvailable && this.backupMExists && !this.busy,
+            // 暂停 M 写入：设备只有 A 空间的写入通道（0x2102），原版全仓无写 0x2103 的路径。
+            // 若放开，写 M 实际会覆盖 A —— 用户 A 空间里正是能玩的映射，属高危破坏，故禁用并说明。
+            title: '保存到 M 空间',
+            desc: '暂不支持：写入只有 A 通道，继续会覆盖 A',
+            isEnabled: false,
             onTap: (): void => {
-              this.confirmWrite(XyConst.SLOT_M);
+              this.writeResult = 'M 空间暂不支持写入：设备只提供 A 空间写入通道（0x2102），'
+                + '原版 App 也没有写 M 空间的实现。继续写入会覆盖 A 空间里的映射。';
             }
           })
             .layoutWeight(1)
@@ -292,11 +302,13 @@ export struct MappingPage {
         }
 
         if (!this.backupAExists && !this.backupMExists) {
-          EmptyTip('还没有备份：先点上方「回读槽位 A/M」')
+          EmptyTip('还没有备份：请先在上方读取 A 或 M 空间')
         }
 
+        // 手动写原始字节属于排障手段，只在专业模式显示
+        if (this.snap.developerMode) {
         Divider().color($r('app.color.divider'))
-        Text('高级：手动写入十六进制包')
+        Text('高级：手动写入原始数据包')
           .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_primary'))
           .width('100%')
@@ -329,6 +341,7 @@ export struct MappingPage {
             .layoutWeight(1)
         }
         .width('100%')
+        }
       }
       .width('100%')
     }
@@ -338,14 +351,14 @@ export struct MappingPage {
   presetWriteCard(): void {
     SectionCard({ title: '从预置写入（逍遥模式）', subtitle: `${this.presets.length} 个可用` }) {
       Column({ space: 10 }) {
-        Text('选定内置预置 → 编码为设备指令流 → 写入外设。写入前会自动备份并检查剩余空间。')
+        Text('选一个预置，保存到键盘里。保存前会先把键盘里现在的内容备份到手机。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
 
         Row({ space: 10 }) {
           Column({ space: 2 }) {
-            Text('gameId（设备侧游戏编号）')
+            Text(this.snap.developerMode ? 'gameId（设备侧游戏编号）' : '游戏编号')
               .fontSize(10)
               .fontColor($r('app.color.text_secondary'))
             TextInput({ text: `${this.gameId}`, placeholder: '0-255' })
@@ -363,7 +376,7 @@ export struct MappingPage {
           .layoutWeight(1)
 
           Column({ space: 4 }) {
-            Text('目标槽位')
+            Text('存到哪个空间')
               .fontSize(10)
               .fontColor($r('app.color.text_secondary'))
             Row({ space: 8 }) {
@@ -386,7 +399,7 @@ export struct MappingPage {
                   this.targetSlot = 2;
                   this.loadPresets();
                 })
-                .accessibilityText('选择槽位 M')
+                .accessibilityText('选择 M 空间（暂不支持写入，仅可读取）')
             }
           }
           .alignItems(HorizontalAlign.Start)
@@ -419,7 +432,7 @@ export struct MappingPage {
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
-                  StatusChip(this.selectedPreset === idx ? '当前' : '选择', this.selectedPreset === idx ? 1 : 0)
+                  StatusChip({ text: this.selectedPreset === idx ? '当前' : '选择', kind: this.selectedPreset === idx ? 1 : 0 })
                 }
                 .width('100%')
                 .padding({ top: 8, bottom: 8 })
@@ -462,7 +475,7 @@ export struct MappingPage {
 
   @Builder
   helpCard(): void {
-    SectionCard({ title: '协议说明（写给自己看也方便排障）' }) {
+    SectionCard({ title: '协议说明（排障用）' }) {
       Column({ space: 4 }) {
         Text('· 通道：服务 0x2000-E619…；写数据 0x2102，尾包 0x2011，回读触发 0x2001，空间 0x2006')
           .fontSize(10)
@@ -622,12 +635,18 @@ export struct MappingPage {
   }
 
   private confirmPresetWrite(): void {
+    // M 空间没有写入通道：设备只提供 0x2102（A），继续会覆盖 A 空间里的映射，必须在确认框之前拦住
+    if (this.targetSlot === XyConst.SLOT_M) {
+      this.writeResult = '暂不支持保存到 M 空间：设备只有 A 空间的写入通道，'
+        + '保存到 M 实际会覆盖 A 空间。请把「存到哪个空间」切回 A 再保存。';
+      return;
+    }
     const item: PresetWriteItem = this.presets[this.selectedPreset];
     const slotText: string = this.targetSlot === 1 ? 'A' : 'M';
     try {
       this.getUIContext().showAlertDialog({
-        title: '写入预置到外设',
-        message: `预置「${item.name}」编码为 ${item.bytes} 字节，将写入槽位 ${slotText}（游戏编号 ${this.gameId}）。写入会覆盖该槽位现有映射，是否继续？`,
+        title: '保存预置到键盘',
+        message: `预置「${item.name}」编码为 ${item.bytes} 字节，将写入 ${slotText} 空间（游戏编号 ${this.gameId}）。会覆盖该空间现有映射，继续吗？`,
         primaryButton: {
           value: '取消',
           action: (): void => {
@@ -741,11 +760,34 @@ export struct MappingPage {
         parts.push(`摇杆 ${cfg.motions.length}`);
       }
       parts.push(`gameId=${cfg.gameId}`);
-      parts.push(`槽位=${cfg.slot}`);
+      // 不显示 cfg.slot：包头第 3 字节不是槽位号。原版 acv.java:276-278 把调用方传入的任意整数写进该字节
+      //（abu.java:36 写死 0）；写到哪个空间由写入通道决定（A 走 0x2102，无 M 通道），与包头该字节无关。
       return '设备内映射：' + parts.join('，');
     } catch (e) {
       return '解码失败（包结构可能不完整）';
     }
+  }
+
+  /** 空间名的用户可读写法（A/M 用「空间」称呼，与安卓原版「保存到 A 空间」一致） */
+  static spaceName(slot: number): string {
+    return slot === XyConst.SLOT_M ? 'M 空间' : 'A 空间';
+  }
+
+  /**
+   * 十六进制文本（形如 "02 01 02"，字节之间以单个空格分隔）对应的字节数。
+   * 空格只出现在字节之间，所以字节数 = 空格数 + 1；空串返回 0。
+   */
+  static hexByteCount(hex: string): number {
+    if (hex.length === 0) {
+      return 0;
+    }
+    let spaces: number = 0;
+    for (let i = 0; i < hex.length; i++) {
+      if (hex.charAt(i) === ' ') {
+        spaces++;
+      }
+    }
+    return spaces + 1;
   }
 
   /** 校验设备返回的映射包结构；返回空串=合法，否则返回原因（不写回非法数据） */
@@ -772,11 +814,11 @@ export struct MappingPage {
 
   private async doRead(slot: number): Promise<void> {
     this.busy = true;
-    this.readResult = '回读中…';
+    this.readResult = '正在读取…';
     try {
       const bytes: Uint8Array = await this.session.readDeviceMap(slot);
       if (bytes.length === 0) {
-        this.readResult = `槽位 ${slot} 回读为空（设备未返回数据或需要先选槽）`;
+        this.readResult = `${MappingPage.spaceName(slot)}回读为空：键盘没有返回数据（这个空间可能是空的）`;
         this.busy = false;
         return;
       }
@@ -787,7 +829,7 @@ export struct MappingPage {
       }
       const valid: string = this.validateBlob(bytes);
       if (valid.length > 0) {
-        this.readResult = `槽位 ${slot} 回读校验异常：${valid}（已保存原始字节，禁止直接写回）`;
+        this.readResult = `${MappingPage.spaceName(slot)}读到的数据不完整：${valid}（已存原始数据，但不会用它写回）`;
         SettingsStore.setXyBackup(slot, '');
       } else {
         SettingsStore.setXyBackup(slot, hex);
@@ -805,14 +847,14 @@ export struct MappingPage {
         this.backupMExists = true;
       }
       if (valid.length === 0) {
-        this.readResult = `槽位 ${slot} 回读成功：${bytes.length} 字节，已备份（含 support 尾）`;
+        this.readResult = `${MappingPage.spaceName(slot)}读取成功：${bytes.length} 字节，已备份到手机`;
         this.decodedSummary = this.decodeSummary(bytes);
       } else {
         this.decodedSummary = '';
       }
       AppLog.info('xy', `回读槽位 ${slot} 成功 ${bytes.length} 字节`);
     } catch (e) {
-      this.readResult = `回读失败：${(e as BusinessError).code}`;
+      this.readResult = `读取失败（错误码 ${(e as BusinessError).code}），请重连后重试`;
     }
     this.busy = false;
   }

@@ -2,7 +2,10 @@
  * 协议自检：用「构造帧 → 解析」的方式验证帧格式、校验和与各命令解析是否符合逆向结论。
  * 断言值均按「反编译源码推导」给出（而非迎合当前实现），覆盖 189/173/154/254/滚轮/Tmax 等易错路径。
  */
-import { HjCmd } from '../common/HjConst';
+import { ble } from '@kit.ConnectivityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { HjCmd, HjDeviceName } from '../common/HjConst';
+import { HjBleCentral, HjBleError } from '../ble/HjBleCentral';
 import { K } from './HjKeyEvent';
 import { HjEventKind, HjFrame, HjFrameBuilder, HjFrameDecoder, HjInputEvent, HjProtocolParser } from './HjProtocol';
 
@@ -55,7 +58,89 @@ export class HjSelfTest {
     HjSelfTest.checkV2ConnParam(report);
     HjSelfTest.checkTmaxKeyMotion(report);
     HjSelfTest.checkCjzcKeymap(report);
+    HjSelfTest.checkBleScanParams(report);
+    HjSelfTest.checkBleErrorCodes(report);
+    HjSelfTest.checkDeviceNameMatch(report);
+    HjSelfTest.checkV2FirmwareAndSerial(report);
     return report;
+  }
+
+  /**
+   * V2 固件（0xFFF5）与序列号（0xFFFC）解析。
+   * 输入是 2026-12-12 真机（HJ K3）读到的原始字节；期望值按原版手算：
+   * - 固件 `z1/agi.java`：版本 = value[3].value[2]，镜像 = value[4]（0x41=A / 0x42=B），IC = value[5]；
+   * - 序列号 `z1/agg.java` → `zq.b(bytes, false)`：每字节 `%x`（不补前导零）拼接，
+   *   故 0x03→"3"、0x00→"0"、0x09→"9"。
+   */
+  private static checkV2FirmwareAndSerial(report: SelfTestReport): void {
+    const fw: Uint8Array = new Uint8Array([0x00, 0x01, 0x05, 0x08, 0x42, 0x11, 0x00, 0x00, 0x82, 0x03,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    const p1: HjProtocolParser = HjSelfTest.parser(6);
+    p1.parseV2Firmware(fw);
+    HjSelfTest.add(report, 'V2 固件：版本 value[3].value[2]', '8.5', `${p1.info.firmwareMajor}.${p1.info.firmwareMinor}`);
+    HjSelfTest.add(report, 'V2 固件：镜像 0x42 → B', 'B', `${p1.info.imageAbi}`);
+    HjSelfTest.add(report, 'V2 固件：IC value[5]=0x11', '17', `${p1.info.ic}`);
+
+    const sn: Uint8Array = new Uint8Array([0x03, 0x01, 0x01, 0x00, 0x01, 0x00, 0x06, 0x09, 0x00, 0x00,
+      0x02, 0x02, 0x00, 0x05, 0x08, 0x01]);
+    const p2: HjProtocolParser = HjSelfTest.parser(6);
+    p2.parseV2Serial(sn);
+    // 逐字节：03→3 01→1 01→1 00→0 01→1 00→0 06→6 09→9 00→0 00→0 02→2 02→2 00→0 05→5 08→8 01→1
+    HjSelfTest.add(report, 'V2 序列号：逐字节 %x 拼接', '3110106900220581', `${p2.info.serial}`);
+
+    const empty: HjProtocolParser = HjSelfTest.parser(6);
+    empty.parseV2Firmware(new Uint8Array([0x00, 0x01]));
+    empty.parseV2Serial(new Uint8Array(0));
+    HjSelfTest.add(report, 'V2 固件/序列号：数据不足时不改写', '-1|', `${empty.info.firmwareMajor}|${empty.info.serial}`);
+  }
+
+  /**
+   * 型号名匹配。期望值按原版 `hjdevice/a.java:71-98` 手算：
+   * 设备名与表项**两边都**去空格、转大写后做前缀匹配（`a.java:112-114`）。
+   * 真机实测广播名为 "HJ K3       F82"（含 7 个空格与后缀），单边归一化会匹配失败。
+   */
+  private static checkDeviceNameMatch(report: SelfTestReport): void {
+    HjSelfTest.add(report, '型号匹配：真机名 "HJ K3       F82" → 6', '6',
+      `${HjDeviceName.matchType('HJ K3       F82')}`);
+    HjSelfTest.add(report, '型号匹配：小写 "hj k3" → 6', '6', `${HjDeviceName.matchType('hj k3')}`);
+    HjSelfTest.add(report, '型号匹配："HJ D3" → 3', '3', `${HjDeviceName.matchType('HJ D3')}`);
+    HjSelfTest.add(report, '型号匹配："STK M" → 3', '3', `${HjDeviceName.matchType('STK M')}`);
+    HjSelfTest.add(report, '型号匹配：非 HandJoy 设备 → -1', '-1', `${HjDeviceName.matchType('DUDUAUTO')}`);
+    HjSelfTest.add(report, '型号显示名："HJ K3       F82" → K3', 'K3',
+      `${HjDeviceName.toModel('HJ K3       F82').label}`);
+  }
+
+  /**
+   * 扫描参数。期望值依据 SDK `@ohos.bluetooth.ble.d.ts` 的 `startBLEScan` 说明：
+   * 「filters 设为 null 表示不过滤」——即空数组不是合法的「不过滤」表示；
+   * `ScanFilter.rssiThreshold` 取值范围 [-128, 127]，-127 对所有真实设备恒成立。
+   */
+  private static checkBleScanParams(report: SelfTestReport): void {
+    const filters: Array<ble.ScanFilter> = HjBleCentral.buildScanFilters();
+    HjSelfTest.add(report, 'BLE 扫描：过滤器非空（空数组真机返回 401）', '1', `${filters.length}`);
+    HjSelfTest.add(report, 'BLE 扫描：rssiThreshold=-127（低于任何真实设备信号）', '-127', `${filters[0].rssiThreshold}`);
+    const options: ble.ScanOptions = HjBleCentral.buildScanOptions();
+    HjSelfTest.add(report, 'BLE 扫描：低延迟模式', `${ble.ScanDuty.SCAN_MODE_LOW_LATENCY}`, `${options.dutyMode}`);
+  }
+
+  /**
+   * 错误码翻译。期望值依据 SDK `@ohos.bluetooth.ble.d.ts`：201 = Permission denied，
+   * 401 = Invalid parameter。旧实现把 401 译成「未授予权限」，真机上掩盖了扫描失败的真实原因。
+   */
+  private static checkBleErrorCodes(report: SelfTestReport): void {
+    const denied: string = HjBleCentral.describeBleError(HjSelfTest.bleError(HjBleError.PERMISSION_DENIED), '扫描');
+    HjSelfTest.add(report, 'BLE 错误码：201 → 权限未授予', 'true',
+      `${denied.includes('未授予蓝牙权限') && !denied.includes('401')}`);
+    const invalid: string = HjBleCentral.describeBleError(HjSelfTest.bleError(HjBleError.INVALID_PARAMETER), '扫描');
+    HjSelfTest.add(report, 'BLE 错误码：401 → 参数无效（不是权限）', 'true',
+      `${invalid.includes('参数无效') && !invalid.includes('权限')}`);
+  }
+
+  /** 构造带指定 code 的 BusinessError 形状对象（仅用于 describeBleError 的分支断言） */
+  private static bleError(code: number): BusinessError {
+    const err: BusinessError = new Error('') as BusinessError;
+    err.code = code;
+    return err;
   }
 
   private static add(report: SelfTestReport, name: string, expected: string, actual: string): void {

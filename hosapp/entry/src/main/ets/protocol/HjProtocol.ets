@@ -375,6 +375,37 @@ export class HjProtocolParser {
     return out;
   }
 
+  /** 固件镜像标识（对应原版 packet.v1.FirmwareInfo.a：A / B） */
+  static readonly FW_IMAGE_A: number = 0x41;
+  static readonly FW_IMAGE_B: number = 0x42;
+
+  /** V2 0xFFF5 固件信息（对应原版 `z1/agi.java` VersionCodeV2Parser）：
+   *  版本 = value[3] . value[2]；value[4] 为固件镜像（0x41=A / 0x42=B，其它值不设置）；value[5] 为 IC。 */
+  parseV2Firmware(value: Uint8Array): void {
+    if (value === undefined || value.length < 5) {
+      return;
+    }
+    this.info.firmwareMajor = value[3] & 0xFF;
+    this.info.firmwareMinor = value[2] & 0xFF;
+    const image: number = value[4] & 0xFF;
+    this.info.imageAbi = image === HjProtocolParser.FW_IMAGE_A ? 'A' : (image === HjProtocolParser.FW_IMAGE_B ? 'B' : '');
+    if (value.length > 5) {
+      this.info.ic = value[5] & 0xFF;
+    }
+  }
+
+  /** V2 0xFFFC 序列号：每个字节按十六进制（不补前导零）拼接（对应原版 `z1/agg.java` → `zq.b(bytes, false)`） */
+  parseV2Serial(value: Uint8Array): void {
+    if (value === undefined || value.length === 0) {
+      return;
+    }
+    let s: string = '';
+    for (let i = 0; i < value.length; i++) {
+      s += (value[i] & 0xFF).toString(16);
+    }
+    this.info.serial = s;
+  }
+
   /** V2 0xFFF9 连接参数：interval[0..1] / latency[4..5] / timeout[6..7]（源 aga） */
   parseV2ConnParam(value: Uint8Array): void {
     if (value.length >= 2) {

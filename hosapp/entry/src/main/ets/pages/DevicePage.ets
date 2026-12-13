@@ -76,10 +76,10 @@ export struct DevicePage {
   private oadText(): string {
     const kind: number = this.snap.capability.oad;
     if (kind === 1) {
-      return 'Nordic DFU（广播名 D 后缀）';
+      return '固件升级模式（DFU）';
     }
     if (kind === 2) {
-      return 'Chip559 IAP（广播名 U 后缀 / F000FFD0）';
+      return '固件升级模式（Chip559）';
     }
     if (kind === 3) {
       return '当前固件无 OAD 服务';
@@ -179,13 +179,13 @@ export struct DevicePage {
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
           Blank()
-          StatusChip(this.snap.connected ? '在线' : '离线', this.snap.connected ? 1 : 0)
+          StatusChip({ text: this.snap.connected ? '在线' : '离线', kind: this.snap.connected ? 1 : 0 })
         }
         .width('100%')
-        InfoRow('设备地址', this.snap.deviceId.length > 0 ? this.snap.deviceId : '-')
-        InfoRow('协议代际', this.snap.protoText())
-        InfoRow('信号强度', this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-')
-        InfoRow('型号识别', this.snap.capability.label)
+        InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
+        InfoRow({ label: this.snap.developerMode ? '协议代际' : '设备版本', value: this.snap.protoText() })
+        InfoRow({ label: '信号', value: this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-' })
+        InfoRow({ label: '设备型号', value: this.snap.capability.label })
         if (this.snap.statusText.length > 0) {
           Text(this.snap.statusText)
             .fontSize(10)
@@ -201,15 +201,15 @@ export struct DevicePage {
   infoCard(): void {
     SectionCard({ title: '设备信息' }) {
       Column({ space: 6 }) {
-        InfoRow('固件版本', this.snap.firmwareText())
-        InfoRow('芯片型号', this.snap.ic < 0 ? '-' : `${this.snap.ic}`)
-        InfoRow('序列号', this.snap.serial.length > 0 ? this.snap.serial : '-')
-        InfoRow('电量', this.snap.battery < 0 ? '-' : `${this.snap.battery}%`, this.snap.battery >= 0 && this.snap.battery < 20 ? $r('app.color.warning') : $r('app.color.text_secondary'))
-        InfoRow('连接参数', this.snap.connInterval < 0 ? '-' :
-                                                `${this.snap.connInterval} / ${this.snap.connLatency} / ${this.snap.connTimeout}`, undefined)
-        InfoRow('固件镜像', this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-')
-        InfoRow('触摸板模式', this.snap.padType < 0 ? '-' : (this.snap.padType === HjPadType.ABSOLUTE ? '绝对' : '相对'))
-        InfoRow('连接方式', this.snap.connectType < 0 ? '-' : (this.snap.connectType === HjConnectType.HID ? 'HID' : 'BLE'))
+        InfoRow({ label: '固件版本', value: this.snap.firmwareText() })
+        InfoRow({ label: '芯片型号', value: this.snap.ic < 0 ? '-' : `${this.snap.ic}` })
+        InfoRow({ label: '序列号', value: this.snap.serial.length > 0 ? this.snap.serial : '-' })
+        // 不显示电量：K3 的原版策略（adj/adl）不读电量特征值，设备不上报，显示「-」只会让用户误以为出了问题
+        InfoRow({ label: '连接参数', value: this.snap.connInterval < 0 ? '-' :
+          `${this.snap.connInterval} / ${this.snap.connLatency} / ${this.snap.connTimeout}` })
+        InfoRow({ label: '固件镜像', value: this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-' })
+        InfoRow({ label: '触摸板模式', value: this.snap.padType < 0 ? '-' : (this.snap.padType === HjPadType.ABSOLUTE ? '绝对' : '相对') })
+        InfoRow({ label: '连接方式', value: this.snap.connectType < 0 ? '-' : (this.snap.connectType === HjConnectType.HID ? 'HID' : 'BLE') })
       }
       .width('100%')
     }
@@ -222,7 +222,7 @@ export struct DevicePage {
         Row({ space: 10 }) {
           ActionTile({
             title: '刷新设备信息',
-            desc: '固件/序列号/连接参数',
+            desc: '重新读一次设备信息',
             isEnabled: this.snap.connected,
             onTap: (): void => {
               this.session.refreshInfo();
@@ -231,8 +231,8 @@ export struct DevicePage {
           })
             .layoutWeight(1)
           ActionTile({
-            title: '切换为 HID 模式',
-            desc: '切到 HID 后用系统蓝牙配对',
+            title: '当普通蓝牙键盘用',
+            desc: '切换后到系统蓝牙里配对',
             primary: this.snap.connected,
             isEnabled: this.snap.connected,
             onTap: (): void => {
@@ -245,8 +245,8 @@ export struct DevicePage {
 
         Row({ space: 10 }) {
           ActionTile({
-            title: '请求连接参数',
-            desc: '读取 interval/latency/timeout',
+            title: '查看连接参数',
+            desc: '刷新连接的详细参数',
             isEnabled: this.snap.connected,
             onTap: (): void => {
               this.session.refreshInfo();
@@ -255,7 +255,7 @@ export struct DevicePage {
             .layoutWeight(1)
           ActionTile({
             title: this.snap.connected ? '断开连接' : '重新连接',
-            desc: this.snap.connected ? '释放当前连接' : '连接上次设备',
+            desc: this.snap.connected ? '断开与键盘的连接' : '连接上次用的键盘',
             isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
             onTap: (): void => {
               if (this.snap.connected) {
@@ -275,7 +275,7 @@ export struct DevicePage {
 
   @Builder
   settingCard(): void {
-    SectionCard({ title: '设备侧设置', subtitle: !this.snap.connected ? '未连接' : (this.isV2() ? 'V2 协议' : 'V1 协议') }) {
+    SectionCard({ title: '键盘上的设置', subtitle: !this.snap.connected ? '未连接' : (this.snap.developerMode ? (this.isV2() ? 'V2 协议' : 'V1 协议') : '可修改') }) {
       Column({ space: 12 }) {
         // 触摸板模式
         Column({ space: 6 }) {
@@ -322,7 +322,7 @@ export struct DevicePage {
         // 键位槽
         Column({ space: 6 }) {
           Row() {
-            Text('PUBG 键位槽 1-8')
+            Text('PUBG 键位（1-8 组）')
               .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
             Blank()
@@ -409,12 +409,12 @@ export struct DevicePage {
 
   @Builder
   firmwareCard(): void {
-    SectionCard({ title: '固件升级', subtitle: '实验性 · 未开放写入' }) {
+    SectionCard({ title: '固件升级', subtitle: '暂不提供，避免变砖' }) {
       Column({ space: 6 }) {
-        InfoRow('当前固件', this.snap.firmwareText())
-        InfoRow('芯片型号', this.snap.ic < 0 ? '-' : `${this.snap.ic}`)
-        InfoRow('固件镜像', this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-')
-        InfoRow('升级链路判定', this.oadText())
+        InfoRow({ label: '当前固件', value: this.snap.firmwareText() })
+        InfoRow({ label: '芯片型号', value: this.snap.ic < 0 ? '-' : `${this.snap.ic}` })
+        InfoRow({ label: '固件镜像', value: this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-' })
+        InfoRow({ label: '升级链路判定', value: this.oadText() })
         Text('升级链路（按 docs/08 逆向结论）：主固件走 TI 风格 OAD（服务 F000FFC0），兼容固件走 Chip559 OAD（F000FFD0），' +
           '数据统一为 16 字节块写入，设备 notify 驱动逐块推进。')
           .fontSize(10)
@@ -432,11 +432,11 @@ export struct DevicePage {
 
   @Builder
   servicesCard(): void {
-    SectionCard({ title: 'GATT 服务', subtitle: this.showServices ? '点击收起' : '点击展开' }) {
+    SectionCard({ title: this.snap.developerMode ? 'GATT 服务' : '技术服务列表', subtitle: this.showServices ? '点击收起' : '点击展开' }) {
       Column({ space: 8 }) {
         Text(this.snap.servicesText.length > 0
           ? (this.showServices ? this.snap.servicesText : '已获取服务列表，展开查看')
-          : '连接后显示设备暴露的服务与特征值')
+          : '连接后可以看设备提供的服务')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .fontFamily('monospace')
@@ -467,7 +467,7 @@ export struct DevicePage {
       return '未连接';
     }
     if (this.isV2()) {
-      return 'V2 设备协议内无该命令';
+      return '这台设备不支持该操作';
     }
     if (kind === 'pad' && !this.snap.capability.supportsPadType) {
       return '该型号不支持';

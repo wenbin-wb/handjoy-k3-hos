@@ -330,11 +330,11 @@ export struct DiagnosePage {
   envCard(): void {
     SectionCard({ title: '环境信息' }) {
       Column({ space: 6 }) {
-        InfoRow('应用版本', `v${AppConst.APP_VERSION}`)
-        InfoRow('系统 API', `${deviceInfo.sdkApiVersion}`)
-        InfoRow('设备型号', deviceInfo.productModel)
-        InfoRow('系统版本', deviceInfo.osFullName)
-        InfoRow('协议实现', '0x67 帧 · V1/V2 双栈')
+        InfoRow({ label: '应用版本', value: `v${AppConst.APP_VERSION}` })
+        InfoRow({ label: '系统 API', value: `${deviceInfo.sdkApiVersion}` })
+        InfoRow({ label: '设备型号', value: deviceInfo.productModel })
+        InfoRow({ label: '系统版本', value: deviceInfo.osFullName })
+        InfoRow({ label: '协议实现', value: '0x67 帧 · V1/V2 双栈' })
       }
       .width('100%')
     }

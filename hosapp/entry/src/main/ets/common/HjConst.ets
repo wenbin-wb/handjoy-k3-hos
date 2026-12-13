@@ -108,14 +108,23 @@ export class HjDeviceName {
     if (!name) {
       return -1;
     }
-    const upper: string = name.toUpperCase().replace(/ /g, '');
+    const upper: string = HjDeviceName.normalize(name);
     for (let i = 0; i < HjDeviceName.TABLE.length; i++) {
-      const prefix: string = HjDeviceName.TABLE[i][0];
+      const prefix: string = HjDeviceName.normalize(HjDeviceName.TABLE[i][0]);
       if (upper.startsWith(prefix)) {
         return parseInt(HjDeviceName.TABLE[i][1], 10);
       }
     }
     return -1;
+  }
+
+  /**
+   * 型号匹配用的名字归一化：转大写并去掉全部空格。
+   * 与原版一致（`hjdevice/a.java:112-114`：设备名与表项**两边都**去空格后再比较前缀）。
+   * 真机广播名带多余空格与后缀（实测 `"HJ K3       F82"`），两边都必须归一化才能匹配。
+   */
+  private static normalize(name: string): string {
+    return name.toUpperCase().replace(/ /g, '');
   }
 
   /** 广播名以 HandJoy 开头但型号未识别（源实现返回 -1，这里只用于提示） */
@@ -133,9 +142,9 @@ export class HjDeviceName {
   }
 
   private static labelOf(name: string): string {
-    const upper: string = name.toUpperCase().replace(/ /g, '');
+    const upper: string = HjDeviceName.normalize(name);
     for (let i = 0; i < HjDeviceName.TABLE.length; i++) {
-      if (upper.startsWith(HjDeviceName.TABLE[i][0])) {
+      if (upper.startsWith(HjDeviceName.normalize(HjDeviceName.TABLE[i][0]))) {
         return HjDeviceName.TABLE[i][2];
       }
     }

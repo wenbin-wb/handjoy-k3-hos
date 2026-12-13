@@ -11,6 +11,7 @@ import { PresetCodec } from '../mapping/PresetCodec';
 import { MappingKey, MappingPreset, PresetParseResult, MappingConst } from '../mapping/MappingTypes';
 import { PresetLibrary, PresetMeta } from '../mapping/PresetLibrary';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
+import { HjSession } from '../ble/HjSession';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
 
 @Component
@@ -28,8 +29,11 @@ export struct PresetPage {
   @State importText: string = '';
   @State importResult: string = '';
   @State loading: boolean = false;
+  /** 专业模式：虚拟坐标系等技术细节仅此模式下显示 */
+  @State developerMode: boolean = false;
 
   aboutToAppear(): void {
+    this.developerMode = HjSession.get().snapshot().developerMode;
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.loadList();
   }
@@ -101,9 +105,9 @@ export struct PresetPage {
 
   @Builder
   listCard(): void {
-    SectionCard({ title: '内置预置', subtitle: `${this.metas.length} 个` }) {
+    SectionCard({ title: '内置方案', subtitle: `${this.metas.length} 个` }) {
       Column({ space: 6 }) {
-        Text('来自原版 APK 的出厂预设，坐标系为 5760×3240 虚拟空间（未换算）。')
+        Text('这些是安卓版 App 自带的键位方案，可以直接用。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
@@ -123,7 +127,7 @@ export struct PresetPage {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
 
-              StatusChip(this.selected === idx ? '当前' : '查看', this.selected === idx ? 1 : 0)
+              StatusChip({ text: this.selected === idx ? '当前' : '查看', kind: this.selected === idx ? 1 : 0 })
             }
             .width('100%')
             .padding({ top: 8, bottom: 8 })
@@ -141,7 +145,7 @@ export struct PresetPage {
 
   @Builder
   detailCard(): void {
-    SectionCard({ title: '预置详情', subtitle: this.detailTitle }) {
+    SectionCard({ title: '方案详情', subtitle: this.detailTitle }) {
       Column({ space: 6 }) {
         if (this.detailError.length > 0) {
           Text(this.detailError)
@@ -151,11 +155,14 @@ export struct PresetPage {
         } else if (this.detailKeys.length === 0) {
           EmptyTip(this.loading ? '正在读取…' : '没有可用的内置预设')
         } else {
-          InfoRow('游戏包名', this.detailGame)
-          InfoRow('适用型号号段', `${this.detailDevice}`)
-          InfoRow('宽高比', this.detailRatio)
-          InfoRow('键位数量', `${this.detailKeys.length}`)
-          InfoRow('虚拟坐标系', `${MappingConst.VIRTUAL_WIDTH} × ${MappingConst.VIRTUAL_HEIGHT}`)
+          InfoRow({ label: '游戏包名', value: this.detailGame })
+          InfoRow({ label: '适用机型', value: `${this.detailDevice}` })
+          InfoRow({ label: '宽高比', value: this.detailRatio })
+          InfoRow({ label: '按键数', value: `${this.detailKeys.length}` })
+          // 虚拟坐标系是技术细节，只在专业模式显示
+          if (this.developerMode) {
+            InfoRow({ label: '虚拟坐标系', value: `${MappingConst.VIRTUAL_WIDTH} × ${MappingConst.VIRTUAL_HEIGHT}` })
+          }
           Divider().color($r('app.color.divider'))
           List({ space: 2 }) {
             ForEach(this.detailKeys, (k: MappingKey) => {
@@ -189,16 +196,16 @@ export struct PresetPage {
 
           Row({ space: 10 }) {
             ActionTile({
-              title: '复制为 .d 文本',
-              desc: '与原版配置格式互通',
+              title: '复制成文本',
+              desc: '格式和安卓版一致',
               onTap: (): void => {
                 this.exportSelected();
               }
             })
               .layoutWeight(1)
             ActionTile({
-              title: '复制原始 JSON',
-              desc: '便于比对与二次处理',
+              title: '复制原始数据',
+              desc: '给排障用',
               onTap: (): void => {
                 this.copyText(this.detailJson);
               }
@@ -214,7 +221,7 @@ export struct PresetPage {
 
   @Builder
   importCard(): void {
-    SectionCard({ title: '导入解析', subtitle: '粘贴原版 .d 文本或纯 JSON' }) {
+    SectionCard({ title: '导入方案', subtitle: '粘贴安卓版的配置文本' }) {
       Column({ space: 8 }) {
         TextArea({ text: this.importText, placeholder: '粘贴内容，例如：3/16:9/官方预设/{"keys":[...]}' })
           .height(100)
@@ -226,8 +233,8 @@ export struct PresetPage {
           })
         Row({ space: 10 }) {
           ActionTile({
-            title: '解析',
-            desc: '校验格式与坐标',
+            title: '识别',
+            desc: '检查格式和坐标',
             primary: true,
             onTap: (): void => {
               this.doImport();

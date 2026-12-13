@@ -158,8 +158,8 @@ export struct InputPage {
   @Builder
   statusBar(): void {
     Row({ space: 8 }) {
-      StatusChip(this.snap.connected ? '已连接' : '未连接', this.snap.connected ? 1 : 3)
-      Text(this.snap.connected ? '按下键盘/移动鼠标，观察下方高亮' : '请先在首页扫描并连接设备')
+      StatusChip({ text: this.snap.connected ? '已连接' : '未连接', kind: this.snap.connected ? 1 : 3 })
+      Text(this.snap.connected ? '按一下键盘或动一下鼠标，下面会亮' : '请先回首页连上键盘')
         .fontSize(11)
         .fontColor($r('app.color.text_tertiary'))
         .layoutWeight(1)
@@ -186,7 +186,7 @@ export struct InputPage {
           .width('100%')
         }, (row: KeyRow, ri: number) => `row-${ri}`)
 
-        Text('提示：若按键无高亮，说明设备仍处于 HID 模式或未上报到本应用；可到「诊断」查看原始帧。')
+        Text('提示：按键不亮，说明键盘当前处于「普通蓝牙键盘」模式，收不到按键数据。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
@@ -236,15 +236,15 @@ export struct InputPage {
 
   @Builder
   eventCard(): void {
-    SectionCard({ title: '事件流', subtitle: '最近 200 条' }) {
+    SectionCard({ title: '操作记录', subtitle: '最近 200 条' }) {
       Column({ space: 8 }) {
         Row({ space: 10 }) {
-          Text(this.rawVisible ? '隐藏原始帧' : '显示原始帧')
+          Text(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
             .fontSize(11)
             .fontColor($r('app.color.brand'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .accessibilityText(this.rawVisible ? '隐藏原始帧' : '显示原始帧')
+            .accessibilityText(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
             .onClick(() => {
               this.rawVisible = !this.rawVisible;
             })
@@ -267,7 +267,7 @@ export struct InputPage {
               const n: number = this.session.runDemo();
               this.toast(`已回放 ${n} 个演示帧（无需硬件）`);
             })
-            .accessibilityText('回放演示数据，验证解析链路')
+            .accessibilityText('回放演示数据')
           Text('清空')
             .fontSize(11)
             .fontColor($r('app.color.text_secondary'))
@@ -283,7 +283,7 @@ export struct InputPage {
         .width('100%')
 
         if (this.rows.length === 0) {
-          EmptyTip('暂无事件；连接设备后按下按键即可看到')
+          EmptyTip('还没有记录；连上键盘后按一下就会出现在这里')
         } else {
           List({ space: 2 }) {
             ForEach(this.visibleRows(), (row: InputRow) => {

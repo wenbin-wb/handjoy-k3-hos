@@ -44,37 +44,55 @@ export struct SectionCard {
   }
 }
 
-/** 键值信息行（纯展示，用 Builder） */
-@Builder
-export function InfoRow(label: string, value: string, valueColor?: ResourceColor) {
-  Row() {
-    Text(label)
-      .fontSize($r('app.float.font_body'))
-      .fontColor($r('app.color.text_secondary'))
-    Blank()
-    Text(value)
-      .fontSize($r('app.float.font_body'))
-      .fontColor(valueColor === undefined ? $r('app.color.text_secondary') : valueColor)
-      .maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .textAlign(TextAlign.End)
-      .layoutWeight(1)
-      .margin({ left: 12 })
+/**
+ * 键值信息行。
+ * 与 StatusChip 同理，用自定义组件 + @Prop 保证值会刷新
+ * （否则回读成功后「A 套备份」一行会停留在进页面时的「无」）。
+ */
+@Component
+export struct InfoRow {
+  @Prop label: string = '';
+  @Prop value: string = '';
+
+  build() {
+    Row() {
+      Text(this.label)
+        .fontSize($r('app.float.font_body'))
+        .fontColor($r('app.color.text_secondary'))
+      Blank()
+      Text(this.value)
+        .fontSize($r('app.float.font_body'))
+        .fontColor($r('app.color.text_secondary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .textAlign(TextAlign.End)
+        .layoutWeight(1)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 28 })
+    .accessibilityText(`${this.label}：${this.value}`)
   }
-  .width('100%')
-  .constraintSize({ minHeight: 28 })
-  .accessibilityText(`${label}：${value}`)
 }
 
-/** 状态徽标（纯展示，用 Builder） */
-@Builder
-export function StatusChip(text: string, kind: number) {
-  Text(text)
-    .fontSize($r('app.float.font_caption'))
-    .fontColor(statusChipColor(kind))
-    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-    .backgroundColor($r('app.color.chip_bg'))
-    .borderRadius($r('app.float.radius_chip'))
+/**
+ * 状态徽标。
+ * 必须是自定义组件而不是 @Builder：@Builder 的参数按值传递，状态变化后不会刷新
+ * （表现为「已连接」后标题处仍显示「未连接」）。@Prop 让文字与颜色随调用方状态更新。
+ */
+@Component
+export struct StatusChip {
+  @Prop text: string = '';
+  @Prop kind: number = 0;
+
+  build() {
+    Text(this.text)
+      .fontSize($r('app.float.font_caption'))
+      .fontColor(statusChipColor(this.kind))
+      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+      .backgroundColor($r('app.color.chip_bg'))
+      .borderRadius($r('app.float.radius_chip'))
+  }
 }
 
 /** 徽标前景色 */

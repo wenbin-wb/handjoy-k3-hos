@@ -182,7 +182,7 @@ struct Index {
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
         Row({ space: 6 }) {
-          StatusChip(this.snap.connected ? '已连接' : (this.snap.connecting ? '连接中' : '未连接'), this.snap.connected ? 1 : (this.snap.connecting ? 2 : 0))
+          StatusChip({ text: this.snap.connected ? '已连接' : (this.snap.connecting ? '连接中' : '未连接'), kind: this.snap.connected ? 1 : (this.snap.connecting ? 2 : 0) })
           if (this.snap.connected) {
             Text(this.snap.protoText())
               .fontSize($r('app.float.font_caption'))
@@ -223,15 +223,15 @@ struct Index {
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
             Text(this.snap.connected
-              ? `信号 ${this.snap.rssi} dBm · 电量 ${this.snap.battery < 0 ? '-' : this.snap.battery + '%'}`
-              : '连接后即可查看设备信息、测试输入与配置')
+              ? `信号 ${this.snap.rssi} dBm`
+              : '连上后可以看设备信息、试试按键、配置映射')
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
           Blank()
           if (this.snap.connected) {
-            StatusChip(this.snap.protoText(), 4)
+            StatusChip({ text: this.snap.protoText(), kind: 4 })
           }
         }
         .width('100%')
@@ -239,8 +239,8 @@ struct Index {
         Row({ space: 10 }) {
           ActionTile({
             title: this.snap.scanning ? '停止扫描' : '扫描设备',
-            desc: this.snap.scanning ? '正在搜索附近 BLE 设备'
-              : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 外设' : '需要蓝牙权限'),
+            desc: this.snap.scanning ? '正在搜索附近的键盘'
+              : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限'),
             primary: !this.snap.connected,
             isEnabled: this.snap.scanning || this.permState === PermState.GRANTED,
             onTap: (): void => {
@@ -273,10 +273,11 @@ struct Index {
         .width('100%')
 
         Row({ space: 8 }) {
-          StatusChip(
-            this.permState === PermState.GRANTED ? '蓝牙权限已授予' :
+          StatusChip({
+            text: this.permState === PermState.GRANTED ? '蓝牙权限已授予' :
               (this.permState === PermState.UNKNOWN ? '蓝牙权限未知' : '蓝牙权限未授予'),
-            this.permState === PermState.GRANTED ? 1 : 2)
+            kind: this.permState === PermState.GRANTED ? 1 : 2
+          })
           Blank()
           Text(this.permState === PermState.GRANTED ? '重新申请' : '申请权限')
             .fontSize(11)
@@ -317,7 +318,7 @@ struct Index {
         GridItem() {
           ActionTile({
             title: '设备详情',
-            desc: '型号/固件/序列号',
+            desc: '看型号、固件和序列号', 
             isEnabled: true,
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.DEVICE });
@@ -328,7 +329,7 @@ struct Index {
         GridItem() {
           ActionTile({
             title: '输入测试',
-            desc: '按键与鼠标实时可视化',
+            desc: '按一下键，看有没有反应', 
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.INPUT });
             }
@@ -338,7 +339,7 @@ struct Index {
         GridItem() {
           ActionTile({
             title: '映射配置',
-            desc: '写入/回读外设映射',
+            desc: '把映射存进键盘 / 从键盘读出来', 
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.MAPPING });
             }
@@ -348,7 +349,7 @@ struct Index {
         GridItem() {
           ActionTile({
             title: '映射编辑器',
-            desc: '画布拖拽 / 写入外设',
+            desc: '拖动键位，保存到键盘', 
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.EDITOR });
             }
@@ -358,7 +359,7 @@ struct Index {
         GridItem() {
           ActionTile({
             title: '映射预置',
-            desc: '预设浏览 / 导入导出',
+            desc: '内置键位方案，可导入导出', 
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.PRESET });
             }
@@ -368,7 +369,7 @@ struct Index {
         GridItem() {
           ActionTile({
             title: '诊断',
-            desc: '协议自检与日志导出',
+            desc: '检查功能是否正常、导出日志', 
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.DIAGNOSE });
             }
@@ -424,11 +425,11 @@ struct Index {
   capabilityCard(): void {
     SectionCard({ title: '当前设备能力' }) {
       Column({ space: 6 }) {
-        InfoRow('型号识别', this.snap.capability.label)
-        InfoRow('协议代际', this.snap.protoText())
-        InfoRow('触摸板模式设置', this.snap.capability.supportsPadType ? '支持' : '不支持')
-        InfoRow('键位槽读写', this.snap.capability.supportsKeymapSlot ? '支持' : '不支持')
-        InfoRow('连接方式切换', this.snap.capability.supportsConnectType ? '支持' : '不支持')
+        InfoRow({ label: '设备型号', value: this.snap.capability.label })
+        InfoRow({ label: this.snap.developerMode ? '协议代际' : '设备版本', value: this.snap.protoText() })
+        InfoRow({ label: '触摸板模式', value: this.snap.capability.supportsPadType ? '支持' : '不支持' })
+        InfoRow({ label: '键位槽', value: this.snap.capability.supportsKeymapSlot ? '支持' : '不支持' })
+        InfoRow({ label: '切换键盘/鼠标模式', value: this.snap.capability.supportsConnectType ? '支持' : '不支持' })
         if (this.snap.capability.note.length > 0) {
           Text(this.snap.capability.note)
             .fontSize(10)

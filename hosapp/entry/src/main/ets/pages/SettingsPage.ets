@@ -22,6 +22,8 @@ export struct SettingsPage {
   @State keepAlive: boolean = true;
   @State showPrivacy: boolean = false;
   @State layoutOverride: number = -1;
+  /** 专业模式开关（与快照里的 developerMode 同源，进页面时读取一次） */
+  @State developerMode: boolean = false;
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -29,6 +31,7 @@ export struct SettingsPage {
     this.autoReconnect = SettingsStore.getAutoReconnect();
     this.keepAlive = SettingsStore.getKeepAlive();
     this.layoutOverride = SettingsStore.getLayoutOverride();
+    this.developerMode = SettingsStore.getDeveloperMode();
     HjSession.get().autoReconnect = this.autoReconnect;
     KeepAlive.setEnabled(this.keepAlive);
   }
@@ -207,30 +210,55 @@ export struct SettingsPage {
 
   @Builder
   developerCard(): void {
-    SectionCard({ title: '开发者选项', subtitle: '布局调试' }) {
+    SectionCard({ title: '高级选项' }) {
       Column({ space: 8 }) {
-        Text('强制布局档位（用于在单一设备上验证手机/平板/2in1 版式；选择会保存，重启后仍生效）')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
-        Row({ space: 8 }) {
-          ForEach([-1, 0, 1, 2], (mode: number) => {
-            Button(mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展')))
-              .layoutWeight(1)
-              .height($r('app.float.touch_min'))
-              .fontSize(12)
-              .accessibilityText(`布局档位：${mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展'))}`)
-              .backgroundColor(this.layoutOverride === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
-              .fontColor(this.layoutOverride === mode ? Color.White : $r('app.color.text_primary'))
-              .onClick(() => {
-                this.layoutOverride = mode;
-                BreakpointUtil.setOverride(mode);
-                SettingsStore.setLayoutOverride(mode);
-                this.toast('已切换布局档位，重新进入页面生效');
-              })
-          }, (mode: number) => `lo-${mode}`)
+        Row() {
+          Column({ space: 2 }) {
+            Text('专业模式')
+              .fontSize($r('app.float.font_body'))
+              .fontColor($r('app.color.text_primary'))
+            Text('显示协议编号、原始数据等技术细节，普通使用无需开启')
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.developerMode })
+            .onChange((on: boolean) => {
+              this.developerMode = on;
+              HjSession.get().setDeveloperMode(on);
+              this.toast(on ? '专业模式已开启' : '专业模式已关闭');
+            })
+            .accessibilityText('专业模式开关')
         }
         .width('100%')
+        .padding({ top: 4, bottom: 4 })
+
+        if (this.developerMode) {
+          Divider().color($r('app.color.divider'))
+          Text('强制布局档位（用于在单一设备上验证手机/平板/2in1 版式；选择会保存，重启后仍生效）')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+          Row({ space: 8 }) {
+            ForEach([-1, 0, 1, 2], (mode: number) => {
+              Button(mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展')))
+                .layoutWeight(1)
+                .height($r('app.float.touch_min'))
+                .fontSize(12)
+                .accessibilityText(`布局档位：${mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展'))}`)
+                .backgroundColor(this.layoutOverride === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+                .fontColor(this.layoutOverride === mode ? Color.White : $r('app.color.text_primary'))
+                .onClick(() => {
+                  this.layoutOverride = mode;
+                  BreakpointUtil.setOverride(mode);
+                  SettingsStore.setLayoutOverride(mode);
+                  this.toast('已切换布局档位，重新进入页面生效');
+                })
+            }, (mode: number) => `lo-${mode}`)
+          }
+          .width('100%')
+        }
       }
       .width('100%')
     }
@@ -240,16 +268,19 @@ export struct SettingsPage {
   aboutCard(): void {
     SectionCard({ title: '关于' }) {
       Column({ space: 6 }) {
-        InfoRow('应用版本', `v${AppConst.APP_VERSION}`)
-        InfoRow('系统 API', `${deviceInfo.sdkApiVersion}`)
-        InfoRow('设备型号', deviceInfo.productModel)
+        InfoRow({ label: '应用版本', value: `v${AppConst.APP_VERSION}` })
+        // 系统 API 与手机型号属于排障信息，只在专业模式显示
+        if (this.developerMode) {
+          InfoRow({ label: '系统 API', value: `${deviceInfo.sdkApiVersion}` })
+          InfoRow({ label: '手机型号', value: deviceInfo.productModel })
+        }
         Divider().color($r('app.color.divider'))
         Text('本应用为非官方维护工具，用于个人 HandJoy 键鼠设备的连接、配置与故障诊断，与设备厂商无隶属关系。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
-        Text('鸿蒙平台限制：第三方应用无法向其它应用注入触摸事件，故不提供「按键映射成游戏触摸」功能；请使用 HID 模式配合系统蓝牙使用设备。')
+        Text('说明：鸿蒙系统不允许第三方应用模拟触摸操作其它应用，所以按键映射需要写进键盘里（逍遥模式），再把键盘当成普通蓝牙键盘连手机使用。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
@@ -289,10 +320,13 @@ export struct SettingsPage {
     SettingsStore.setKeepAlive(true);
     SettingsStore.setColorMode(0);
     SettingsStore.setLayoutOverride(-1);
+    SettingsStore.setDeveloperMode(false);
     this.colorMode = 0;
     this.autoReconnect = true;
     this.keepAlive = true;
     this.layoutOverride = -1;
+    this.developerMode = false;
+    HjSession.get().setDeveloperMode(false);
     this.toast('已重置，重新进入应用生效');
   }
 

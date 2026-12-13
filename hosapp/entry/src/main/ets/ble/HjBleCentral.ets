@@ -7,12 +7,20 @@
  * - 监听器成对注册/注销，断开时清理；
  * - V2 设备不发送 V1 命令帧（协议内无对应命令），相关设置项会明确报「V2 不支持」。
  */
-import { ble, constant, access } from '@kit.ConnectivityKit';
+import { ble, constant, access, connection } from '@kit.ConnectivityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HjUuid, HjCmd, HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { XyUuid, XyConst } from '../common/XyUuids';
 import { AppLog } from '../common/AppLog';
 import { HjFrame, HjFrameDecoder, HjFrameBuilder, HjInputEvent, HjProtocolParser, HjDeviceInfo } from '../protocol/HjProtocol';
+
+/** 蓝牙接口错误码（依据 SDK @ohos.bluetooth.ble.d.ts 的 @throws 说明） */
+export class HjBleError {
+  /** 401：Invalid parameter（参数缺失/类型错误/校验失败），不是权限问题 */
+  static readonly INVALID_PARAMETER: number = 401;
+  /** 201：Permission denied（未授予 ohos.permission.ACCESS_BLUETOOTH） */
+  static readonly PERMISSION_DENIED: number = 201;
+}
 
 /** 连接协议代际 */
 export enum HjProtoGen {
@@ -70,6 +78,9 @@ export class HjBleHooks {
 
 export class HjBleCentral {
   private static instance: HjBleCentral | undefined = undefined;
+
+  /** 扫描信号门限（dBm）：官方文档规定 rssiThreshold 取值范围 [-128,127]，取 -127 表示不按信号强度过滤任何真实设备 */
+  static readonly SCAN_RSSI_THRESHOLD_ALL: number = -127;
 
   static get(): HjBleCentral {
     if (HjBleCentral.instance === undefined) {
@@ -144,12 +155,19 @@ export class HjBleCentral {
     }
   }
 
-  /** 把 BusinessError 翻译成可读原因（401 权限 / 801 不支持 / 2900xxx 蓝牙服务） */
+  /**
+   * 把 BusinessError 翻译成可读原因。
+   * 错误码依据 SDK `@ohos.bluetooth.ble.d.ts`：201 = Permission denied；401 = Invalid parameter；
+   * 801 = Capability not supported；2900xxx = 蓝牙服务子系统错误。
+   */
   static describeBleError(e: Object, action: string): string {
     const err: BusinessError = e as BusinessError;
     const code: number = err.code === undefined ? -1 : err.code;
-    if (code === 401) {
+    if (code === HjBleError.PERMISSION_DENIED) {
       return `${action}失败：未授予蓝牙权限，请点击「重新申请权限」`;
+    }
+    if (code === HjBleError.INVALID_PARAMETER) {
+      return `${action}失败：参数无效（错误码 401）`;
     }
     if (code === 801) {
       return `${action}失败：当前设备不支持该能力`;
@@ -181,20 +199,40 @@ export class HjBleCentral {
     };
     try {
       ble.on('BLEDeviceFind', this.scanCb);
-      const filters: Array<ble.ScanFilter> = [];
-      const options: ble.ScanOptions = {
-        dutyMode: ble.ScanDuty.SCAN_MODE_LOW_LATENCY,
-        matchMode: ble.MatchMode.MATCH_MODE_AGGRESSIVE
-      };
-      ble.startBLEScan(filters, options);
+      ble.startBLEScan(HjBleCentral.buildScanFilters(), HjBleCentral.buildScanOptions());
       this.scanning = true;
       this.scanMap.clear();
       this.emitState('正在扫描附近的 BLE 设备…');
+      this.mergePairedDevices();
     } catch (e) {
       // 注册成功但启动失败：成对撤销监听
       this.offScanListener();
       this.emitError(HjBleCentral.describeBleError(e as Object, '扫描'));
     }
+  }
+
+  /**
+   * 扫描过滤器。`startBLEScan(filters)` 要求过滤器非空：空数组在真机上返回 401（Invalid parameter），
+   * 真机实测见 docs/12。这里用「信号强度门限」做恒真过滤，等效于扫描全部设备，
+   * 且不依赖设备名前缀（型号表含 HJ / HANDJOY / STK / HY01 多种前缀，按名过滤会漏设备）。
+   * 官方文档明确「不允许 filters 中所有 ScanFilters 都配置为空过滤器，否则返回 401」；
+   * rssiThreshold 取值范围 [-128,127]，-127 低于任何真实设备的接收信号。
+   */
+  static buildScanFilters(): Array<ble.ScanFilter> {
+    const filter: ble.ScanFilter = {
+      rssiThreshold: HjBleCentral.SCAN_RSSI_THRESHOLD_ALL
+    };
+    const filters: Array<ble.ScanFilter> = [filter];
+    return filters;
+  }
+
+  /** 扫描参数：低延迟模式，尽快发现设备 */
+  static buildScanOptions(): ble.ScanOptions {
+    const options: ble.ScanOptions = {
+      dutyMode: ble.ScanDuty.SCAN_MODE_LOW_LATENCY,
+      matchMode: ble.MatchMode.MATCH_MODE_AGGRESSIVE
+    };
+    return options;
   }
 
   stopScan(): void {
@@ -233,6 +271,11 @@ export class HjBleCentral {
       item.model = item.isHj ? model.label : '';
       this.scanMap.set(r.deviceId, item);
     }
+    this.publishScanList();
+  }
+
+  /** 汇总扫描表并通知上层（HandJoy 设备优先，其后按信号强度） */
+  private publishScanList(): void {
     const list: Array<HjScanItem> = [];
     this.scanMap.forEach((v: HjScanItem) => {
       list.push(v);
@@ -244,6 +287,81 @@ export class HjBleCentral {
       return b.rssi - a.rssi;
     });
     this.hooks.onScan(list);
+  }
+
+  /**
+   * 系统已配对的 HandJoy 设备。
+   * 对应原版 `hjdevice/f.java:219-225`（遍历 getBondedDevices 按蓝牙名识别）：
+   * 键盘以 HID 身份被系统连接后不出现在 BLE 扫描结果里，只能从已配对列表找到它。
+   * 原版另用 HID Profile 连接状态判断它是否在线（`h.java:49-53`）；这里不做该判断，
+   * 已配对的一律列出，能否连上以 GATT 连接结果为准。
+   * 读取失败时抛出 BusinessError，由调用方 mergePairedDevices 记录日志（不吞异常）。
+   */
+  static listPairedHjDevices(): Array<HjScanItem> {
+    const found: Array<HjScanItem> = [];
+    const paired: Array<string> = HjBleCentral.readPairedDeviceIds();
+    for (let i = 0; i < paired.length; i++) {
+      const id: string = paired[i];
+      const name: string = HjBleCentral.readRemoteDeviceName(id);
+      AppLog.info('ble', `已配对设备：${id} 名称="${name}"`);
+      const model: HjModelInfo = HjDeviceName.toModel(name);
+      if (model.type === -1) {
+        continue;
+      }
+      const item: HjScanItem = new HjScanItem();
+      item.deviceId = id;
+      item.name = name;
+      item.rssi = 0;
+      item.isHj = true;
+      item.model = model.label;
+      found.push(item);
+    }
+    return found;
+  }
+
+  /** 系统已配对设备的地址列表（对应原版 `BluetoothAdapter.getBondedDevices()`） */
+  private static readPairedDeviceIds(): Array<string> {
+    try {
+      return connection.getPairedDevices();
+    } catch (e) {
+      AppLog.warn('ble', `读取已配对设备列表失败：${(e as BusinessError).code}`);
+      return [];
+    }
+  }
+
+  /** 已配对设备的蓝牙名（对应原版 `BluetoothDevice.getName()`）；读不到时返回空串并记日志 */
+  private static readRemoteDeviceName(deviceId: string): string {
+    try {
+      return connection.getRemoteDeviceName(deviceId);
+    } catch (e) {
+      AppLog.warn('ble', `读取设备名称失败 ${deviceId}：${(e as BusinessError).code}`);
+      return '';
+    }
+  }
+
+  private mergePairedDevices(): void {
+    let paired: Array<HjScanItem> = [];
+    try {
+      paired = HjBleCentral.listPairedHjDevices();
+    } catch (e) {
+      AppLog.warn('ble', `读取已配对设备失败：${(e as BusinessError).code}`);
+      return;
+    }
+    for (let i = 0; i < paired.length; i++) {
+      const p: HjScanItem = paired[i];
+      const seen: HjScanItem | undefined = this.scanMap.get(p.deviceId);
+      if (seen === undefined) {
+        this.scanMap.set(p.deviceId, p);
+      } else {
+        seen.isHj = true;
+        seen.model = p.model;
+        if (seen.name.length === 0) {
+          seen.name = p.name;
+        }
+      }
+    }
+    this.publishScanList();
+    AppLog.info('ble', `已合并已配对设备 ${paired.length} 台，当前列表 ${this.scanMap.size} 台`);
   }
 
   // ---------------- 连接 ----------------
@@ -363,7 +481,10 @@ export class HjBleCentral {
         }
       }
       this.hooks.onServices(desc);
+      // 与原版时序对齐（z1/adi.java:41-46、60-75）：先等设备就绪，再开通知，再等一段才开始读。
+      await this.delay(XyConst.CONNECT_SETTLE_MS);
       await this.enableNotifications();
+      await this.delay(XyConst.NOTIFY_SETTLE_MS);
       await this.runInitSequence();
       await this.probeXiaoyao();
     } catch (e) {
@@ -440,6 +561,17 @@ export class HjBleCentral {
     if (this.batteryChar !== undefined) {
       targets.push(this.batteryChar);
     }
+    // 逍遥通道也要开通知：原版对回读/应答通道逐个开通知并写 CCCD（z1/ade.java:77-80），
+    // 回读数据与分块应答都是设备经通知回传的。
+    if (this.xyCfgChar !== undefined) {
+      targets.push(this.xyCfgChar);
+    }
+    if (this.xyMap2Char !== undefined) {
+      targets.push(this.xyMap2Char);
+    }
+    if (this.xyRawChar !== undefined) {
+      targets.push(this.xyRawChar);
+    }
     for (let i = 0; i < targets.length; i++) {
       try {
         await gatt.setCharacteristicChangeNotification(targets[i], true);
@@ -455,7 +587,8 @@ export class HjBleCentral {
     const gen: HjProtoGen = hasV2 ? HjProtoGen.V2 : (this.dataChar !== undefined ? HjProtoGen.V1 : HjProtoGen.UNKNOWN);
     this.gen = gen;
     this.hooks.onConnected(gen);
-    this.hooks.onStateChange(gen === HjProtoGen.V2 ? '已连接（V2 协议）' : '已连接（V1 协议）');
+    // 状态文案面向普通玩家，不出现协议代号；协议细节在「专业模式」与日志里
+    this.hooks.onStateChange(gen === HjProtoGen.V2 ? '已连接' : '已连接');
 
     if (gen === HjProtoGen.V1) {
       // 严格对齐 z1/ade.java#a()：e()->c()->b()->a(connectType)->d()->f()
@@ -680,12 +813,16 @@ export class HjBleCentral {
     return 0;
   }
 
-  /** 回读设备内映射（slot 1=A / 2=M）：先向 0x2001 写槽位，再读对应特征值 */
+  /**
+   * 回读设备内映射（slot 1=A / 2=M）。
+   * 与原版一致（`mvp/presenter/a.java:289-292`）：**直接读**对应特征值，不先写 `0x2001`。
+   * 原版回读路径是 `abt.a(1)`/`abt.a(2)` → `adl.e(1)/e(2)`，只读 `0x2102`/`0x2103`（或降级 `0x2002`/`0x2003`）；
+   * `0x2001` 全程只被 `abt.d()`→`adl.d(0)` 写过一次字节 `0`（setAutoMode 用，不是 1/2）。
+   * 早期实现「先写 2001 槽位号再读」没有原版依据，真机上写 `2` 后读 `0x2103` 返回 2900099。
+   * 读回不足 MIN_READ_BYTES 视为无效并返回空（原版 `abt.java:80` 以 >10 判定有效）。
+   */
   async readXiaoyaoMap(slot: number): Promise<Uint8Array> {
-    if (this.xyTrigger !== undefined) {
-      await this.writeStrict(this.xyTrigger, new Uint8Array([slot & 0xFF]));
-      await this.delay(120);
-    }
+    const empty: Uint8Array = new Uint8Array(0);
     const ch: ble.BLECharacteristic | undefined =
       slot === XyConst.SLOT_M ? (this.xyMap2Char !== undefined ? this.xyMap2Char : this.xyR)
         : (this.xyCfgChar !== undefined ? this.xyCfgChar : this.xyQ);
@@ -693,6 +830,10 @@ export class HjBleCentral {
     this.xyStatus.lastReadSlot = slot;
     this.xyStatus.lastReadHex = HjFrameBuilder.toHex(bytes);
     this.hooks.onXiaoyao(this.xyStatus);
+    if (bytes.length < XyConst.MIN_READ_BYTES) {
+      AppLog.warn('xy', `回读槽位 ${slot}：仅 ${bytes.length} 字节，不足 ${XyConst.MIN_READ_BYTES}，视为无效`);
+      return empty;
+    }
     AppLog.info('xy', `回读槽位 ${slot}：${bytes.length} 字节`);
     return bytes;
   }
@@ -765,8 +906,19 @@ export class HjBleCentral {
       this.emitInfo();
       return;
     }
-    if (uuid === HjUuid.V1_DATA || uuid === HjUuid.V1_FAST || uuid === HjUuid.V2_SERIAL ||
-      uuid === HjUuid.V2_FWINFO) {
+    // V2 固件（0xFFF5）与序列号（0xFFFC）是裸字节，各有专用解析器（原版 agi / agg），
+    // 不能送进 0x67 帧解码器——真机数据不以 0x67 开头，送进去会被当作无效帧丢弃。
+    if (uuid === HjUuid.V2_FWINFO) {
+      this.parser.parseV2Firmware(value);
+      this.emitInfo();
+      return;
+    }
+    if (uuid === HjUuid.V2_SERIAL) {
+      this.parser.parseV2Serial(value);
+      this.emitInfo();
+      return;
+    }
+    if (uuid === HjUuid.V1_DATA || uuid === HjUuid.V1_FAST) {
       const frames: Array<HjFrame> = this.decoder.feed(value);
       for (let i = 0; i < frames.length; i++) {
         const frame: HjFrame = frames[i];

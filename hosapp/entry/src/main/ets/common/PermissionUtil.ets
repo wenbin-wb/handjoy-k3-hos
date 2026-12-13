@@ -27,7 +27,8 @@ export class PermissionUtil {
       const status: abilityAccessCtrl.GrantStatus = atManager.checkAccessTokenSync(tokenId, PermissionUtil.BLUETOOTH);
       return status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
     } catch (e) {
-      AppLog.warn('perm', `查询蓝牙权限状态失败：${(e as BusinessError).code}`);
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('perm', `查询蓝牙权限状态失败：code=${err.code} message=${err.message}`);
       return false;
     }
   }
@@ -37,8 +38,11 @@ export class PermissionUtil {
     try {
       const atManager = abilityAccessCtrl.createAtManager();
       const perms: Array<Permissions> = [PermissionUtil.BLUETOOTH];
-      const result = await atManager.requestPermissionsFromUser(ctx, perms);
-      const granted: boolean = result.authResults.length > 0 && result.authResults[0] === 0;
+      // 不读返回值里的 authResults：SDK 中 app/context.d.ts 的同名类标注为 @famodelonly（仅 FA 模型），
+      // 编译期会收到「This API is unavailable to phone, tablet, 2in1」告警。改为申请后直接查询真实授权状态，
+      // 与弹窗返回值相比更接近系统实际生效的结果。
+      await atManager.requestPermissionsFromUser(ctx, perms);
+      const granted: boolean = PermissionUtil.isGranted(ctx);
       AppLog.info('perm', granted ? '蓝牙权限已授权' : '蓝牙权限被拒绝');
       return granted;
     } catch (e) {

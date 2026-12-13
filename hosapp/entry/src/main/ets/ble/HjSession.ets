@@ -7,6 +7,7 @@ import { HjDeviceInfo, HjEventKind, HjFrame, HjInputEvent } from '../protocol/Hj
 import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { DeviceCapability, DeviceCapabilities } from '../common/DeviceCapability';
+import { SettingsStore } from '../common/SettingsStore';
 import { AppLog } from '../common/AppLog';
 import { KeepAlive } from '../service/KeepAlive';
 
@@ -46,17 +47,20 @@ export class ConnSnapshot {
   /** 最近一次键位槽回包：槽位与 7 个内部键码 */
   cjzcSlot: number = 0;
   cjzcKeys: Array<number> = [];
+  /** 开发者模式：开启后界面显示协议编号、原始数据等专业内容。随快照分发，设置页切换后各页即时刷新 */
+  developerMode: boolean = false;
 
   firmwareText(): string {
     return this.firmwareMajor < 0 ? '未知' : `${this.firmwareMajor}.${this.firmwareMinor}`;
   }
 
+  /** 协议代际的显示文字：普通模式只说「新版/旧版」，开发者模式显示编号 */
   protoText(): string {
     if (this.gen === HjProtoGen.V2) {
-      return 'V2（0xFFF0）';
+      return this.developerMode ? 'V2（0xFFF0）' : '新版';
     }
     if (this.gen === HjProtoGen.V1) {
-      return 'V1（0xFF00）';
+      return this.developerMode ? 'V1（0xFF00）' : '旧版';
     }
     return '-';
   }
@@ -118,6 +122,8 @@ export class HjSession {
       return;
     }
     this.initialized = true;
+    // 恢复上次的专业模式开关，保证各页与设置页一致
+    this.state.developerMode = SettingsStore.getDeveloperMode();
     const hooks: HjBleHooks = new HjBleHooks();
     hooks.onScan = (items: Array<HjScanItem>): void => {
       this.scanItems = items;
@@ -277,7 +283,18 @@ export class HjSession {
     s.xyRecoilParam = this.state.xyRecoilParam;
     s.cjzcSlot = this.state.cjzcSlot;
     s.cjzcKeys = this.state.cjzcKeys.slice();
+    s.developerMode = this.state.developerMode;
     return s;
+  }
+
+  /**
+   * 切换开发者模式并通知所有订阅页面刷新。
+   * 从设置页调用；其它页面只读快照里的 developerMode，不直接改。
+   */
+  setDeveloperMode(on: boolean): void {
+    SettingsStore.setDeveloperMode(on);
+    this.state.developerMode = on;
+    this.emitState();
   }
 
   get scanResult(): Array<HjScanItem> {
@@ -410,6 +427,12 @@ export class HjSession {
     return await this.ble.readXiaoyaoMap(slot);
   }
 
+  /**
+   * 写入整份映射。
+   * **只有 A 空间有写入通道**：原版 `abt.java:111-113` → `adl.java:168-213` 恒定写 `0x2102`，函数内无选槽动作，
+   * 全仓也找不到写 `0x2103`（M 空间）的路径。因此本方法不接收槽位参数——传 M 也不会写到 M。
+   * 调用方必须在目标为 M 空间时拦截（见 MappingPage / EditorPage 的 isMWriteBlocked）。
+   */
   async writeDeviceConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
     return await this.ble.writeXiaoyaoConfig(blob, support);
   }

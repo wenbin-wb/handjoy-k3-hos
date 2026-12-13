@@ -109,6 +109,15 @@ export class SettingsStore {
     return SettingsStore.getNum(StoreKey.COLOR_MODE, 0);
   }
 
+  /** 开发者模式：默认关闭 */
+  static getDeveloperMode(): boolean {
+    return SettingsStore.getBool(StoreKey.DEVELOPER_MODE, false);
+  }
+
+  static setDeveloperMode(v: boolean): void {
+    SettingsStore.put(StoreKey.DEVELOPER_MODE, v);
+  }
+
   static setColorMode(v: number): void {
     SettingsStore.put(StoreKey.COLOR_MODE, v);
   }

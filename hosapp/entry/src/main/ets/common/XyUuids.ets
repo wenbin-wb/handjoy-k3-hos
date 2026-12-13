@@ -47,4 +47,16 @@ export class XyConst {
   /** 槽位：A=1 / M=2（源：acv 传 1；回读广播 EXTRA_NO_ 1/2） */
   static readonly SLOT_A: number = 1;
   static readonly SLOT_M: number = 2;
+
+  /**
+   * 连接后的等待时序，数值取自原版 `z1/adi.java` 与 `z1/ade.java`：
+   * 服务发现后先等 1400ms（adi.java:41-46 postDelayed），再开通知，再等 1000ms（adi.java:69 sleep）
+   * 才开始读设备信息。原版靠这两段等待让设备进入可读状态；缺少等待时真机上读回的数据不完整。
+   */
+  static readonly CONNECT_SETTLE_MS: number = 1400;
+  static readonly NOTIFY_SETTLE_MS: number = 1000;
+  /** 向 0x2001 写槽位号后、读取映射前的等待（原版写后由设备经通知回传，这里保守等待） */
+  static readonly READ_SLOT_SETTLE_MS: number = 300;
+  /** 原版判定回读数据有效的最小长度（z1/abt.java:80：length > 10） */
+  static readonly MIN_READ_BYTES: number = 11;
 }
