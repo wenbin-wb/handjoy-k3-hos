@@ -313,72 +313,78 @@ struct Index {
 
   @Builder
   quickEntryCard(): void {
-    SectionCard({ title: '功能' }) {
-      Grid() {
-        GridItem() {
-          ActionTile({
-            title: '设备详情',
-            desc: '看型号、固件和序列号', 
-            isEnabled: true,
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.DEVICE });
-            }
-          })
-        }
+    // 按「玩家想做什么」组织，而不是按模块平铺：
+    // 最常用的是「调按键位置」，放主位；其次是换预设、查按键反应；读写备份/设备信息/诊断收在「更多」。
+    SectionCard({ title: '我要…' }) {
+      Column({ space: 10 }) {
+        ActionTile({
+          title: '调按键位置',
+          desc: '导入游戏截图，对着画面摆键位，再存进键盘',
+          primary: true,
+          onTap: (): void => {
+            this.pathStack.pushPath({ name: RouteName.EDITOR });
+          }
+        })
+          .width('100%')
 
-        GridItem() {
+        Row({ space: 10 }) {
           ActionTile({
-            title: '输入测试',
-            desc: '按一下键，看有没有反应', 
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.INPUT });
-            }
-          })
-        }
-
-        GridItem() {
-          ActionTile({
-            title: '映射配置',
-            desc: '把映射存进键盘 / 从键盘读出来', 
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.MAPPING });
-            }
-          })
-        }
-
-        GridItem() {
-          ActionTile({
-            title: '映射编辑器',
-            desc: '拖动键位，保存到键盘', 
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.EDITOR });
-            }
-          })
-        }
-
-        GridItem() {
-          ActionTile({
-            title: '映射预置',
-            desc: '内置键位方案，可导入导出', 
+            title: '用官方预设',
+            desc: '现成的键位方案，直接存',
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.PRESET });
             }
           })
-        }
-
-        GridItem() {
+            .layoutWeight(1)
           ActionTile({
-            title: '诊断',
-            desc: '检查功能是否正常、导出日志', 
+            title: '检查按键反应',
+            desc: '按一下，看有没有反应',
             onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.DIAGNOSE });
+              this.pathStack.pushPath({ name: RouteName.INPUT });
             }
           })
+            .layoutWeight(1)
         }
+        .width('100%')
+
+        Divider().color($r('app.color.divider'))
+
+        Grid() {
+          GridItem() {
+            ActionTile({
+              title: '键盘设置与备份',
+              desc: '读取 / 保存 / 备份映射',
+              onTap: (): void => {
+                this.pathStack.pushPath({ name: RouteName.MAPPING });
+              }
+            })
+          }
+
+          GridItem() {
+            ActionTile({
+              title: '设备详情',
+              desc: '型号、固件、序列号',
+              onTap: (): void => {
+                this.pathStack.pushPath({ name: RouteName.DEVICE });
+              }
+            })
+          }
+
+          GridItem() {
+            ActionTile({
+              title: '诊断',
+              desc: '检查功能、导出日志',
+              onTap: (): void => {
+                this.pathStack.pushPath({ name: RouteName.DIAGNOSE });
+              }
+            })
+          }
+        }
+        .columnsTemplate(this.tier === ScreenTier.COMPACT ? '1fr 1fr' : '1fr 1fr 1fr')
+        .columnsGap(10)
+        .rowsGap(10)
+        .width('100%')
       }
-      .columnsTemplate(this.tier === ScreenTier.COMPACT ? '1fr 1fr' : '1fr 1fr 1fr 1fr 1fr 1fr')
-      .columnsGap(10)
-      .rowsGap(10)
       .width('100%')
     }
   }

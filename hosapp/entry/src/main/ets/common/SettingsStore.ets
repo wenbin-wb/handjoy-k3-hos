@@ -118,6 +118,24 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.DEVELOPER_MODE, v);
   }
 
+  /** 编辑器对齐背景图（相册 URI；空串表示未设置） */
+  static getEditorBgUri(): string {
+    return SettingsStore.getStr(StoreKey.EDITOR_BG_URI, '');
+  }
+
+  static setEditorBgUri(uri: string): void {
+    SettingsStore.put(StoreKey.EDITOR_BG_URI, uri);
+  }
+
+  /** 背景不透明度 0..100，默认 60 */
+  static getEditorBgOpacity(): number {
+    return SettingsStore.getNum(StoreKey.EDITOR_BG_OPACITY, 60);
+  }
+
+  static setEditorBgOpacity(v: number): void {
+    SettingsStore.put(StoreKey.EDITOR_BG_OPACITY, v);
+  }
+
   static setColorMode(v: number): void {
     SettingsStore.put(StoreKey.COLOR_MODE, v);
   }

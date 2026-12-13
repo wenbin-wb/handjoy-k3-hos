@@ -19,6 +19,9 @@ import { EditControl, EditMapping } from '../protocol/EditModel';
 import { EditCodec, EditConst } from '../protocol/EditCodec';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
 import { SettingsStore } from '../common/SettingsStore';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
@@ -52,6 +55,16 @@ export struct EditorPage {
   @State slot: number = 1;
   @State renderTick: number = 0;
   @State busy: boolean = false;
+  /**
+   * 对齐背景：游戏截图 + 不透明度。
+   * 原版安卓用「悬浮窗 + 截图当窗口背景」让用户对着游戏按键位置拖点（drag/DragViewActivity.java:93-97）；
+   * 鸿蒙手机不给悬浮窗，但这里保留同样的对齐手段：截图铺满画布，映射点叠在上面，按比例对齐。
+   * 注意：相册 Picker 给的 URI 只有**临时**权限（官方文档：应用退出后台后失效），
+   * 所以导入时把图片**拷贝进应用沙箱**，之后只读沙箱里的文件，避免重启后静默失效。
+   */
+  @State bgPath: string = '';
+  @State bgPixelMap: image.PixelMap | undefined = undefined;
+  @State bgOpacity: number = 60;
   /** 拖拽基准：记录手势开始时的控件设计坐标与上一次累计偏移，避免累计量被重复相加 */
   private dragUid: string = '';
   private dragBaseX: number = 0;
@@ -65,7 +78,7 @@ export struct EditorPage {
   private static readonly DESIGN_W: number = 5760;
   private static readonly DESIGN_H: number = 3240;
 
-  aboutToAppear(): void {
+  async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.mapping = EditCodec.blank();
     this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : 6;
@@ -79,6 +92,111 @@ export struct EditorPage {
     this.snap = this.session.snapshot();
     this.loadSavedList();
     this.loadPresetNames();
+    // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）
+    this.bgOpacity = SettingsStore.getEditorBgOpacity();
+    this.bgPath = SettingsStore.getEditorBgUri();
+    await this.loadBackground(this.bgPath);
+  }
+
+  /** 背景图沙箱路径（固定文件名，覆盖式保存，不占空间） */
+  private bgFilePath(): string {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      return `${ctx.filesDir}/editor_bg.png`;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 从沙箱文件加载背景为 PixelMap；失败则清空状态并记录原因 */
+  private async loadBackground(path: string): Promise<void> {
+    if (path.length === 0) {
+      this.bgPixelMap = undefined;
+      return;
+    }
+    let file: fileIo.File | undefined = undefined;
+    try {
+      file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+      const source: image.ImageSource = image.createImageSource(file.fd);
+      this.bgPixelMap = await source.createPixelMap();
+      source.release();
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      this.bgPixelMap = undefined;
+      this.bgPath = '';
+      SettingsStore.setEditorBgUri('');
+      AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}`);
+    } finally {
+      if (file !== undefined) {
+        try {
+          fileIo.closeSync(file);
+        } catch (e) {
+          AppLog.warn('ui', '关闭截图文件失败');
+        }
+      }
+    }
+  }
+
+  /**
+   * 导入游戏截图作为对齐背景（零权限）。
+   * 官方文档：PhotoViewPicker「应用无需申请权限即可使用该接口」。
+   * 用法：在游戏里用系统截图 → 回到本页导入 → 对着截图拖映射点 → 保存到键盘。
+   */
+  private async importBackground(): Promise<void> {
+    try {
+      const options: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      options.maxSelectNumber = 1;
+      const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
+      const result: photoAccessHelper.PhotoSelectResult = await picker.select(options);
+      if (result.photoUris.length === 0) {
+        return;
+      }
+      const dst: string = this.bgFilePath();
+      if (dst.length === 0) {
+        this.status = '导入失败：取不到应用目录';
+        return;
+      }
+      // 拷贝进沙箱：Picker URI 只有临时权限，退出后台后失效（官方文档明确）
+      let srcFile: fileIo.File | undefined = undefined;
+      try {
+        srcFile = fileIo.openSync(result.photoUris[0], fileIo.OpenMode.READ_ONLY);
+        fileIo.copyFileSync(srcFile.fd, dst);
+      } finally {
+        if (srcFile !== undefined) {
+          fileIo.closeSync(srcFile);
+        }
+      }
+      this.bgPath = dst;
+      SettingsStore.setEditorBgUri(dst);
+      await this.loadBackground(dst);
+      if (this.bgPixelMap !== undefined) {
+        this.status = '已导入截图：现在可以对着游戏画面拖动映射点了';
+      } else {
+        this.status = '截图已保存，但读取失败（可能不是图片格式）';
+      }
+      AppLog.info('ui', '编辑器已导入对齐背景');
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      this.status = `导入截图失败：code=${err.code} message=${err.message}`;
+      AppLog.warn('ui', `导入对齐背景失败：${err.code}`);
+    }
+  }
+
+  private clearBackground(): void {
+    this.bgPath = '';
+    this.bgPixelMap = undefined;
+    SettingsStore.setEditorBgUri('');
+    // 同时删掉沙箱里的旧图，避免残留
+    const p: string = this.bgFilePath();
+    if (p.length > 0) {
+      try {
+        fileIo.unlinkSync(p);
+      } catch (e) {
+        AppLog.warn('ui', '删除旧截图失败（可能不存在）');
+      }
+    }
+    this.status = '已清除对齐截图';
   }
 
   aboutToDisappear(): void {
@@ -252,6 +370,20 @@ export struct EditorPage {
           .borderRadius($r('app.float.radius_chip'))
           .border({ width: 1, color: $r('app.color.divider') })
 
+          // 对齐截图：铺满画布（ImageFit.Fill），保证截图坐标与设计坐标按比例一一对应。
+          // 之所以用 Fill 而不是 Contain：设计坐标 0..5760 × 0..3240 表示「整屏」，截图也是整屏，
+          // 两者都是对该屏幕的归一化描述，拉伸铺满才能让「截图上的 30% 宽度」与「设计坐标 30%」重合。
+          if (this.bgPixelMap !== undefined) {
+            Image(this.bgPixelMap)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Fill)
+              .opacity(this.bgOpacity / 100)
+              .borderRadius($r('app.float.radius_chip'))
+              .draggable(false)
+              .interpolation(ImageInterpolation.High)
+          }
+
           // 方向盘
           if (this.mapping.direction !== null) {
             Text('方向盘')
@@ -361,6 +493,56 @@ export struct EditorPage {
           this.canvasW = Number(newArea.width);
           this.canvasH = Number(newArea.height);
         })
+
+        // 对齐辅助：导入游戏截图后，映射点可以直接对着游戏里的按键位置摆
+        Row({ space: 10 }) {
+          ActionTile({
+            title: this.bgPath.length > 0 ? '换一张截图' : '导入游戏截图',
+            desc: '对着游戏画面摆位置',
+            primary: this.bgPath.length === 0,
+            onTap: (): void => {
+              this.importBackground();
+            }
+          })
+            .layoutWeight(1)
+          if (this.bgPixelMap !== undefined) {
+            ActionTile({
+              title: '清除截图',
+              desc: '只看映射点',
+              onTap: (): void => {
+                this.clearBackground();
+              }
+            })
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+
+        if (this.bgPixelMap !== undefined) {
+          Row({ space: 8 }) {
+            Text('截图浓度')
+              .fontSize(10)
+              .fontColor($r('app.color.text_secondary'))
+            Slider({
+              value: this.bgOpacity,
+              min: 10,
+              max: 100,
+              step: 5,
+              style: SliderStyle.OutSet
+            })
+              .layoutWeight(1)
+              .onChange((v: number) => {
+                this.bgOpacity = v;
+                SettingsStore.setEditorBgOpacity(v);
+              })
+            Text(`${Math.round(this.bgOpacity)}%`)
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+              .width(38)
+              .textAlign(TextAlign.End)
+          }
+          .width('100%')
+        }
 
         Text('提示：位置按游戏画面比例保存，换手机会自动适配。')
           .fontSize(9)
