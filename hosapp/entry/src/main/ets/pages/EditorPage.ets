@@ -160,6 +160,8 @@ export struct EditorPage {
   @State motionSel: number = 0;
   /** 正在捕获摇杆的疾跑锁定键 */
   @State lockCapture: boolean = false;
+  /** 摇杆「疾跑锁定开关」的界面状态（安卓打开时不写数据，只在关闭时清 lock_run） */
+  @State lockUiOn: boolean = false;
   private pathStack: NavPathStack | undefined = undefined;
   /** 拖拽基准：记录手势开始时的控件设计坐标与上一次累计偏移，避免累计量被重复相加 */
   private dragUid: string = '';
@@ -179,6 +181,9 @@ export struct EditorPage {
   private static readonly DOR_SIZE_VP: number = 55;
   private static readonly MOUSE_SIZE_VP: number = 55;
   private static readonly MOTION_SIZE_VP: number = 60;
+  /** 面板左上角徽标位的中心（vp）：面板 padding 4 + 徽标 40×40（cfgKeyBadge 的布局） */
+  private static readonly BADGE_CX: number = 24;
+  private static readonly BADGE_CY: number = 32;
   private static readonly DESIGN_W: number = 5760;
   private static readonly DESIGN_H: number = 3240;
 
@@ -963,21 +968,24 @@ export struct EditorPage {
             .width('100%')
           } else if (this.isMotionSelected()) {
             // ---- 摇杆（DragViewConfigMotionNormal）：逍遥模式下只有「疾跑锁定开关」与「锁定键」 ----
+            // 开关是纯界面状态（安卓 onCheckedChanged 打开时只显示区域、不写数据，:97-105）；
+            // 关闭时才写 lock_run=0（:101-104）。写键是第二步：点「设置」再按设备按键。
             Row({ space: 8 }) {
               Text('疾跑锁定开关：').fontSize(12).fontColor(Color.White)
               Blank()
-              Toggle({ type: ToggleType.Switch, isOn: this.selLockRun() > 0 })
+              Toggle({ type: ToggleType.Switch, isOn: this.lockUiOn || this.selLockRun() > 0 })
                 .onChange((on: boolean) => {
-                  // 与安卓一致（MotionNormal.java:97-105）：打开只显示锁定键区域（保持 lock_run=0、
-                  // 显示空），等用户按键后再写入；不自动填默认键
-                  if (on && this.selLockRun() === 0) {
-                    this.lockCapture = true;
-                    this.status = '请按设备按键，作为疾跑锁定触发键';
+                  if (on) {
+                    this.lockUiOn = true;
+                  } else {
+                    this.lockUiOn = false;
+                    this.setMotionLockRun(0);
+                    this.lockCapture = false;
                   }
                 })
             }
             .width('100%')
-            if (this.selLockRun() > 0) {
+            if (this.lockUiOn || this.selLockRun() > 0) {
               // drag_config_dor_lock「锁定键：」
               Text('锁定键：' + this.keyName(this.selLockRun()))
                 .fontSize(12)
@@ -1236,9 +1244,10 @@ export struct EditorPage {
     this.panelTab = 1;
     this.touch();
     this.getUIContext().animateTo({ duration: 300 }, () => {
-      // 徽标位中心：左栏顶部 40×40 徽标的中心（左栏 padding 4 + 徽标半径 20）
-      this.flyX = 24;
-      this.flyY = 32;
+      // 徽标位中心 = 左栏顶部徽标的中心：面板 padding 4 + 徽标 40×40（cfgKeyBadge）→ (24, 32)vp。
+      // 徽标尺寸若调整，这里要同步
+      this.flyX = EditorPage.BADGE_CX;
+      this.flyY = EditorPage.BADGE_CY;
     });
     setTimeout(() => {
       this.flyLanded = true;
@@ -1255,7 +1264,7 @@ export struct EditorPage {
       setTimeout(() => {
         this.flyActive = false;
         this.panelTab = 0;
-      }, 280);
+      }, 310);
     } else {
       this.panelTab = 0;
     }
@@ -1466,9 +1475,9 @@ export struct EditorPage {
     }
   }
 
-  /** 视角图标速度（XyMouse.moveSpeed）。
-   *  滑杆范围 1..10；未设置（<=0）时显示面板默认值 5（drag_config_setting_mouse_fps_view.xml 的 bsb_progress=5）。
-   *  注意：写入键盘时 0 仍按原实现编码为 32（MouseBean.java:166-171），这里只影响滑杆显示。 */
+  /** 视角「鼠标速度」（XyMouse.moveSpeed）。
+   *  滑杆范围 1..255（布局写 1..10，代码 DragViewConfigMouseFpsUtman.java:165 改范围）；
+   *  未设置（<=0）时显示 32（MouseBean.java:165-170 的 getMoveSpeed() 0 兜底 32）。 */
   private cfgMoveSpeed(): number {
     const tick: number = this.renderTick; // 建立 @State 依赖：字段变化时滑杆重算
     const m: XyMouse | null = this.mapping.mouse;
@@ -1936,9 +1945,8 @@ export struct EditorPage {
       // 放在画面右下方：与默认居中的摇杆（4320,1620）错开，也避开顶部的工具栏
       mo.centerX = 4320;
       mo.centerY = 2700;
-      // 不设 moveSpeed（保持 0），与安卓一致：新建 MouseBean 不写速度，
-      // 读取与编码时 0 兜底为 32（MouseBean.java:165-170 的 getMoveSpeed()；acf.java:26 写该值）。
-      // 滑杆显示范围 1..255，32 在范围内。
+      // moveSpeed 直接设 32：安卓新建 MouseBean 虽不写字段（=0），但读取与编码时 0 一律兜底为 32
+      // （MouseBean.java:165-170 的 getMoveSpeed()；acf.java:26 写该值）——语义上新建即是 32
       mo.moveSpeed = 32;
       this.mapping.mouse = mo;
       this.selectedUid = EditConst.UID_MOUSE;

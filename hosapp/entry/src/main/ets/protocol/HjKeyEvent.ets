@@ -517,7 +517,7 @@ export class HjKeyCode {
     // win 组合键（alb.java:336-345：169=winA … 175=winG；i.java normalize 404-408 → 169-173）。
     // 171 = winC，是「连续点击 → 开关键（全局）」未设置时的默认键（GlobalConfigBean.java:11-16 的 0→171）
     m.set(169, 'winA'); m.set(170, 'winB'); m.set(171, 'winC'); m.set(172, 'winD');
-    m.set(173, 'winE'); m.set(174, 'winF'); m.set(175, 'winG');;
+    m.set(173, 'winE'); m.set(174, 'winF'); m.set(175, 'winG');
     m.set(10001, '左摇杆');
     m.set(10002, '右摇杆');
     m.set(10003, '鼠标移动');
