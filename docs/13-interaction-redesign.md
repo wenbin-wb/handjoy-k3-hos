@@ -419,7 +419,7 @@ K3 上不出现的项（源码条件不成立）：
 | 工具栏自身拖动 | 用户记忆「好像可以拖动工具栏」——**源码核实：安卓工具栏不可拖动**（KeysMapToolBar 无任何触摸/位置移动处理，DragViewContainer 也没给它设拖动监听），不实现 |
 | 方向盘/摇杆/视角拖动 | **已实现**（此前只有普通按键能动）。注意实现坑：嵌套对象字段（direction.centerX）的修改 ArkUI 观察不到，位置表达式必须读 renderTick 才会重算——普通按键靠 ForEach 键函数里的 renderTick 整体重建所以能动，`if` 分支的独立控件必须显式读（dirCx/dirCy/mouseCx/mouseCy） |
 | 摇杆「疾跑锁定开关」 | 安卓打开只显示锁定键区域、不写数据，需再点锁定键区域才捕获（`MotionNormal.java:87-105`）。**已按两步实现**：开关是界面状态，关闭才写 lock_run=0；写键要点「设置」再按设备按键 |
-| 「切换数据」行为 | 安卓点击后打开数据选择界面（`KeysMapToolBar.java:333-355` → `DragViewContainer.java:713-715` → `f(int):1050-1055` new DragViewLoadContainer）；鸿蒙做成菜单切换当前存储空间（A/M），功能子集 |
+| 「切换数据」行为 | 安卓点击后打开数据选择界面（`KeysMapToolBar.java:333-355` → `DragViewContainer.java:713-715` → `f(int):1050-1055` new DragViewLoadContainer）；**已按原版改为编辑器内浮层**（见 11.10） |
 | 「保存到外设」子菜单 | 安卓为「保存到A空间 / 保存到M空间」子菜单（`arrays.xml:53-56`）；鸿蒙直接写入当前所选空间。M 空间写入会覆盖 A 空间数据的保护逻辑见 docs/12 |
 | 按下抬起/普通点击的防失灵区差异 | 普通点击显示标题+三态+说明；按下抬起点击显示标题+关闭/开启（「上/下车专用」与说明在该面板被隐藏，`DoubleClickUtman.java:114-115`）；分身面板整个防失灵区隐藏（`DivideUtman.java:72`） |
 | 「导入游戏截图」 | **鸿蒙独有**。安卓自动截屏，鸿蒙不允许截取其它应用，只能从相册导入，放在「更多」菜单 |

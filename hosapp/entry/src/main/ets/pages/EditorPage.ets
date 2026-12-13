@@ -494,6 +494,12 @@ export struct EditorPage {
     .onReady((ctx: NavDestinationContext) => {
       this.pathStack = ctx.pathStack;
     })
+    // 每次显示都刷新：连接状态可能变了；预置页「载入到编辑器」的暂存也要在这里消费
+    .onShown(() => {
+      this.snap = this.session.snapshot();
+      this.loadSavedList();
+      this.consumePendingPreset();
+    })
     .backgroundColor(Color.Black)
   }
 
