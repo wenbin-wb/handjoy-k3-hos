@@ -143,6 +143,9 @@ export struct EditorPage {
   @State flyActive: boolean = false;
   /** 飞行是否已落到面板徽标位 */
   @State flyLanded: boolean = false;
+  /** 面板头部徽标的中心（vp，cfgKeyBadge 的 onAreaChange 实时采集）——飞行动画落点 */
+  @State badgeCX: number = 0;
+  @State badgeCY: number = 0;
   /** 飞行按键的当前中心（vp） */
   @State flyX: number = 0;
   @State flyY: number = 0;
@@ -181,9 +184,6 @@ export struct EditorPage {
   private static readonly DOR_SIZE_VP: number = 55;
   private static readonly MOUSE_SIZE_VP: number = 55;
   private static readonly MOTION_SIZE_VP: number = 60;
-  /** 面板左上角徽标位的中心（vp）：面板 padding 4 + 徽标 40×40（cfgKeyBadge 的布局） */
-  private static readonly BADGE_CX: number = 24;
-  private static readonly BADGE_CY: number = 32;
   private static readonly DESIGN_W: number = 5760;
   private static readonly DESIGN_H: number = 3240;
 
@@ -418,25 +418,30 @@ export struct EditorPage {
           }
           .width(EditorPage.KEY_SIZE_VP)
           .height(EditorPage.KEY_SIZE_VP)
+          // 落位后隐藏浮层（徽标接手显示同一个按键），否则浮层与徽标两层文字叠影
+          .visibility(this.flyLanded ? Visibility.None : Visibility.Visible)
           .position({
             x: this.flyX - EditorPage.KEY_SIZE_VP / 2,
             y: this.flyY - EditorPage.KEY_SIZE_VP / 2
           })
         }
-        // 顶部左侧状态（摘要 + 提示）
-        Row({ space: 8 }) {
-          Text(this.summaryText())
-            .fontSize(11)
-            .fontColor('#CCFFFFFF')
-          Text(this.status)
-            .fontSize(10)
-            .fontColor('#CCFFD666')
-            .constraintSize({ maxWidth: '50%' })
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        // 顶部左侧状态（摘要 + 提示）——面板打开时隐藏：面板是整屏纯黑（原版无状态行），
+        // 状态行在面板之上会与右栏标题叠字
+        if (this.panelTab === 0) {
+          Row({ space: 8 }) {
+            Text(this.summaryText())
+              .fontSize(11)
+              .fontColor('#CCFFFFFF')
+            Text(this.status)
+              .fontSize(10)
+              .fontColor('#CCFFD666')
+              .constraintSize({ maxWidth: '50%' })
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 6 })
         }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 6 })
       }
       .width('100%')
       .height('100%')
@@ -849,23 +854,26 @@ export struct EditorPage {
 
   @Builder
   cfgPanel(): void {
+    // 根背景 = 纯黑不透明（原版 black_test.png 实测 RGBA(0,0,0,255)）：面板打开整屏盖住
+    // 游戏截图与工具栏——半透明会让工具栏文字透出来与面板文字重叠（用户实测踩坑）
     Row() {
-      // ---- 左栏：按键 + 设置项列表 ----
+      // ---- 左栏（weight 1/4）：头部「功能名在左 + 徽标在右」+ 设置项列表 ----
       Column() {
-        // 顶部 80dp：按键图标（原版把被点的按键移动到这里）+ 功能名
+        // 头部 80dp：功能名（weight=1）+ 40dp 徽标（被点的按键飞到这里；原版 item_container 在头部右侧）
         Row({ space: 10 }) {
-          this.cfgKeyBadge()
           Text(this.cfgFuncName())
             .fontSize(14)
             .fontColor(Color.White)
             .layoutWeight(1)
             .maxLines(1)
+            .textAlign(TextAlign.Center)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+          this.cfgKeyBadge()
         }
         .width('100%')
-        .height(60)
+        .height(80)
         .padding(4)
-        .backgroundColor('#E6222230')
+        .backgroundColor('#0DFFFFFF')
 
         // 设置项列表（每行 40dp；对应原版 drag_config_item_view.xml：40dp、点击切换）
         List() {
@@ -896,14 +904,13 @@ export struct EditorPage {
         }
         .width('100%')
         .layoutWeight(1)
-        .padding({ left: 10, right: 10, top: 10, bottom: 90 })
-        .scrollBar(BarState.Off)
+        .padding(10)
+        .scrollBar(BarState.Auto)
       }
-      .width('34%')
+      .width('25%')
       .height('100%')
-      .backgroundColor('#E6222230')
 
-      // ---- 右栏：类型 + 说明 + 专属控件 + 返回 ----
+      // ---- 右栏（weight 3/4）：类型 + 说明 + 专属控件 + 右对齐「保存」 ----
       Column() {
         Text(this.cfgTypeName())
           .fontSize(15)
@@ -1178,21 +1185,26 @@ export struct EditorPage {
             })
         }
         .width('100%')
-        .justifyContent(FlexAlign.Center)
+        // 底部按钮右对齐（原版 drag_config_back 的 layout_alignParentRight="true"）
+        .justifyContent(FlexAlign.End)
         .padding(5)
       }
-      .width('66%')
+      .width('75%')
       .height('100%')
-      .backgroundColor('#F2000000')
+      .backgroundColor('#0DFFFFFF')
+      .margin({ left: 4 })
       .padding(5)
     }
     .width('100%')
     .height('100%')
+    // 根背景 = 原版 black_test（纯黑不透明）：面板打开整屏盖住游戏截图与工具栏，杜绝文字透底重叠
+    .backgroundColor('#000000')
+    .padding(5)
     // 面板淡入 / 淡出（原版 alpha 0↔1，300ms，DragViewConfigContainer.java:326、:343）
     .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
   }
 
-  /** 左栏顶部的按键徽标：普通按键显示其外观（飞行落位后露出），其它控件显示功能名 */
+  /** 左栏头部右侧的徽标：普通按键显示其外观（飞行落位后露出），其它控件显示对应图标 */
   @Builder
   cfgKeyBadge(): void {
     if (this.current() !== null) {
@@ -1211,19 +1223,33 @@ export struct EditorPage {
       .width(40)
       .height(40)
       .opacity(this.flyActive && !this.flyLanded ? 0 : 1)
+      .onAreaChange((_o: Area, n: Area) => {
+        // 记录徽标中心（vp，全局坐标）——飞行动画的落点（不再写死坐标）
+        this.badgeCX = n.globalPosition.x as number + (n.width as number) / 2;
+        this.badgeCY = n.globalPosition.y as number + (n.height as number) / 2;
+      })
     } else {
-      Column() {
-        Text(this.cfgFuncName())
-          .fontSize(11)
-          .fontColor(Color.White)
-          .maxLines(1)
+      // 方向盘/摇杆/视角：徽标 = 该控件自己的图标（安卓面板左上角就是被移过来的控件本身）
+      Stack({ alignContent: Alignment.Center }) {
+        Circle()
+          .width(40)
+          .height(40)
+          .fill('#22000000')
+          .stroke(Color.White)
+          .strokeWidth(1)
+          .strokeDashArray([1, 2])
+        Image(this.badgeIcon())
+          .width('78%')
+          .height('78%')
+          .objectFit(ImageFit.Contain)
+          .draggable(false)
       }
       .width(40)
       .height(40)
-      .justifyContent(FlexAlign.Center)
-      .backgroundColor('#1E64D6')
-      .borderRadius(8)
-      .border({ width: 1, color: Color.White })
+      .onAreaChange((_o: Area, n: Area) => {
+        this.badgeCX = n.globalPosition.x as number + (n.width as number) / 2;
+        this.badgeCY = n.globalPosition.y as number + (n.height as number) / 2;
+      })
     }
   }
 
@@ -1244,10 +1270,10 @@ export struct EditorPage {
     this.panelTab = 1;
     this.touch();
     this.getUIContext().animateTo({ duration: 300 }, () => {
-      // 徽标位中心 = 左栏顶部徽标的中心：面板 padding 4 + 徽标 40×40（cfgKeyBadge）→ (24, 32)vp。
-      // 徽标尺寸若调整，这里要同步
-      this.flyX = EditorPage.BADGE_CX;
-      this.flyY = EditorPage.BADGE_CY;
+      // 徽标位中心：徽标实际位置由 cfgKeyBadge 的 onAreaChange 实时采集（头部右侧，不再写死）；
+      // 尚未采集到时回退到左栏头部的大致位置
+      this.flyX = this.badgeCX > 0 ? this.badgeCX : this.canvasW * 0.25 - 27;
+      this.flyY = this.badgeCY > 0 ? this.badgeCY : 44;
     });
     setTimeout(() => {
       this.flyLanded = true;
@@ -1257,6 +1283,8 @@ export struct EditorPage {
   /** 「保存」：按键飞回画布原位（i():337-341）、面板淡出（:343-349） */
   private closeCfgPanel(): void {
     if (this.flyActive) {
+      // 浮层重新接管显示（徽标隐藏），从徽标位飞回画布
+      this.flyLanded = false;
       this.getUIContext().animateTo({ duration: 300 }, () => {
         this.flyX = this.flyFromX;
         this.flyY = this.flyFromY;
@@ -1458,6 +1486,19 @@ export struct EditorPage {
       return ms.length > 0 ? ms[0] : null;
     }
     return ms[this.motionSel];
+  }
+
+  /** 面板徽标的图标（方向盘/摇杆/视角各用自己的图标，与画布外观一致） */
+  private badgeIcon(): Resource {
+    const tick: number = this.renderTick;
+    if (this.isMotionSelected()) {
+      const m: XyMotion | null = this.selMotion();
+      return m !== null && m.motionId === 1 ? $r('app.media.ls_mode_normal') : $r('app.media.rs_mode_normal');
+    }
+    if (this.isMouseSelected()) {
+      return $r('app.media.icon_shubiao');
+    }
+    return $r('app.media.icon_shangxiazuoyou_gao');
   }
 
   /** 选中摇杆的疾跑锁定键（0 = 未开启） */
