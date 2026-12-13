@@ -92,6 +92,10 @@ export struct EditorPage {
   @State repeatSwitch: number = 0;
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
+  /** 当前选中的摇杆下标 */
+  @State motionSel: number = 0;
+  /** 正在捕获摇杆的疾跑锁定键 */
+  @State lockCapture: boolean = false;
   private pathStack: NavPathStack | undefined = undefined;
   /** 拖拽基准：记录手势开始时的控件设计坐标与上一次累计偏移，避免累计量被重复相加 */
   private dragUid: string = '';
@@ -376,7 +380,11 @@ export struct EditorPage {
         .borderRadius(8)
         .bindMenu([
           { value: '手柄方向键', action: (): void => { this.addDirection(); } },
-          { value: '键鼠方向键', action: (): void => { this.addDirection(); } }
+          { value: '键鼠方向键', action: (): void => { this.addDirection(); } },
+          // 以下两项不是安卓的入口：安卓里摇杆（10001/10002）与视角由特定键盘事件生成，
+          // 触发键码未能从源码确认，这里提供菜单入口以保证功能可用。
+          { value: '添加摇杆', action: (): void => { this.addMotion(); } },
+          { value: '添加视角', action: (): void => { this.toggleMouse(); } }
         ])
 
       Text(this.slot === 1 ? 'A 空间' : 'M 空间')
@@ -548,7 +556,8 @@ export struct EditorPage {
       // 摇杆 = DragViewMotion 的 rs_mode_normal（右摇杆）/ ls_mode_normal（左摇杆）
 
       // 方向盘（DragViewDor：背景 r_bg + 四方向箭头图标）
-      if (this.mapping.direction !== null) {
+      // 条件里读 renderTick：touch() 只递增 renderTick，渲染不读它就不会重绘
+      if (this.renderTick >= 0 && this.mapping.direction !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
             .width(EditorPage.SPECIAL_SIZE_VP)
@@ -577,6 +586,7 @@ export struct EditorPage {
       }
 
       // 摇杆（DragViewMotion：背景 r_bg + rs_mode_normal 右摇杆 / ls_mode_normal 左摇杆）
+      // 键函数里带 renderTick：touch() 只递增 renderTick，渲染若不读它就不会重绘
       ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
@@ -598,10 +608,17 @@ export struct EditorPage {
           x: this.toVpX(motion.centerX) - EditorPage.SPECIAL_SIZE_VP / 2,
           y: this.toVpY(motion.centerY) - EditorPage.SPECIAL_SIZE_VP / 2
         })
-      }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}`)
+        .onClick(() => {
+          // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
+          this.selectedUid = EditConst.UID_MOTION;
+          this.motionSel = idx;
+          this.panelTab = 1;
+          this.touch();
+        })
+      }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${this.renderTick}`)
 
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
-      if (this.mapping.mouse !== null) {
+      if (this.renderTick >= 0 && this.mapping.mouse !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
             .width(EditorPage.SPECIAL_SIZE_VP)
@@ -621,6 +638,12 @@ export struct EditorPage {
         .position({
           x: this.toVpX(this.mapping.mouse.centerX) - EditorPage.SPECIAL_SIZE_VP / 2,
           y: this.toVpY(this.mapping.mouse.centerY) - EditorPage.SPECIAL_SIZE_VP / 2
+        })
+        .onClick(() => {
+          // 选中视角并打开它的设置（此前误设为方向盘的 id）
+          this.selectedUid = EditConst.UID_MOUSE;
+          this.panelTab = 1;
+          this.touch();
         })
       }
 
@@ -818,6 +841,62 @@ export struct EditorPage {
                 .layoutWeight(1)
             }
             .width('100%')
+          } else if (this.isMotionSelected()) {
+            // ---- 摇杆（DragViewConfigMotionNormal）：逍遥模式下只有「疾跑锁定开关」与「锁定键」 ----
+            Row({ space: 8 }) {
+              Text('疾跑锁定开关：').fontSize(12).fontColor(Color.White)
+              Blank()
+              Toggle({ type: ToggleType.Switch, isOn: this.selLockRun() > 0 })
+                .onChange((on: boolean) => {
+                  // 打开且尚无锁定键时，用原版默认键（alb.a(171)）
+                  this.setMotionLockRun(on ? (this.selLockRun() > 0 ? this.selLockRun() : 171) : 0);
+                })
+            }
+            .width('100%')
+            if (this.selLockRun() > 0) {
+              // drag_config_dor_lock「锁定键：」
+              Text('锁定键：' + this.keyName(this.selLockRun()))
+                .fontSize(12)
+                .fontColor('#7FD3FF')
+                .width('100%')
+              // drag_config_dor_run_fast_tips「请点击按钮并按设备按键进行设置，当前：」
+              Row({ space: 8 }) {
+                Text(this.lockCapture ? '请按设备按键…' : '请点击按钮并按设备按键进行设置，当前：' +
+                  this.keyName(this.selLockRun()))
+                  .fontSize(11)
+                  .fontColor('#CCCCCC')
+                  .layoutWeight(1)
+                Button('设置')
+                  .height(30)
+                  .fontSize(11)
+                  .backgroundColor('#1E64D6')
+                  .fontColor(Color.White)
+                  .onClick(() => {
+                    this.lockCapture = true;
+                    this.status = '请按设备按键，作为疾跑锁定触发键';
+                  })
+              }
+              .width('100%')
+            }
+          } else if (this.isMouseSelected()) {
+            // ---- 视角（DragViewConfigMouseFpsUtman + drag_config_setting_mouse_fps_view.xml）----
+            // 逍遥模式保留「图标速度」滑杆（icon_speed_seekbar，慢—快，1..10）→ MouseBean.moveSpeed。
+            // 面板里另有「半径」滑杆，这里不显示：逍遥模式编码器 acf.java 只写圆心与 moveSpeed，
+            // 不写半径，该值对写入键盘的数据没有作用（且 XyMouse 没有对应字段）。
+            Row({ space: 8 }) {
+              Text('图标速度').fontSize(11).fontColor(Color.White).width(64)
+              Text('慢').fontSize(11).fontColor('#CCCCCC')
+              Slider({ value: this.cfgMoveSpeed(), min: 1, max: 10, step: 1, style: SliderStyle.OutSet })
+                .layoutWeight(1)
+                .onChange((v: number) => {
+                  if (this.mapping.mouse !== null) {
+                    this.mapping.mouse.moveSpeed = v;
+                    this.touch();
+                  }
+                })
+              Text('快').fontSize(11).fontColor('#CCCCCC')
+            }
+            .width('100%')
           } else if (this.current() !== null) {
             // ---- 普通点击（DragViewConfigKeyNormalUtman）：触发方式三选一 关闭/开启/上/下车专用 ----
             if (this.currentType() === 1) {
@@ -971,9 +1050,21 @@ export struct EditorPage {
    */
   private cfgItems(): Array<CfgItem> {
     const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
-    // 方向盘（acj.j()，逍遥模式只有 200 一项）
+    // 左栏功能项按控件种类取（DragViewConfigContainer.java:492-544 的 instanceof 分支）：
+    //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]「普通模式」
+    //   DragViewMouse  视角 → acj.g()   逍遥模式 = [102]「普通点击」
+    //   DragViewDor    方向盘 → acj.i() 逍遥模式 = [502]「基本设置」
+    // （此前把三者对错位，已按源码改正）
+    if (this.isMotionSelected()) {
+      const ml: Array<CfgItem> = [new CfgItem('200', '普通模式', '')];
+      return ml;
+    }
+    if (this.isMouseSelected()) {
+      const el: Array<CfgItem> = [new CfgItem('102', '普通点击', '')];
+      return el;
+    }
     if (this.isDirectionSelected()) {
-      const dl: Array<CfgItem> = [new CfgItem('200', '普通模式', '')];
+      const dl: Array<CfgItem> = [new CfgItem('502', '基本设置', '')];
       return dl;
     }
     const list: Array<CfgItem> = [
@@ -1030,6 +1121,15 @@ export struct EditorPage {
   private cfgDoc(): string {
     const tick: number = this.renderTick; // 建立 @State 依赖
     if (this.isDirectionSelected()) {
+      // acj.a(ctx,502) → drag_view_config_direction_basic_setting
+      return '方向键，可在映射界面双指放大。';
+    }
+    if (this.isMotionSelected()) {
+      // acj.a(ctx,200) → DOC_OF_MOTION_NORMAL
+      return '摇杆普通设置。';
+    }
+    if (this.isMouseSelected()) {
+      // acj.a(ctx,102) 与 100 共用 DOC_OF_MOTION_NORMAL
       return '摇杆普通设置。';
     }
     switch (this.cfgSel()) {
@@ -1106,6 +1206,49 @@ export struct EditorPage {
   /** 当前选中的是否是方向盘 */
   private isDirectionSelected(): boolean {
     return this.selectedUid === EditConst.UID_DIRECTION && this.mapping.direction !== null;
+  }
+
+  /** 当前选中的是否是摇杆 */
+  private isMotionSelected(): boolean {
+    return this.selectedUid === EditConst.UID_MOTION && this.mapping.motions.length > 0;
+  }
+
+  /** 当前选中的是否是视角 */
+  private isMouseSelected(): boolean {
+    return this.selectedUid === EditConst.UID_MOUSE && this.mapping.mouse !== null;
+  }
+
+  /** 当前选中的摇杆（按 motionSel 下标） */
+  private selMotion(): XyMotion | null {
+    const ms: Array<XyMotion> = this.mapping.motions;
+    if (this.motionSel < 0 || this.motionSel >= ms.length) {
+      return ms.length > 0 ? ms[0] : null;
+    }
+    return ms[this.motionSel];
+  }
+
+  /** 选中摇杆的疾跑锁定键（0 = 未开启） */
+  private selLockRun(): number {
+    const tick: number = this.renderTick; // 建立 @State 依赖
+    const m: XyMotion | null = this.selMotion();
+    return m === null ? 0 : m.lockRun;
+  }
+
+  private setMotionLockRun(code: number): void {
+    const m: XyMotion | null = this.selMotion();
+    if (m !== null) {
+      m.lockRun = code;
+      this.touch();
+    }
+  }
+
+  /** 视角图标速度（XyMouse.moveSpeed）。
+   *  滑杆范围 1..10；未设置（<=0）时显示面板默认值 5（drag_config_setting_mouse_fps_view.xml 的 bsb_progress=5）。
+   *  注意：写入键盘时 0 仍按原实现编码为 32（MouseBean.java:166-171），这里只影响滑杆显示。 */
+  private cfgMoveSpeed(): number {
+    const tick: number = this.renderTick; // 建立 @State 依赖：字段变化时滑杆重算
+    const m: XyMouse | null = this.mapping.mouse;
+    return tick < 0 || m === null || m.moveSpeed <= 0 ? 5 : m.moveSpeed;
   }
 
   /** 方向键按钮（dragv_dor_config_view_utman.xml 的 up/left/down/right_key_denoter） */
@@ -1369,6 +1512,13 @@ export struct EditorPage {
       this.applyDirKey(ev.code);
       return;
     }
+    // 摇杆的疾跑锁定键捕获
+    if (this.lockCapture) {
+      this.setMotionLockRun(ev.code);
+      this.lockCapture = false;
+      this.status = '已设置疾跑锁定键：' + this.keyName(ev.code);
+      return;
+    }
     if (this.panelTab === 1 && this.capturing) {
       const cur: EditControl | null = this.current();
       if (cur !== null) {
@@ -1462,22 +1612,37 @@ export struct EditorPage {
     m.centerY = 1620;
     m.r = 160;
     m.lockRun = 0;
-    this.mapping.motions.push(m);
+    // 用新数组替换而不是原地 push：原地 push 不会触发 ArkUI 对 @State 的重绘，摇杆不会出现在画布上
+    const ms: Array<XyMotion> = this.mapping.motions.slice();
+    ms.push(m);
+    this.mapping.motions = ms;
+    this.motionSel = ms.length - 1;
+    this.selectedUid = EditConst.UID_MOTION;
+    this.panelTab = 0;
     this.touch();
-    this.status = `已添加摇杆 ${m.motionId}`;
+    this.status = `已添加摇杆 ${m.motionId}：拖到游戏里的摇杆位置，点它可改设置`;
   }
 
   private toggleMouse(): void {
     if (this.mapping.mouse !== null) {
       this.mapping.mouse = null;
+      if (this.selectedUid === EditConst.UID_MOUSE) {
+        this.selectedUid = '';
+        this.panelTab = 0;
+      }
       this.status = '已移除视角';
     } else {
       const mo: XyMouse = new XyMouse();
+      // 放在画面右下方：与默认居中的摇杆（4320,1620）错开，也避开顶部的工具栏
       mo.centerX = 4320;
-      mo.centerY = 2000;
-      mo.moveSpeed = 32;
+      mo.centerY = 2700;
+      // 取面板默认值 5（drag_config_setting_mouse_fps_view.xml 的 bsb_progress=5，范围 1..10）；
+      // 此前写 32 超出滑杆范围
+      mo.moveSpeed = 5;
       this.mapping.mouse = mo;
-      this.status = '已添加视角（可拖动「视角」调整位置）';
+      this.selectedUid = EditConst.UID_MOUSE;
+      this.panelTab = 0;
+      this.status = '已添加视角：拖到游戏里的小眼睛位置，点它可改设置';
     }
     this.touch();
   }
