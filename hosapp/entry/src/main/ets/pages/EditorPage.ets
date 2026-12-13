@@ -336,14 +336,6 @@ export struct EditorPage {
         .backgroundColor('#CC333333')
         .borderRadius(8)
         .bindMenu([
-          { value: '普通点击', action: (): void => { this.addKeyByType(1); } },
-          { value: '连击', action: (): void => { this.addKeyByType(7); } },
-          { value: '分身触点', action: (): void => { this.addKeyByType(8); } },
-          { value: '一键两击', action: (): void => { this.addKeyByType(10); } },
-          { value: '吃鸡视角', action: (): void => { this.addKeyByType(13); } },
-          { value: '按下点击', action: (): void => { this.addKeyByType(17); } },
-          { value: '辅助射击', action: (): void => { this.addKeyByType(20); } },
-          { value: '按键宏', action: (): void => { this.addKeyByType(23); } },
           { value: '手柄方向键', action: (): void => { this.addDirection(); } },
           { value: '键鼠方向键', action: (): void => { this.addDirection(); } }
         ])
@@ -390,6 +382,12 @@ export struct EditorPage {
         .backgroundColor('#CC333333')
         .borderRadius(8)
         .bindMenu([
+          {
+            value: '导入游戏截图',
+            action: (): void => {
+              this.importBackground();
+            }
+          },
           {
             value: '保存到键盘',
             action: (): void => {
@@ -492,7 +490,7 @@ export struct EditorPage {
           .draggable(false)
           .interpolation(ImageInterpolation.High)
       } else {
-        Text('点底部「导入截图」，把游戏的键位设置画面导进来\n然后照着画面把键位拖到对应位置')
+        Text('请在键盘上按一个键，画面上会出现对应的按键\n把它拖到游戏里的按钮位置，再点它可以改功能')
           .fontSize(12)
           .fontColor('#888888')
           .textAlign(TextAlign.Center)
@@ -654,7 +652,8 @@ export struct EditorPage {
               .height(40)
               .padding({ left: 12, right: 12 })
               .margin({ bottom: 5 })
-              .backgroundColor('#33000000')
+              // 当前功能项高亮（原版 drag_config_item_view.xml 的 state_drawable：drag_config_item_foc）
+              .backgroundColor(this.cfgItems()[this.cfgSel()].key === it.key ? '#3355CC' : '#33000000')
               .borderRadius(8)
               .onClick(() => {
                 this.onCfgItem(it.key);
@@ -744,7 +743,8 @@ export struct EditorPage {
 
         // 底部按钮：100dp 宽、居中（原版 drag_config_back）
         Row() {
-          Button('返回')
+          // 原版底部按钮：非待机键时文案为「保存」（DragViewConfigContainer.java:607，R.string.drag_config_btn_save）
+          Button('保存')
             .width(100)
             .fontSize(13)
             .backgroundColor('#1E64D6')
@@ -783,44 +783,108 @@ export struct EditorPage {
     .border({ width: 1, color: Color.White })
   }
 
-  /** 功能名（原版 drag_config_state_func，取类型名） */
-  private cfgFuncName(): string {
-    return EditCodec.typeName(this.currentType());
-  }
-
-  /** 类型名（原版 drag_config_state） */
-  private cfgTypeName(): string {
-    return EditCodec.typeName(this.currentType());
-  }
-
-  /** 说明文字（原版 drag_config_stv_doc） */
-  private cfgDoc(): string {
-    return '点上方「添加按键」加按键，拖到游戏按钮上，再点它改设置';
-  }
-
-  /** 左栏设置项：类型切换 + 删除（原版为该类型可选的设置项，逐项点击切换） */
+  
+  /**
+   * 左栏「功能项」列表 —— 原样对应安卓 acj.b(int)（SettingConfigTypesUtils）在逍遥模式下的列表，
+   * 名称取 acj.b(Context,int)，说明取 acj.a(Context,int) 的原文：
+   *   19 普通点击 / 16 按下点击 / 21 按下抬起点击 / 23 连续点击 / 24 分身模式 / 20 吃鸡视角 / 27 按键宏
+   * 「辅助射击(22)」在 K3 上不出现：条件 !a.b() && i.f(key) 对键盘键不成立（a.b(): deviceType 4 或 8；i.f(): 键码 25-29/34-38）
+   * 「MOBA模式(25)」在 K3 上不出现：条件 a.a() 为 deviceType==4
+   */
   private cfgItems(): Array<CfgItem> {
-    const list: Array<CfgItem> = [];
-    list.push(new CfgItem('type', '类型', EditCodec.typeName(this.currentType())));
-    list.push(new CfgItem('key', '按键', this.keyName(this.currentKeyRaw())));
-    list.push(new CfgItem('del', '删除这个按键', ''));
+    const list: Array<CfgItem> = [
+      new CfgItem('19', '普通点击', ''),
+      new CfgItem('16', '按下点击', ''),
+      new CfgItem('21', '按下抬起点击', ''),
+      new CfgItem('23', '连续点击', ''),
+      new CfgItem('24', '分身模式', ''),
+      new CfgItem('20', '吃鸡视角', ''),
+      new CfgItem('27', '按键宏', '')
+    ];
     return list;
   }
 
-  private onCfgItem(key: string): void {
-    if (key === 'del') {
-      if (EditCodec.removeControl(this.mapping, this.selectedUid)) {
-        this.selectedUid = '';
-        this.panelTab = 0;
-        this.touch();
-        this.status = '已删除该按键';
-      }
-    } else if (key === 'key') {
-      this.capturing = !this.capturing;
-      this.status = this.capturing ? '请在键盘上按键' : '已取消';
+  /** 选中项的索引（按当前 KeyBean.type 映射到功能项，映射关系取 acj.c(int)） */
+  private cfgSelIndex(): number {
+    const ty: number = this.currentType();
+    if (ty === 17) {
+      return 1;
+    }
+    if (ty === 10) {
+      return 2;
+    }
+    if (ty === 7) {
+      return 3;
+    }
+    if (ty === 8) {
+      return 4;
+    }
+    if (ty === 13) {
+      return 5;
+    }
+    if (ty === 23) {
+      return 6;
+    }
+    return 0;
+  }
+
+  /** 当前选中的功能项索引 */
+  private cfgSel(): number {
+    return this.cfgSelIndex();
+  }
+
+  /** 功能名（原版 drag_config_state_func） */
+  private cfgFuncName(): string {
+    const items: Array<CfgItem> = this.cfgItems();
+    return items[this.cfgSel()].label;
+  }
+
+  /** 说明文字（原版 drag_config_stv_doc，取 acj.a(Context,int) 原文；安卓无文案的项返回空串） */
+  private cfgDoc(): string {
+    switch (this.cfgSel()) {
+      case 0:
+        return '普通模式，模拟一次在屏幕上的点击。';
+      case 1:
+        return '按下按钮点击';
+      case 2:
+        return '弹窗模式：按下当前键点击红色区域，松开点击蓝色区域。';
+      case 3:
+      case 4:
+        return '';
+      case 5:
+        return '适用于吃鸡类游戏小眼睛自由查看视角功能';
+      case 6:
+        return '模拟手指操作';
+      default:
+        return '';
     }
   }
 
+  /** 点左栏功能项 = 把该键切换为对应 KeyBean.type（映射取 acj.c(int) 的逆：19→1、16→17、21→8、23→7、24→3、20→13、27→23） */
+  private onCfgItem(key: string): void {
+    const c: EditControl | null = this.current();
+    if (c === null) {
+      return;
+    }
+    const types: Array<number> = [1, 17, 10, 7, 8, 13, 23];
+    let idx: number = -1;
+    const items: Array<CfgItem> = this.cfgItems();
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].key === key) {
+        idx = i;
+      }
+    }
+    if (idx >= 0 && idx < types.length) {
+      c.type = types[idx];
+      this.touch();
+      this.status = '已切换为：' + items[idx].label;
+    }
+  }
+
+  /** 类型名（原版 drag_config_state）：与功能名一致 */
+  private cfgTypeName(): string {
+    return this.cfgFuncName();
+  }
   private cfgFreq(): number {
     const c: EditControl | null = this.current();
     return c === null ? 0 : c.freq;
@@ -994,20 +1058,55 @@ export struct EditorPage {
     return HjKeyCode.nameOf(code);
   }
 
+  /**
+   * 键盘按键进入编辑器（对齐安卓 DragViewContainer.java:2283-2374 的 a(key, action, mode)）：
+   * - 设置面板打开时：按键用于「绑定按键」
+   * - 否则按下(action==1)一个键：
+   *     · 该键已有映射 → 选中它并打开设置（同键重复按只选中，不重复生成）
+   *     · 没有 → 在画面中央生成该键的透明按键（默认类型：普通点击），可直接拖动
+   */
   private handleInput(ev: HjInputEvent): void {
-    if (!this.capturing || ev.kind !== HjEventKind.KEY || ev.action !== 1) {
+    if (ev.kind !== HjEventKind.KEY) {
       return;
     }
-    const c: EditControl | null = this.current();
-    if (c === null) {
+    if (this.panelTab === 1 && this.capturing) {
+      const cur: EditControl | null = this.current();
+      if (cur !== null) {
+        cur.keyRaw = ev.code;
+        this.capturing = false;
+        this.status = '已绑定：' + this.keyName(ev.code);
+        this.touch();
+      }
       return;
     }
+    if (ev.action !== 1 || this.panelTab === 1) {
+      return;
+    }
+    const exist: EditControl | null = this.findByKey(ev.code);
+    if (exist !== null) {
+      this.selectedUid = exist.uid;
+      this.panelTab = 1;
+      this.touch();
+      this.status = '已选中：' + this.keyName(ev.code);
+      return;
+    }
+    const c: EditControl = EditCodec.addControl(this.mapping, 1, 2880, 1620);
     c.keyRaw = ev.code;
-    this.capturing = false;
-    this.status = `已绑定：${this.keyName(ev.code)}`;
+    c.label = this.keyName(ev.code);
+    this.selectedUid = c.uid;
+    this.panelTab = 0;
     this.touch();
+    this.status = '已添加「' + this.keyName(ev.code) + '」：拖到游戏按钮上，点它可改功能';
   }
 
+  private findByKey(code: number): EditControl | null {
+    for (let i = 0; i < this.mapping.controls.length; i++) {
+      if (this.mapping.controls[i].keyRaw === code) {
+        return this.mapping.controls[i];
+      }
+    }
+    return null;
+  }
   /** 构造一个居中的默认方向盘（5760×3240 设计坐标，r 以屏幕像素给一个可用的初值） */
   private buildDirection(): XyDirection {
     const d: XyDirection = new XyDirection();
