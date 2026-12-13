@@ -26,6 +26,19 @@ import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
 
+/** 设置面板左栏的一行设置项（对应安卓 drag_config_item_view.xml 的 40dp 行） */
+class CfgItem {
+  key: string = '';
+  label: string = '';
+  value: string = '';
+
+  constructor(key: string, label: string, value: string) {
+    this.key = key;
+    this.label = label;
+    this.value = value;
+  }
+}
+
 /** 类型下拉项 */
 class TypeOption {
   label: string = '';
@@ -449,39 +462,15 @@ export struct EditorPage {
   }
   // ---------------- 浮动面板（属性 / 列表 / 存档） ----------------
 
+  /** 设置面板容器：整屏两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入） */
   @Builder
   panelOverlay(): void {
     Column() {
-      Blank()
-      Column() {
-        Scroll() {
-          Column({ space: 8 }) {
-            if (this.panelTab === 1) {
-              this.propertyCard()
-            } else if (this.panelTab === 2) {
-              this.listCard()
-            } else {
-              this.storageCard()
-            }
-          }
-          .width('100%')
-          .padding(8)
-        }
-        .scrollBar(BarState.Off)
-        .width('100%')
-        .constraintSize({ maxHeight: '46%' })
-        .align(Alignment.Top)
-      }
-      .width('100%')
-      .backgroundColor($r('app.color.bg_page'))
-      .borderRadius({ topLeft: 14, topRight: 14 })
-      .padding({ bottom: 56 })
+      this.cfgPanel()
     }
     .width('100%')
     .height('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
   }
-
   // ---------------- 画布 ----------------
 
   @Builder
@@ -620,188 +609,221 @@ export struct EditorPage {
     })
   }
 
-  // ---------------- 属性面板 ----------------
+  // ---------------- 设置面板（1:1 对齐安卓 DragViewConfigContainer） ----------------
+  // 依据：layout-land/drag_view_config.xml —— 左右两栏，整屏高：
+  //   左栏：顶部 80dp「按键图标 + 功能名」，下方 RecyclerView 设置项列表（每行 40dp，点击切换）
+  //   右栏：类型名(drag_config_state) + 说明(drag_config_stv_doc) + 专属控件容器(drag_config_fl_container)
+  //         + 底部按钮(drag_config_back)
+  // 触发（DragViewConfigContainer.java:307-330）：被点的按键飞到左上角（300ms 动画）后面板淡入
 
   @Builder
-  propertyCard(): void {
-    SectionCard({ title: '按键属性', subtitle: this.selectedUid.length > 0 ? '已选中' : '未选中' }) {
-      Column({ space: 8 }) {
-        if (this.selectedUid.length === 0) {
-          EmptyTip('点画布上的按键，或从下方列表里选一个')
-        } else if (this.current() === null) {
-          EmptyTip('方向盘、摇杆、视角暂不支持在这里改参数')
-        } else {
-          // 类型
-          Row() {
-            Text('类型').fontSize(11).fontColor($r('app.color.text_secondary'))
-            Blank()
-            Select(EditorPage.TYPE_OPTIONS.map((o: TypeOption): SelectOption => {
-              const s: SelectOption = { value: o.label };
-              return s;
-            }))
-              .selected(Math.max(0, this.typeIndex(this.currentType())))
-              .value(EditCodec.typeName(this.currentType()))
-              .font({ size: 11 })
-              .onSelect((index: number, value: string) => {
-                const c: EditControl | null = this.current();
-                if (c !== null) {
-                  c.type = EditorPage.TYPE_OPTIONS[index].type;
-                  this.touch();
-                }
-              })
-          }
-          .width('100%')
-
-          // 按键
-          Row({ space: 10 }) {
-            Text(`按键：${this.keyName(this.currentKeyRaw())}`)
-              .fontSize(11)
-              .fontColor($r('app.color.text_primary'))
-            Blank()
-            Button(this.capturing ? '等待按键…' : '按一下键盘来设置')
-              .height(34)
-              .fontSize(11)
-              .backgroundColor(this.capturing ? $r('app.color.warning') : $r('app.color.brand'))
-              .fontColor(Color.White)
-              .onClick(() => {
-                this.capturing = !this.capturing;
-                this.status = this.capturing ? '请在键盘上按键' : '已取消';
-              })
-            Button('清除')
-              .height(34)
-              .fontSize(11)
-              .backgroundColor($r('app.color.btn_secondary_bg'))
-              .fontColor($r('app.color.text_primary'))
-              .onClick(() => {
-                const c: EditControl | null = this.current();
-                if (c !== null) {
-                  c.keyRaw = 0;
-                  this.touch();
-                }
-              })
-          }
-          .width('100%')
-
-          // 坐标
-          Row({ space: 10 }) {
-            this.numField('X', this.currentX(), (v: number) => {
-              const c: EditControl | null = this.current();
-              if (c !== null) {
-                c.x = this.clamp(v, 0, EditorPage.DESIGN_W);
-                this.touch();
-              }
-            })
-            this.numField('Y', this.currentY(), (v: number) => {
-              const c: EditControl | null = this.current();
-              if (c !== null) {
-                c.y = this.clamp(v, 0, EditorPage.DESIGN_H);
-                this.touch();
-              }
-            })
-          }
-          .width('100%')
-
-          // 终点 + 半径 + 频率
-          Row({ space: 10 }) {
-            this.numField('终点X', this.currentEndX(), (v: number) => {
-              const c: EditControl | null = this.current();
-              if (c !== null) {
-                c.endX = this.clamp(v, 0, EditorPage.DESIGN_W);
-                this.touch();
-              }
-            })
-            this.numField('终点Y', this.currentEndY(), (v: number) => {
-              const c: EditControl | null = this.current();
-              if (c !== null) {
-                c.endY = this.clamp(v, 0, EditorPage.DESIGN_H);
-                this.touch();
-              }
-            })
-          }
-          .width('100%')
-
-          Row({ space: 10 }) {
-            this.numField('半径r', this.currentR(), (v: number) => {
-              const c: EditControl | null = this.current();
-              if (c !== null) {
-                c.r = this.clamp(v, 0, 2000);
-                this.touch();
-              }
-            })
-            this.numField('连击freq', this.currentFreq(), (v: number) => {
-              const c: EditControl | null = this.current();
-              if (c !== null) {
-                c.freq = this.clamp(v, 0, 10);
-                this.touch();
-              }
-            })
-          }
-          .width('100%')
-
-          Row({ space: 10 }) {
-            ActionTile({
-              title: '删除这个按键',
-              desc: '从当前映射里去掉',
-              onTap: (): void => {
-                if (EditCodec.removeControl(this.mapping, this.selectedUid)) {
-                  this.selectedUid = '';
-                  this.touch();
-                  this.status = '已删除该按键';
-                }
-              }
-            })
-              .layoutWeight(1)
-            ActionTile({
-              title: this.mapping.direction !== null ? '关闭方向盘' : '启用方向盘',
-              desc: '方向盘控制移动方向',
-              onTap: (): void => {
-                this.toggleDirection();
-              }
-            })
-              .layoutWeight(1)
-            ActionTile({
-              title: '添加摇杆',
-              desc: `${this.mapping.motions.length} 个（最多 2）`,
-              isEnabled: this.mapping.motions.length < 2,
-              onTap: (): void => {
-                this.addMotion();
-              }
-            })
-              .layoutWeight(1)
-            ActionTile({
-              title: this.mapping.mouse !== null ? '移除视角控件' : '添加视角控件',
-              desc: 'FPS 视角/鼠标',
-              onTap: (): void => {
-                this.toggleMouse();
-              }
-            })
-              .layoutWeight(1)
-          }
-          .width('100%')
+  cfgPanel(): void {
+    Row() {
+      // ---- 左栏：按键 + 设置项列表 ----
+      Column() {
+        // 顶部 80dp：按键图标（原版把被点的按键移动到这里）+ 功能名
+        Row({ space: 10 }) {
+          this.cfgKeyBadge()
+          Text(this.cfgFuncName())
+            .fontSize(14)
+            .fontColor(Color.White)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
+        .width('100%')
+        .height(60)
+        .padding(4)
+        .backgroundColor('#E6222230')
+
+        // 设置项列表（每行 40dp；对应原版 drag_config_item_view.xml：40dp、点击切换）
+        List() {
+          ForEach(this.cfgItems(), (it: CfgItem) => {
+            ListItem() {
+              Row() {
+                Text(it.label)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Color.White)
+                Blank()
+                Text(it.value)
+                  .fontSize(13)
+                  .fontColor('#7FD3FF')
+              }
+              .width('100%')
+              .height(40)
+              .padding({ left: 12, right: 12 })
+              .margin({ bottom: 5 })
+              .backgroundColor('#33000000')
+              .borderRadius(8)
+              .onClick(() => {
+                this.onCfgItem(it.key);
+              })
+            }
+          }, (it: CfgItem) => it.key + it.value)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .padding(10)
+        .scrollBar(BarState.Off)
       }
-      .width('100%')
+      .width('34%')
+      .height('100%')
+      .backgroundColor('#E6222230')
+
+      // ---- 右栏：类型 + 说明 + 专属控件 + 返回 ----
+      Column() {
+        Text(this.cfgTypeName())
+          .fontSize(15)
+          .fontColor(Color.White)
+          .width('100%')
+          .padding(8)
+        Text(this.cfgDoc())
+          .fontSize(12)
+          .fontColor('#CCCCCC')
+          .width('100%')
+          .padding({ left: 8, right: 8, bottom: 6 })
+        // 专属控件
+        Column({ space: 8 }) {
+          if (this.current() !== null) {
+            if (this.currentType() === 20) {
+              // 辅助射击：压枪力度（原版 drag_config_fps_fire_balance_seek_bar）
+              Row({ space: 8 }) {
+                Text('小').fontSize(11).fontColor('#CCCCCC')
+                Slider({ value: this.cfgFreq(), min: 0, max: 10, step: 1, style: SliderStyle.OutSet })
+                  .layoutWeight(1)
+                  .onChange((v: number) => {
+                    const c: EditControl | null = this.current();
+                    if (c !== null) {
+                      c.freq = v;
+                      this.touch();
+                    }
+                  })
+                Text('大').fontSize(11).fontColor('#CCCCCC')
+              }
+              .width('100%')
+            } else if (this.currentType() === 7) {
+              // 连击：频率
+              Row({ space: 8 }) {
+                Text('慢').fontSize(11).fontColor('#CCCCCC')
+                Slider({ value: this.cfgFreq(), min: 0, max: 10, step: 1, style: SliderStyle.OutSet })
+                  .layoutWeight(1)
+                  .onChange((v: number) => {
+                    const c: EditControl | null = this.current();
+                    if (c !== null) {
+                      c.freq = v;
+                      this.touch();
+                    }
+                  })
+                Text('快').fontSize(11).fontColor('#CCCCCC')
+              }
+              .width('100%')
+            }
+            // 绑定物理键（原版设置项里点键名捕获）
+            Row({ space: 10 }) {
+              Text(this.capturing ? '请在键盘上按键…' : '按键：' + this.keyName(this.currentKeyRaw()))
+                .fontSize(13)
+                .fontColor(Color.White)
+                .layoutWeight(1)
+              Button(this.capturing ? '取消' : '设置按键')
+                .height(34)
+                .fontSize(12)
+                .backgroundColor(this.capturing ? $r('app.color.warning') : $r('app.color.brand'))
+                .fontColor(Color.White)
+                .onClick(() => {
+                  this.capturing = !this.capturing;
+                  this.status = this.capturing ? '请在键盘上按键' : '已取消';
+                })
+            }
+            .width('100%')
+            .padding({ left: 8, right: 8 })
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+
+        // 底部按钮：100dp 宽、居中（原版 drag_config_back）
+        Row() {
+          Button('返回')
+            .width(100)
+            .fontSize(13)
+            .backgroundColor('#1E64D6')
+            .fontColor(Color.White)
+            .onClick(() => {
+              this.panelTab = 0;
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding(5)
+      }
+      .width('66%')
+      .height('100%')
+      .backgroundColor('#F2000000')
+      .padding(5)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  /** 左栏顶部的按键图标（被点的那个按键） */
+  @Builder
+  cfgKeyBadge(): void {
+    Column() {
+      Text(this.cfgFuncName())
+        .fontSize(11)
+        .fontColor(Color.White)
+        .maxLines(1)
+    }
+    .width(40)
+    .height(40)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor('#1E64D6')
+    .borderRadius(8)
+    .border({ width: 1, color: Color.White })
+  }
+
+  /** 功能名（原版 drag_config_state_func，取类型名） */
+  private cfgFuncName(): string {
+    return EditCodec.typeName(this.currentType());
+  }
+
+  /** 类型名（原版 drag_config_state） */
+  private cfgTypeName(): string {
+    return EditCodec.typeName(this.currentType());
+  }
+
+  /** 说明文字（原版 drag_config_stv_doc） */
+  private cfgDoc(): string {
+    return '点上方「添加按键」加按键，拖到游戏按钮上，再点它改设置';
+  }
+
+  /** 左栏设置项：类型切换 + 删除（原版为该类型可选的设置项，逐项点击切换） */
+  private cfgItems(): Array<CfgItem> {
+    const list: Array<CfgItem> = [];
+    list.push(new CfgItem('type', '类型', EditCodec.typeName(this.currentType())));
+    list.push(new CfgItem('key', '按键', this.keyName(this.currentKeyRaw())));
+    list.push(new CfgItem('del', '删除这个按键', ''));
+    return list;
+  }
+
+  private onCfgItem(key: string): void {
+    if (key === 'del') {
+      if (EditCodec.removeControl(this.mapping, this.selectedUid)) {
+        this.selectedUid = '';
+        this.panelTab = 0;
+        this.touch();
+        this.status = '已删除该按键';
+      }
+    } else if (key === 'key') {
+      this.capturing = !this.capturing;
+      this.status = this.capturing ? '请在键盘上按键' : '已取消';
     }
   }
 
-  @Builder
-  numField(label: string, value: number, onChange: (v: number) => void): void {
-    Column({ space: 2 }) {
-      Text(label).fontSize(9).fontColor($r('app.color.text_tertiary'))
-      TextInput({ text: `${Math.round(value)}` })
-        .type(InputType.Number)
-        .height(34)
-        .fontSize(11)
-        .backgroundColor($r('app.color.bg_card_alt'))
-        .onChange((v: string) => {
-          const n: number = parseInt(v, 10);
-          if (!isNaN(n)) {
-            onChange(n);
-          }
-        })
-    }
-    .alignItems(HorizontalAlign.Start)
-    .layoutWeight(1)
+  private cfgFreq(): number {
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.freq;
   }
 
   // ---------------- 控件列表 ----------------
