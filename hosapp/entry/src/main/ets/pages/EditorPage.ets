@@ -170,6 +170,9 @@ export struct EditorPage {
   @State pressedCodes: Array<number> = [];
   /** 双指缩放的基准半径（方向盘/摇杆） */
   private pinchBaseR: number = 0;
+  /** 「切换数据」浮层：选中条目的类型（1=A 2=M 3=存档 4=预置）与名称 */
+  @State loadKind: number = 0;
+  @State loadSelName: string = '';
   /** 飞行按键的当前中心（vp） */
   @State flyX: number = 0;
   @State flyY: number = 0;
@@ -236,6 +239,7 @@ export struct EditorPage {
     this.snap = this.session.snapshot();
     this.loadSavedList();
     this.loadPresetNames();
+    this.consumePendingPreset();
     // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）
     this.bgPath = SettingsStore.getEditorBgUri();
     await this.loadBackground(this.bgPath);
@@ -551,15 +555,20 @@ export struct EditorPage {
           { value: '添加视角（备用入口）', action: (): void => { this.toggleMouse(); } }
         ])
 
-      // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版打开数据选择界面
-      // （布局文件列表 + 载入 + 添加）。这里对应为：读取 A/M 空间 + 本地存档载入 + 官方预置
+      // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版是编辑器内浮层
+      // （DragViewLoadContainer，DragViewContainer.java:1050-1070），点开后列文件选择载入
       Text('切换数据')
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
         .backgroundColor('#CC333333')
         .borderRadius(8)
-        .bindMenu(this.switchDataMenu())
+        .onClick(() => {
+          this.loadKind = 0;
+          this.loadSelName = '';
+          this.panelTab = 4;
+          this.touch();
+        })
 
       Text('按键宏')
         .fontSize(12)
@@ -712,40 +721,33 @@ export struct EditorPage {
     this.status = '已删除分身 ' + (j + 1) + '（剩 ' + rest.length + ' 个）';
   }
 
-  /** 「切换数据」的菜单（原版 DragViewLoadContainer：布局文件列表 + 载入；此处含读取外设与存档） */
-  private switchDataMenu(): Array<MenuElement> {
-    const list: Array<MenuElement> = [];
-    list.push({
-      value: '读取A空间到编辑器',
-      action: (): void => {
-        this.readToEditor(XyConst.SLOT_A);
-      }
-    });
-    list.push({
-      value: '读取M空间到编辑器',
-      action: (): void => {
-        this.readToEditor(XyConst.SLOT_M);
-      }
-    });
-    // 本地存档（原版切换数据的主体就是本地布局文件列表，点选载入）
-    for (let i = 0; i < this.savedList.length; i++) {
-      const meta: EditedMappingMeta = this.savedList[i];
-      list.push({
-        value: '载入「' + (meta.title.length > 0 ? meta.title : meta.name) + '」（' + meta.controls + ' 控件）',
-        action: (): void => {
-          this.doLoad(meta.name);
-        }
-      });
+  /** 底部「载入」：按选中的条目类型执行（读取外设 / 载入存档 / 导入预置），然后关浮层 */
+  private doLoadSelection(): void {
+    if (this.loadKind === 1) {
+      this.readToEditor(XyConst.SLOT_A);
+      this.panelTab = 0;
+      return;
     }
-    list.push({
-      value: '官方预置',
-      action: (): void => {
-        if (this.pathStack !== undefined) {
-          this.pathStack.pushPath({ name: RouteName.PRESET });
-        }
+    if (this.loadKind === 2) {
+      this.readToEditor(XyConst.SLOT_M);
+      this.panelTab = 0;
+      return;
+    }
+    if (this.loadKind === 3) {
+      this.doLoad(this.loadSelName);
+      this.panelTab = 0;
+      return;
+    }
+    if (this.loadKind === 4) {
+      const i: number = this.presetNames.indexOf(this.loadSelName);
+      if (i >= 0) {
+        this.presetIndex = i;
+        this.importPreset();
       }
-    });
-    return list;
+      this.panelTab = 0;
+      return;
+    }
+    this.status = '先在上面选一个要载入的条目';
   }
 
   /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
@@ -763,14 +765,117 @@ export struct EditorPage {
   }
   // ---------------- 浮动面板（属性 / 列表 / 存档） ----------------
 
-  /** 设置面板容器：整屏两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入） */
+  /** 设置面板容器：整屏两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入）；
+   *  panelTab=4 时为「切换数据」浮层（原版 DragViewLoadContainer：编辑器内浮层，不是独立页面） */
   @Builder
   panelOverlay(): void {
+    if (this.panelTab === 4) {
+      this.loadPanel()
+    } else {
+      Column() {
+        this.cfgPanel()
+      }
+      .width('100%')
+      .height('100%')
+    }
+  }
+
+  /**
+   * 「切换数据」浮层（dragv_setting_load.xml）：文件列表 + 模式说明 + 底部「返回/载入」。
+   * 列表内容 = 读取 A/M 空间 + 本地存档（原版的本地布局文件）+ 官方预置（鸿蒙的内置方案）。
+   * 点行只选中，底部「载入」执行——与原版交互一致。
+   */
+  @Builder
+  loadPanel(): void {
     Column() {
-      this.cfgPanel()
+      Text('模式说明：选择要载入的数据来源')
+        .fontSize(14)
+        .fontColor(Color.White)
+        .width('100%')
+        .padding(8)
+      List() {
+        // 读外设
+        ListItem() {
+          this.loadRow('读取A空间到编辑器', this.loadKind === 1, '读取A空间到编辑器', 1)
+        }
+        ListItem() {
+          this.loadRow('读取M空间到编辑器', this.loadKind === 2, '读取M空间到编辑器', 2)
+        }
+        // 本地存档
+        ListItem() {
+          Text('本地存档').fontSize(12).fontColor('#888888').width('100%').padding({ top: 8, bottom: 4, left: 8 })
+        }
+        ForEach(this.savedList, (meta: EditedMappingMeta) => {
+          ListItem() {
+            this.loadRow('「' + (meta.title.length > 0 ? meta.title : meta.name) + '」（' + meta.controls + ' 控件）',
+              this.loadKind === 3 && this.loadSelName === meta.name, meta.name, 3)
+          }
+        }, (meta: EditedMappingMeta) => `sa-${meta.name}-${meta.updatedAt}`)
+        // 官方预置
+        ListItem() {
+          Text('官方预置').fontSize(12).fontColor('#888888').width('100%').padding({ top: 8, bottom: 4, left: 8 })
+        }
+        ForEach(this.presetNames, (name: string) => {
+          ListItem() {
+            this.loadRow('预置 ' + name, this.loadKind === 4 && this.loadSelName === name, name, 4)
+          }
+        }, (name: string) => `pr-${name}`)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .padding(10)
+      .scrollBar(BarState.Auto)
+
+      Row({ space: 10 }) {
+        Button('返回')
+          .width(100)
+          .fontSize(13)
+          .backgroundColor('#555555')
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.panelTab = 0;
+          })
+        Button('载入')
+          .width(100)
+          .fontSize(13)
+          .backgroundColor('#1E64D6')
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.doLoadSelection();
+          })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .padding(5)
     }
     .width('100%')
     .height('100%')
+    .backgroundColor('#000000')
+    .padding(5)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
+  }
+
+  /** 载入列表的一行（40dp，选中高亮；点行只选中不执行，底部「载入」执行） */
+  @Builder
+  loadRow(label: string, selected: boolean, selName: string, kind: number): void {
+    Row() {
+      Text(label)
+        .fontSize(14)
+        .fontColor(Color.White)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(40)
+    .padding({ left: 12, right: 12 })
+    .margin({ bottom: 5 })
+    .backgroundColor(selected ? '#3355CC' : '#33000000')
+    .borderRadius(8)
+    .onClick(() => {
+      this.loadKind = kind;
+      this.loadSelName = selName;
+    })
   }
   // ---------------- 画布 ----------------
 
@@ -2187,6 +2292,27 @@ export struct EditorPage {
    *   - 摇杆坐标不为 0 → 生成摇杆（KEY_LS=10001）
    *   - 鼠标位移不为 0 → 生成视角（KEY_MOUSE=10003）
    */
+  /**
+   * 消费预置页「载入到编辑器」的暂存预置（预置→编辑器→写入键盘 的闭环）。
+   * 必须在 aboutToAppear 与 onShown 都调用：从编辑器进预置页再返回时页面不重建，
+   * aboutToAppear 不会执行；onShown（NavDestination 每次显示都触发）补上这条路径。
+   */
+  private consumePendingPreset(): void {
+    const pending: string | undefined = AppStorage.get<string>('editor.pendingPreset');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate<string>('editor.pendingPreset', '');
+    this.mapping = EditCodec.fromPresetText(pending, this.gameId, this.slot);
+    this.selectedUid = '';
+    if (EditCodec.lastPresetError.length > 0) {
+      this.status = '预置载入失败：' + EditCodec.lastPresetError;
+    } else {
+      this.touch();
+      this.status = '已载入预置：' + EditCodec.summary(this.mapping);
+    }
+  }
+
   private handleInput(ev: HjInputEvent): void {
     // 按下态跟踪（DragViewItem.b(boolean)：按下 alpha 0.5 / 抬起恢复）——任何状态下都更新
     if (ev.kind === HjEventKind.KEY) {

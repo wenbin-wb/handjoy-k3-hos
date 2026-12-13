@@ -31,6 +31,7 @@ export struct PresetPage {
   @State loading: boolean = false;
   /** 专业模式：虚拟坐标系等技术细节仅此模式下显示 */
   @State developerMode: boolean = false;
+  private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
     this.developerMode = HjSession.get().snapshot().developerMode;
@@ -100,6 +101,9 @@ export struct PresetPage {
       .align(Alignment.Top)
     }
     .title($r('app.string.nav_preset'))
+    .onReady((ctx: NavDestinationContext) => {
+      this.pathStack = ctx.pathStack;
+    })
     .backgroundColor($r('app.color.bg_page'))
   }
 
@@ -194,6 +198,18 @@ export struct PresetPage {
           .height(200)
           .scrollBar(BarState.Auto)
 
+          // 载入到编辑器：预置 → .d 文本 → AppStorage 暂存 → 编辑器页 aboutToAppear 载入并写映射。
+          // （此前 doImport 只解析展示、结果丢弃——映射页删除后「预置→编辑器→写入键盘」链路断裂，这是补环）
+          Button('载入到编辑器')
+            .width('100%')
+            .height(42)
+            .fontSize(14)
+            .backgroundColor($r('app.color.brand'))
+            .fontColor(Color.White)
+            .onClick(() => {
+              this.loadIntoEditor();
+            })
+
           Row({ space: 10 }) {
             ActionTile({
               title: '复制成文本',
@@ -263,6 +279,25 @@ export struct PresetPage {
         }
       }
       .width('100%')
+    }
+  }
+
+  /** 把选中的预置序列化后经 AppStorage 传给编辑器载入（编辑器 aboutToAppear 消费），然后返回。 */
+  private loadIntoEditor(): void {
+    const preset: MappingPreset = new MappingPreset();
+    preset.device = this.detailDevice;
+    preset.ratio = this.detailRatio;
+    preset.title = this.detailTitle;
+    preset.game = this.detailGame;
+    preset.keys = this.detailKeys;
+    preset.rawJson = this.detailJson;
+    AppStorage.setOrCreate('editor.pendingPreset', PresetCodec.serialize(preset));
+    this.toast('已载入到编辑器');
+    if (this.pathStack !== undefined) {
+      this.pathStack.pop();
+    } else {
+      // 无栈可退（直接打开的场景）提示手动返回
+      this.toast('请返回键位设置查看');
     }
   }
 

@@ -289,6 +289,15 @@ struct Index {
               this.pathStack.pushPath({ name: RouteName.INPUT });
             })
             .accessibilityText('打开设备测试')
+          Text('官方预置')
+            .fontSize(11)
+            .fontColor($r('app.color.brand'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.pathStack.pushPath({ name: RouteName.PRESET });
+            })
+            .accessibilityText('打开官方预置')
           Text(this.permState === PermState.GRANTED ? '重新申请' : '申请权限')
             .fontSize(11)
             .fontColor($r('app.color.brand'))
