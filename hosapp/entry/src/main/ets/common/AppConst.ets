@@ -36,8 +36,6 @@ export class StoreKey {
   static readonly DEVELOPER_MODE: string = 'developer_mode';
   /** 编辑器对齐用的游戏截图（相册 URI，仅本机保存） */
   static readonly EDITOR_BG_URI: string = 'editor_bg_uri';
-  /** 截图背景不透明度（0..100，默认 60：既能看清游戏 UI，也不挡住映射点） */
-  static readonly EDITOR_BG_OPACITY: string = 'editor_bg_opacity';
   static readonly XY_BACKUP_A: string = 'xy_backup_A';
   static readonly XY_BACKUP_M: string = 'xy_backup_M';
   static readonly XY_SUPPORT_A: string = 'xy_support_A';

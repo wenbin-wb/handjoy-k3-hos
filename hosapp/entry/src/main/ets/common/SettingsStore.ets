@@ -127,15 +127,6 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.EDITOR_BG_URI, uri);
   }
 
-  /** 背景不透明度 0..100，默认 60 */
-  static getEditorBgOpacity(): number {
-    return SettingsStore.getNum(StoreKey.EDITOR_BG_OPACITY, 60);
-  }
-
-  static setEditorBgOpacity(v: number): void {
-    SettingsStore.put(StoreKey.EDITOR_BG_OPACITY, v);
-  }
-
   static setColorMode(v: number): void {
     SettingsStore.put(StoreKey.COLOR_MODE, v);
   }

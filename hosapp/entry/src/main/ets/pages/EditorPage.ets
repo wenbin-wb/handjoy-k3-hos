@@ -4,7 +4,7 @@
  * 数据层：protocol/EditModel + EditCodec（编辑器模型 ↔ 设备模型）、common/EditStore（本地保存）
  * 写入：EditCodec.toXy → XiaoyaoCodec.encode → HjSession.writeDeviceConfig（写前自动备份 + 空间检查 + 写后回读比对）
  */
-import { promptAction, display } from '@kit.ArkUI';
+import { promptAction, display, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { resourceManager } from '@kit.LocalizationKit';
@@ -52,7 +52,6 @@ export struct EditorPage {
    * 因此画布必须跟屏幕同比例，映射点才会落在游戏真实按钮位置上。
    * 原版安卓同理：DragViewContainer 用 getMeasuredWidth()/getMeasuredHeight()（全屏横屏即实际屏幕）。
    */
-  @State canvasAspect: number = 2.23;
   @State capturing: boolean = false;
   @State status: string = '';
   @State savedList: Array<EditedMappingMeta> = [];
@@ -72,7 +71,10 @@ export struct EditorPage {
    */
   @State bgPath: string = '';
   @State bgPixelMap: image.PixelMap | undefined = undefined;
-  @State bgOpacity: number = 60;
+  /** 上次读取的设备映射（用于对比）。
+   * 浮动面板：0=无 1=属性 2=列表 3=存档 */
+  @State panelTab: number = 0;
+  private pathStack: NavPathStack | undefined = undefined;
   /** 拖拽基准：记录手势开始时的控件设计坐标与上一次累计偏移，避免累计量被重复相加 */
   private dragUid: string = '';
   private dragBaseX: number = 0;
@@ -101,24 +103,36 @@ export struct EditorPage {
     this.loadSavedList();
     this.loadPresetNames();
     // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）
-    this.bgOpacity = SettingsStore.getEditorBgOpacity();
     this.bgPath = SettingsStore.getEditorBgUri();
     await this.loadBackground(this.bgPath);
-    // 画布按真实屏幕比例自适应（对齐原版：画布 = 实际屏幕尺寸，而非固定 16:9）
-    this.refreshCanvasAspect();
+    // 进入即横屏全屏，让横屏游戏截图与画布比例一致
+    this.applyOrientation(true);
   }
 
-  /** 读真实显示尺寸算出横屏宽高比（长边/短边），供画布自适应 */
-  private refreshCanvasAspect(): void {
+  aboutToDisappear(): void {
+    // 成对退订，避免离开页面后仍收到回调
+    this.session.removeListener(this.listener);
+    // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
+    this.applyOrientation(false);
+  }
+
+  /**
+   * 全屏横屏编辑：与安卓一致（原版 DragViewActivity 全屏、游戏截图铺满窗口）。
+   * 游戏截图是横屏的，竖屏画布会把画面压扁，无法对齐。
+   */
+  private applyOrientation(landscape: boolean): void {
     try {
-      const d: display.Display = display.getDefaultDisplaySync();
-      const longSide: number = Math.max(d.width, d.height);
-      const shortSide: number = Math.min(d.width, d.height);
-      if (shortSide > 0) {
-        this.canvasAspect = longSide / shortSide;
-      }
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      window.getLastWindow(ctx).then((win: window.Window) => {
+        const o: window.Orientation = landscape ? window.Orientation.LANDSCAPE : window.Orientation.UNSPECIFIED;
+        win.setPreferredOrientation(o).catch((e: BusinessError) => {
+          AppLog.warn('ui', `切换方向失败：code=${e.code} message=${e.message}`);
+        });
+      }).catch((e: BusinessError) => {
+        AppLog.warn('ui', `取窗口失败：code=${e.code} message=${e.message}`);
+      });
     } catch (e) {
-      AppLog.warn('ui', '读取屏幕尺寸失败，画布沿用默认比例');
+      AppLog.warn('ui', '切换方向异常');
     }
   }
 
@@ -238,363 +252,364 @@ export struct EditorPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.toolbarCard()
-          this.canvasCard()
-          this.propertyCard()
-          this.listCard()
-          this.storageCard()
+      // 与安卓一致：整屏就是画布（原版 setContentView(DragViewContainer)，窗口背景是游戏截图）。
+      // 控件浮在画布之上，不再用「卡片 + 长列表」式布局。
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.canvasArea()
+        // 原版：工具栏顶部居中、topMargin=100px
+        Row() {
+          this.toolbarBar()
         }
         .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
-      }
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
-    }
-    .title($r('app.string.nav_editor'))
-    .backgroundColor($r('app.color.bg_page'))
-  }
-
-  // ---------------- 工具栏 ----------------
-
-  @Builder
-  toolbarCard(): void {
-    SectionCard({ title: '映射编辑器', subtitle: EditCodec.summary(this.mapping) }) {
-      Column({ space: 10 }) {
-        // 按钮自适应换行：窄屏 2 列、宽屏 4 列（原先固定 4 个一排，手机竖屏会把文字挤成两行截断）
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-          Column() {
-            ActionTile({
-              title: '新建空白',
-              desc: '从零开始',
-              onTap: (): void => {
-                this.mapping = EditCodec.blank();
-                this.selectedUid = '';
-                this.touch();
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: this.presetNames.length > 0 ? `预置：${this.presetNames[Math.max(0, this.presetIndex)]}` : '无预置',
-              desc: '点按切换，再点「导入」',
-              onTap: (): void => {
-                if (this.presetNames.length > 0) {
-                  this.presetIndex = (this.presetIndex + 1) % this.presetNames.length;
-                  this.status = `已选择预置：${this.presetNames[this.presetIndex]}`;
-                }
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: '导入预置',
-              desc: '作为起点编辑',
-              isEnabled: this.presetIndex >= 0,
-              onTap: (): void => {
-                this.importPreset();
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: '从键盘读取',
-              desc: '读 A 或 M 空间来编辑',
-              isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
-              onTap: (): void => {
-                this.importFromDevice();
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: '保存到键盘',
-              desc: this.canWrite() ? '把当前映射存进键盘' : '先修正下面的问题',
-              primary: true,
-              isEnabled: this.canWrite() && !this.busy,
-              onTap: (): void => {
-                this.confirmWrite();
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: '校验',
-              desc: '检查有没有填错的地方',
-              onTap: (): void => {
-                this.doValidate();
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: '添加控件',
-              desc: '在画布中心新增',
-              onTap: (): void => {
-                const c: EditControl = EditCodec.addControl(this.mapping, 1, 2880, 1620);
-                this.selectedUid = c.uid;
-                this.touch();
-              }
-            })
-          }
-          .width(this.tileWidth())
-
-          Column() {
-            ActionTile({
-              title: '切换空间',
-              desc: this.slot === 1 ? '当前 A 空间' : '当前 M 空间',
-              onTap: (): void => {
-                this.slot = this.slot === 1 ? 2 : 1;
-                this.mapping.slot = this.slot;
-                this.status = `保存到：${this.slot === 1 ? 'A' : 'M'} 空间`;
-                this.touch();
-              }
-            })
-          }
-          .width(this.tileWidth())
+        .justifyContent(FlexAlign.Center)
+        .margin({ top: 33 })
+        if (this.panelTab > 0) {
+          this.panelOverlay()
         }
-        .width('100%')
-
-        if (this.status.length > 0) {
+        // 顶部左侧状态（摘要 + 提示）
+        Row({ space: 8 }) {
+          Text(this.summaryText())
+            .fontSize(11)
+            .fontColor('#CCFFFFFF')
           Text(this.status)
             .fontSize(10)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
+            .fontColor('#CCFFD666')
+            .constraintSize({ maxWidth: '50%' })
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        if (this.capturing) {
-          Text('正在等按键：请在键盘上按下想绑定的键…')
-            .fontSize(10)
-            .fontColor($r('app.color.warning'))
-            .width('100%')
-        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 6 })
       }
       .width('100%')
+      .height('100%')
     }
+    // 与安卓一致：真全屏（原版 setContentView(DragViewContainer)，无标题栏），返回键放在顶部浮动条里
+    .hideTitleBar(true)
+    .onReady((ctx: NavDestinationContext) => {
+      this.pathStack = ctx.pathStack;
+    })
+    .backgroundColor(Color.Black)
   }
 
-  /** 工具栏按钮宽度：窄屏两列、宽屏四列（留出间距余量） */
-  private tileWidth(): string {
-    return this.tier === ScreenTier.COMPACT ? '48.5%' : '23.5%';
+  /** 摘要文字：读一次 renderTick 让 ArkUI 把它算作依赖，否则加/删按键后不会刷新 */
+  private summaryText(): string {
+    const tick: number = this.renderTick;
+    return tick >= 0 ? EditCodec.summary(this.mapping) : '';
+  }
+
+  // ---------------- 工具栏（1:1 对齐安卓 KeysMapToolBar） ----------------
+  // 依据：layout-land/keys_map_main_ios_ui.xml —— 横向排列，依次为
+  //   dev_denoter(设备图标) / add_special_key(添加按键) / select_data(切换数据)
+  //   / macro_function(按键宏) / more_function(更多) / exit_btn(关闭)
+  // 位置：DragViewContainer.java:525-528 —— leftMargin 居中、topMargin=100px
+  // 「添加按键」菜单 = 手柄方向键 / 键鼠方向键；「更多」菜单 = 保存到外设(A/M) / 重置映射 / 保存到本地 / 查看包名比例
+
+  @Builder
+  toolbarBar(): void {
+    Row({ space: 6 }) {
+      // dev_denoter：原版是设备图标，这里用型号文字
+      Text(this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3')
+        .fontSize(12)
+        .fontColor(Color.White)
+        .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+        .backgroundColor('#CC222222')
+        .borderRadius(8)
+
+      Text('添加按键')
+        .fontSize(12)
+        .fontColor(Color.White)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor('#CC333333')
+        .borderRadius(8)
+        .bindMenu([
+          {
+            value: '手柄方向键',
+            action: (): void => {
+              this.addDirection();
+            }
+          },
+          {
+            value: '键鼠方向键',
+            action: (): void => {
+              this.addDirection();
+            }
+          }
+        ])
+
+      Text(this.slot === 1 ? 'A 空间' : 'M 空间')
+        .fontSize(12)
+        .fontColor(Color.White)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor('#CC333333')
+        .borderRadius(8)
+        .bindMenu([
+          {
+            value: 'A 空间',
+            action: (): void => {
+              this.slot = 1;
+              this.mapping.slot = 1;
+              this.touch();
+            }
+          },
+          {
+            value: 'M 空间',
+            action: (): void => {
+              this.slot = 2;
+              this.mapping.slot = 2;
+              this.touch();
+            }
+          }
+        ])
+
+      Text('按键宏')
+        .fontSize(12)
+        .fontColor(Color.White)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor('#CC333333')
+        .borderRadius(8)
+        .onClick(() => {
+          this.status = '宏编辑暂未开放（编码器已就绪）';
+        })
+
+      Text('更多')
+        .fontSize(12)
+        .fontColor(Color.White)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor('#CC333333')
+        .borderRadius(8)
+        .bindMenu([
+          {
+            value: '保存到键盘',
+            action: (): void => {
+              this.confirmWrite();
+            }
+          },
+          {
+            value: '重置映射',
+            action: (): void => {
+              this.mapping = EditCodec.blank();
+              this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : 6;
+              this.selectedUid = '';
+              this.panelTab = 0;
+              this.touch();
+              this.status = '已重置映射';
+            }
+          },
+          {
+            value: '保存到本地',
+            action: (): void => {
+              this.doSave();
+            }
+          },
+          {
+            value: '查看包名比例',
+            action: (): void => {
+              const d: display.Display = display.getDefaultDisplaySync();
+              this.status = '包名：' + (this.mapping.title.length > 0 ? this.mapping.title : '未设置') + '；屏幕：' + d.width + '×' + d.height;
+            }
+          }
+        ])
+
+      Text('关闭')
+        .fontSize(12)
+        .fontColor(Color.White)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .backgroundColor('#CC8B2E2E')
+        .borderRadius(8)
+        .onClick(() => {
+          if (this.pathStack !== undefined) {
+            this.pathStack.pop();
+          }
+        })
+    }
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .backgroundColor('#99000000')
+    .borderRadius(10)
+  }
+
+  /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
+  private addDirection(): void {
+    if (this.mapping.direction === null) {
+      this.mapping.direction = this.buildDirection();
+      this.selectedUid = EditConst.UID_DIRECTION;
+      this.panelTab = 1;
+      this.touch();
+      this.status = '已添加方向盘';
+    } else {
+      this.status = '已经有方向盘了';
+    }
+  }
+  // ---------------- 浮动面板（属性 / 列表 / 存档） ----------------
+
+  @Builder
+  panelOverlay(): void {
+    Column() {
+      Blank()
+      Column() {
+        Scroll() {
+          Column({ space: 8 }) {
+            if (this.panelTab === 1) {
+              this.propertyCard()
+            } else if (this.panelTab === 2) {
+              this.listCard()
+            } else {
+              this.storageCard()
+            }
+          }
+          .width('100%')
+          .padding(8)
+        }
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .constraintSize({ maxHeight: '46%' })
+        .align(Alignment.Top)
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.bg_page'))
+      .borderRadius({ topLeft: 14, topRight: 14 })
+      .padding({ bottom: 56 })
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   // ---------------- 画布 ----------------
 
   @Builder
-  canvasCard(): void {
-    SectionCard({ title: '按键位置', subtitle: '拖动可移动，点一下选中' }) {
-      Column({ space: 8 }) {
-        Stack() {
-          // 网格背景
-          Column() {
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor($r('app.color.bg_card_alt'))
-          .borderRadius($r('app.float.radius_chip'))
-          .border({ width: 1, color: $r('app.color.divider') })
-
-          // 对齐截图：铺满画布（ImageFit.Fill），保证截图坐标与设计坐标按比例一一对应。
-          // 之所以用 Fill 而不是 Contain：设计坐标 0..5760 × 0..3240 表示「整屏」，截图也是整屏，
-          // 两者都是对该屏幕的归一化描述，拉伸铺满才能让「截图上的 30% 宽度」与「设计坐标 30%」重合。
-          if (this.bgPixelMap !== undefined) {
-            Image(this.bgPixelMap)
-              .width('100%')
-              .height('100%')
-              .objectFit(ImageFit.Fill)
-              .opacity(this.bgOpacity / 100)
-              .borderRadius($r('app.float.radius_chip'))
-              .draggable(false)
-              .interpolation(ImageInterpolation.High)
-          }
-
-          // 方向盘
-          if (this.mapping.direction !== null) {
-            Text('方向盘')
-              .fontSize(10)
-              .fontColor(Color.White)
-              .padding(6)
-              .backgroundColor('#3388FF')
-              .borderRadius(24)
-              .position({
-                x: this.toVpX(this.mapping.direction.centerX) - 26,
-                y: this.toVpY(this.mapping.direction.centerY) - 26
-              })
-              .onClick(() => {
-                this.selectedUid = EditConst.UID_DIRECTION;
-                this.status = '已选中方向盘';
-                this.touch();
-              })
-          }
-
-          // 摇杆
-          ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
-            Text(`摇杆${motion.motionId}`)
-              .fontSize(10)
-              .fontColor(Color.White)
-              .padding(6)
-              .backgroundColor('#FF9F43')
-              .borderRadius(20)
-              .position({
-                x: this.toVpX(motion.centerX) - 22,
-                y: this.toVpY(motion.centerY) - 22
-              })
-          }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}`)
-
-          // 鼠标视角
-          if (this.mapping.mouse !== null) {
-            Text('视角')
-              .fontSize(10)
-              .fontColor(Color.White)
-              .padding(6)
-              .backgroundColor('#9B59B6')
-              .borderRadius(20)
-              .position({
-                x: this.toVpX(this.mapping.mouse.centerX) - 22,
-                y: this.toVpY(this.mapping.mouse.centerY) - 22
-              })
-          }
-
-          // 控件
-          ForEach(this.mapping.controls, (ctrl: EditControl) => {
-            Column({ space: 1 }) {
-              Text(ctrl.label.length > 0 ? ctrl.label : EditCodec.typeName(ctrl.type))
-                .fontSize(9)
-                .fontColor(Color.White)
-                .maxLines(1)
-              Text(this.keyName(ctrl.keyRaw))
-                .fontSize(8)
-                .fontColor('#DCE9FF')
-                .maxLines(1)
-            }
-            .width(60)
-            .height(40)
-            .justifyContent(FlexAlign.Center)
-            .backgroundColor(this.selectedUid === ctrl.uid ? '#E74C3C' : '#1E64D6')
-            .borderRadius(8)
-            .opacity(this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1)
-            .position({
-              x: this.toVpX(ctrl.x) - 30,
-              y: this.toVpY(ctrl.y) - 20
-            })
-            .onClick(() => {
-              this.selectedUid = ctrl.uid;
-              this.touch();
-            })
-            .gesture(
-              PanGesture({ fingers: 1 })
-                .onActionStart(() => {
-                  const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
-                  this.dragUid = ctrl.uid;
-                  this.dragBaseX = c === null ? 0 : c.x;
-                  this.dragBaseY = c === null ? 0 : c.y;
-                  this.dragLastOffsetX = 0;
-                  this.dragLastOffsetY = 0;
-                })
-                .onActionUpdate((event: GestureEvent) => {
-                  if (this.dragUid !== ctrl.uid) {
-                    return;
-                  }
-                  const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
-                  if (c === null) {
-                    return;
-                  }
-                  // offsetX/offsetY 是「自手势开始」的累计偏移，这里用累计差作为增量
-                  const dx: number = event.offsetX - this.dragLastOffsetX;
-                  const dy: number = event.offsetY - this.dragLastOffsetY;
-                  this.dragLastOffsetX = event.offsetX;
-                  this.dragLastOffsetY = event.offsetY;
-                  c.x = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-                  c.y = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-                  this.touch();
-                })
-            )
-          }, (ctrl: EditControl) => `${ctrl.uid}-${ctrl.x}-${ctrl.y}-${ctrl.keyRaw}-${this.renderTick}`)
-        }
-        .width('100%')
-        .aspectRatio(this.canvasAspect)
-        .onAreaChange((oldArea: Area, newArea: Area) => {
-          this.canvasW = Number(newArea.width);
-          this.canvasH = Number(newArea.height);
-        })
-
-        // 对齐辅助：导入游戏截图后，映射点可以直接对着游戏里的按键位置摆
-        Row({ space: 10 }) {
-          ActionTile({
-            title: this.bgPath.length > 0 ? '换一张截图' : '导入游戏截图',
-            desc: '对着游戏画面摆位置',
-            primary: this.bgPath.length === 0,
-            onTap: (): void => {
-              this.importBackground();
-            }
-          })
-            .layoutWeight(1)
-          if (this.bgPixelMap !== undefined) {
-            ActionTile({
-              title: '清除截图',
-              desc: '只看映射点',
-              onTap: (): void => {
-                this.clearBackground();
-              }
-            })
-              .layoutWeight(1)
-          }
-        }
-        .width('100%')
-
-        if (this.bgPixelMap !== undefined) {
-          Row({ space: 8 }) {
-            Text('截图浓度')
-              .fontSize(10)
-              .fontColor($r('app.color.text_secondary'))
-            Slider({
-              value: this.bgOpacity,
-              min: 10,
-              max: 100,
-              step: 5,
-              style: SliderStyle.OutSet
-            })
-              .layoutWeight(1)
-              .onChange((v: number) => {
-                this.bgOpacity = v;
-                SettingsStore.setEditorBgOpacity(v);
-              })
-            Text(`${Math.round(this.bgOpacity)}%`)
-              .fontSize(10)
-              .fontColor($r('app.color.text_tertiary'))
-              .width(38)
-              .textAlign(TextAlign.End)
-          }
-          .width('100%')
-        }
-
-        Text('提示：位置按游戏画面比例保存，换手机会自动适配。')
-          .fontSize(9)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
+  canvasArea(): void {
+    Stack() {
+      // 底色（没有截图时可见）
+      Column() {
       }
       .width('100%')
+      .height('100%')
+      .backgroundColor('#1A1A1A')
+
+      // 游戏截图铺满整屏（不透明度 100%，与安卓一致：窗口背景就是截图原图）
+      if (this.bgPixelMap !== undefined) {
+        Image(this.bgPixelMap)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Fill)
+          .draggable(false)
+          .interpolation(ImageInterpolation.High)
+      } else {
+        Text('点底部「导入截图」，把游戏的键位设置画面导进来\n然后照着画面把键位拖到对应位置')
+          .fontSize(12)
+          .fontColor('#888888')
+          .textAlign(TextAlign.Center)
+      }
+
+      // 方向盘
+      if (this.mapping.direction !== null) {
+        Text('方向盘')
+          .fontSize(10)
+          .fontColor(Color.White)
+          .padding(6)
+          .backgroundColor('#3388FF')
+          .borderRadius(24)
+          .position({
+            x: this.toVpX(this.mapping.direction.centerX) - 26,
+            y: this.toVpY(this.mapping.direction.centerY) - 26
+          })
+          .onClick(() => {
+            this.selectedUid = EditConst.UID_DIRECTION;
+            this.panelTab = 1;
+            this.touch();
+          })
+      }
+
+      // 摇杆
+      ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
+        Text(`摇杆${motion.motionId}`)
+          .fontSize(10)
+          .fontColor(Color.White)
+          .padding(6)
+          .backgroundColor('#FF9F43')
+          .borderRadius(20)
+          .position({
+            x: this.toVpX(motion.centerX) - 22,
+            y: this.toVpY(motion.centerY) - 22
+          })
+      }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}`)
+
+      // 鼠标视角
+      if (this.mapping.mouse !== null) {
+        Text('视角')
+          .fontSize(10)
+          .fontColor(Color.White)
+          .padding(6)
+          .backgroundColor('#9B59B6')
+          .borderRadius(20)
+          .position({
+            x: this.toVpX(this.mapping.mouse.centerX) - 22,
+            y: this.toVpY(this.mapping.mouse.centerY) - 22
+          })
+      }
+
+      // 控件
+      ForEach(this.mapping.controls, (ctrl: EditControl) => {
+        Column({ space: 1 }) {
+          Text(ctrl.label.length > 0 ? ctrl.label : EditCodec.typeName(ctrl.type))
+            .fontSize(9)
+            .fontColor(Color.White)
+            .maxLines(1)
+          Text(this.keyName(ctrl.keyRaw))
+            .fontSize(8)
+            .fontColor('#DCE9FF')
+            .maxLines(1)
+        }
+        .width(60)
+        .height(40)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(this.selectedUid === ctrl.uid ? '#E74C3C' : '#1E64D6')
+        .borderRadius(8)
+        .opacity(this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1)
+        .position({
+          x: this.toVpX(ctrl.x) - 30,
+          y: this.toVpY(ctrl.y) - 20
+        })
+        .onClick(() => {
+          this.selectedUid = ctrl.uid;
+          this.panelTab = 1;
+          this.touch();
+        })
+        .gesture(
+          PanGesture({ fingers: 1 })
+            .onActionStart(() => {
+              const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
+              this.dragUid = ctrl.uid;
+              this.dragBaseX = c === null ? 0 : c.x;
+              this.dragBaseY = c === null ? 0 : c.y;
+              this.dragLastOffsetX = 0;
+              this.dragLastOffsetY = 0;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.dragUid !== ctrl.uid) {
+                return;
+              }
+              const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
+              if (c === null) {
+                return;
+              }
+              // offsetX/offsetY 是「自手势开始」的累计偏移
+              this.dragLastOffsetX = event.offsetX;
+              this.dragLastOffsetY = event.offsetY;
+              c.x = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+              c.y = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+              this.touch();
+            })
+        )
+      }, (ctrl: EditControl) => `${ctrl.uid}-${ctrl.x}-${ctrl.y}-${ctrl.keyRaw}-${this.renderTick}`)
     }
+    .width('100%')
+    .height('100%')
+    .onAreaChange((oldArea: Area, newArea: Area) => {
+      this.canvasW = Number(newArea.width);
+      this.canvasH = Number(newArea.height);
+    })
   }
 
   // ---------------- 属性面板 ----------------

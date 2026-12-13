@@ -310,3 +310,48 @@
 
 替代做法：画布比例自适应，用户把手机横过来（系统旋转开启时）画布会自动获得更大显示面积。
 **若后续确认只在手机上使用**，可改为进入编辑器时请求横屏（需同步调整 deviceTypes 或接受该告警）。
+---
+
+## 10. 编辑器改为一比一复刻安卓（2026-12-13，用户要求）
+
+用户明确要求「1:1 复刻、不要自己发挥」。以下全部取自反编译资源与源码，不自行设计。
+
+### 10.1 安卓编辑器的真实结构（依据）
+
+| 项 | 依据 | 内容 |
+|---|---|---|
+| 整屏即画布 | `DragViewActivity.java:203/223` | `setContentView(this.d)`（d = DragViewContainer），无标题栏 |
+| 截图作背景 | `DragViewActivity.java:93-97` | 窗口背景 = 截屏 Bitmap |
+| **工具栏布局** | `res/layout-land/keys_map_main_ios_ui.xml` | 横向排列：`dev_denoter`(设备图标) → `add_special_key`(添加按键) → `select_data`(切换数据) → `macro_function`(按键宏) → `more_function`(更多) → `exit_btn`(关闭) |
+| **工具栏位置** | `DragViewContainer.java:525-528` | `FrameLayout.LayoutParams`：`leftMargin=(屏宽-工具栏宽)/2`（水平居中）、`topMargin=100` |
+| 「添加按键」菜单 | `KeysMapToolBar.java:244-261` | 手柄方向键 / 键鼠方向键（按设备类型可能只有一项） |
+| 「更多」菜单 | `KeysMapToolBar.java:174-200` | 保存到外设（子项：A 空间 / M 空间）、重置映射、保存到本地、查看包名比例 |
+| 按键设置 | 各 `DragView*` 子类 + `drag_config_*` 布局 | 点击按键弹出该类型的设置项 |
+
+### 10.2 本实现对照
+
+| 安卓 | 本实现 | 状态 |
+|---|---|---|
+| 全屏无标题栏 | `hideTitleBar(true)` + 整屏 `Stack` | ✅ |
+| 截图铺满背景（100%） | `Image(bgPixelMap)` `ImageFit.Fill`，无不透明度调节 | ✅ |
+| 工具栏六项、顶部居中、距顶 100px | 同次序同位置（实测居中：790–2058，中心 1424 = 屏宽一半） | ✅ |
+| 添加按键菜单（方向键） | `bindMenu`：手柄方向键 / 键鼠方向键 | ✅ |
+| 更多菜单四项 | `bindMenu`：保存到键盘 / 重置映射 / 保存到本地 / 查看包名比例 | ✅ |
+| 关闭 | 关闭按钮 → 退出编辑器 | ✅ |
+| 点击按键弹设置 | 点击按键打开「按键属性」浮层 | ✅（以浮层替代对话框） |
+| 自动截屏 | 相册导入（鸿蒙无法自动截其它应用，见 §1） | ⚠️ 唯一无法复刻项 |
+
+### 10.3 已删除的自创内容（用户指出的「花里胡哨」）
+
+- 「截图浓度」滑杆（安卓截图是原图，无透明度调节）
+- 底部六按钮操作条（安卓只有顶部工具栏）
+- 卡片式布局与提示文案
+
+### 10.4 设备类型调整（为横屏 API 让路）
+
+`module.json5` 的 `deviceTypes` 由 `phone/tablet/2in1` 改为 `phone/tablet`。
+原因：`window.Window.setPreferredOrientation` 在 2in1 上不可用，编译器会告警
+（`This API is unavailable to 2in1`），与「build clean 0 告警」门禁冲突；
+而编辑器必须横屏才能与横屏游戏截图对齐（安卓同为横屏全屏）。
+**取舍**：放弃 2in1/PC 安装能力，换取手机/平板上的正确横屏编辑体验。
+若后续需要 2in1 支持，需另找不触发该告警的横屏方案。
