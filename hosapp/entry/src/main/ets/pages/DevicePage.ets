@@ -209,7 +209,7 @@ export struct DevicePage {
           `${this.snap.connInterval} / ${this.snap.connLatency} / ${this.snap.connTimeout}` })
         InfoRow({ label: '固件镜像', value: this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-' })
         InfoRow({ label: '触摸板模式', value: this.snap.padType < 0 ? '-' : (this.snap.padType === HjPadType.ABSOLUTE ? '绝对' : '相对') })
-        InfoRow({ label: '连接方式', value: this.snap.connectType < 0 ? '-' : (this.snap.connectType === HjConnectType.HID ? 'HID' : 'BLE') })
+        InfoRow({ label: '连接方式', value: this.snap.connectType < 0 ? '-' : (this.snap.connectType === HjConnectType.CONFIG ? '配置中' : '普通键鼠') })
       }
       .width('100%')
     }

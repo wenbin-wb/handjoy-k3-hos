@@ -56,9 +56,16 @@ export enum HjCmd {
 }
 
 /** 连接模式（对应 cmd 221 的 payload 首字节） */
+/**
+ * 连接方式（写入 0xFFF6 的首字节；V1 为命令帧 221 的参数）。
+ * 取值含义依据原版源码，不是命名猜测：
+ * - 0 = HID：App 退到后台时写入（app/a.java:84-89），键盘作为系统键鼠直接操作手机；
+ * - 1 = 配置模式：进入键位编辑界面时写入（drag/DragViewActivity.java:167-169），按键数据上报给 App。
+ * 早先把 0 标成 BLE、1 标成 HID，正好标反，导致键盘一直停在 HID 模式、App 收不到按键。
+ */
 export enum HjConnectType {
-  BLE = 0,
-  HID = 1
+  HID = 0,
+  CONFIG = 1
 }
 
 /** 触摸板工作模式（对应 cmd 190） */

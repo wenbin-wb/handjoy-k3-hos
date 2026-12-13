@@ -15,6 +15,7 @@ import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { XyConfig, XyMotion, XyDirection, XyMouse } from '../protocol/XiaoyaoModel';
 import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
 import { XyConst } from '../common/XyUuids';
+import { HjConnectType } from '../common/HjConst';
 import { EditControl, EditMapping } from '../protocol/EditModel';
 import { EditCodec, EditConst } from '../protocol/EditCodec';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
@@ -120,6 +121,26 @@ export struct EditorPage {
     await this.loadBackground(this.bgPath);
     // 进入即横屏全屏，让横屏游戏截图与画布比例一致
     this.applyOrientation(true);
+    // 进入编辑：把设备切到配置模式（connectType=1），按键数据才会上报给 App。
+    // 依据 drag/DragViewActivity.java:167-169：onStart 里 f.a().a(f.a().f(), 1)
+    await this.enterConfigMode();
+  }
+
+  /** 进入键位编辑：设备切到配置模式（connectType=1），否则键盘停在 HID 模式、App 收不到按键 */
+  private async enterConfigMode(): Promise<void> {
+    if (this.snap.connected) {
+      await this.session.setConnectType(HjConnectType.CONFIG);
+      AppLog.info('xy', '进入编辑：设备切换为配置模式(connectType=1)');
+    }
+  }
+
+  /** 退出键位编辑：设备恢复 HID（connectType=0），键盘继续作为系统键鼠使用。
+   * 依据 drag/DragViewActivity.java:173-179（onStop）与 app/a.java:84-89（退后台写 0） */
+  private async leaveConfigMode(): Promise<void> {
+    if (this.snap.connected) {
+      await this.session.setConnectType(HjConnectType.HID);
+      AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)');
+    }
   }
 
   aboutToDisappear(): void {
@@ -127,6 +148,8 @@ export struct EditorPage {
     this.session.removeListener(this.listener);
     // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
     this.applyOrientation(false);
+    // 退出编辑：设备恢复 HID，键盘继续能操作手机
+    this.leaveConfigMode();
   }
 
   /**
@@ -140,6 +163,14 @@ export struct EditorPage {
         const o: window.Orientation = landscape ? window.Orientation.LANDSCAPE : window.Orientation.UNSPECIFIED;
         win.setPreferredOrientation(o).catch((e: BusinessError) => {
           AppLog.warn('ui', `切换方向失败：code=${e.code} message=${e.message}`);
+        });
+        // 沉浸式全屏：内容铺到状态栏/导航条之下，隐藏这两条系统栏，消除截图上下的黑边。
+        // 原版编辑界面为全屏（DragViewActivity.java:79 setFlags(1024,1024)）。
+        win.setWindowLayoutFullScreen(landscape).catch((e: BusinessError) => {
+          AppLog.warn('ui', `设置沉浸式失败：code=${e.code} message=${e.message}`);
+        });
+        win.setWindowSystemBarEnable(landscape ? [] : ['status', 'navigation']).catch((e: BusinessError) => {
+          AppLog.warn('ui', `设置系统栏失败：code=${e.code} message=${e.message}`);
         });
       }).catch((e: BusinessError) => {
         AppLog.warn('ui', `取窗口失败：code=${e.code} message=${e.message}`);
