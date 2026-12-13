@@ -24,6 +24,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { AppLog } from '../common/AppLog';
+import { RouteName } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
 
@@ -146,6 +147,10 @@ export struct EditorPage {
   /** 面板头部徽标的中心（vp，cfgKeyBadge 的 onAreaChange 实时采集）——飞行动画落点 */
   @State badgeCX: number = 0;
   @State badgeCY: number = 0;
+  /** 物理按下的键码（DragViewItem.b(boolean)：按下 alpha 0.5、抬起恢复，编辑时实时反馈） */
+  @State pressedCodes: Array<number> = [];
+  /** 双指缩放的基准半径（方向盘/摇杆） */
+  private pinchBaseR: number = 0;
   /** 飞行按键的当前中心（vp） */
   @State flyX: number = 0;
   @State flyY: number = 0;
@@ -515,7 +520,8 @@ export struct EditorPage {
           { value: '添加视角（备用入口）', action: (): void => { this.toggleMouse(); } }
         ])
 
-      // 工具栏第 3 项：原版文案为「切换数据」（keys_map_btn_select_data），这里是 A / M 两个存储空间
+      // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版打开数据选择界面——
+      // 这里提供读取 A/M 空间到编辑器与官方预置入口（读取只读不写，M 空间读法与原版一致：直接读）
       Text('切换数据')
         .fontSize(12)
         .fontColor(Color.White)
@@ -524,21 +530,23 @@ export struct EditorPage {
         .borderRadius(8)
         .bindMenu([
           {
-            value: '保存到A空间',
+            value: '读取A空间到编辑器',
             action: (): void => {
-              this.slot = 1;
-              this.mapping.slot = 1;
-              this.status = '当前存储空间：A';
-              this.touch();
+              this.readToEditor(XyConst.SLOT_A);
             }
           },
           {
-            value: '保存到M空间',
+            value: '读取M空间到编辑器',
             action: (): void => {
-              this.slot = 2;
-              this.mapping.slot = 2;
-              this.status = '当前存储空间：M';
-              this.touch();
+              this.readToEditor(XyConst.SLOT_M);
+            }
+          },
+          {
+            value: '官方预置',
+            action: (): void => {
+              if (this.pathStack !== undefined) {
+                this.pathStack.pushPath({ name: RouteName.PRESET });
+              }
             }
           }
         ])
@@ -560,12 +568,23 @@ export struct EditorPage {
         .backgroundColor('#CC333333')
         .borderRadius(8)
         // 「更多」菜单按 KeysMapToolBar.java:174-183 的顺序与文案：
-        //   保存到外设（子项：保存到A空间 / 保存到M空间）、恢复默认、保存到本地、查看包名和分辨率
+        //   保存到外设（原版为子菜单：保存到A空间 / 保存到M空间，这里平铺两项）、
+        //   恢复默认、保存到本地、查看包名和分辨率
         // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
         .bindMenu([
           {
-            value: '保存到外设',
+            value: '保存到A空间',
             action: (): void => {
+              this.slot = 1;
+              this.mapping.slot = 1;
+              this.confirmWrite();
+            }
+          },
+          {
+            value: '保存到M空间',
+            action: (): void => {
+              this.slot = 2;
+              this.mapping.slot = 2;
               this.confirmWrite();
             }
           },
@@ -708,11 +727,11 @@ export struct EditorPage {
             .objectFit(ImageFit.Contain)
             .draggable(false)
         }
-        .width(EditorPage.DOR_SIZE_VP)
-        .height(EditorPage.DOR_SIZE_VP)
+        .width(this.dirSizeVp())
+        .height(this.dirSizeVp())
         .position({
-          x: this.dirCx() - EditorPage.DOR_SIZE_VP / 2,
-          y: this.dirCy() - EditorPage.DOR_SIZE_VP / 2
+          x: this.dirCx() - this.dirSizeVp() / 2,
+          y: this.dirCy() - this.dirSizeVp() / 2
         })
         .onClick(() => {
           this.selectedUid = EditConst.UID_DIRECTION;
@@ -720,49 +739,67 @@ export struct EditorPage {
           this.touch();
         })
         .gesture(
-          PanGesture({ fingers: 1 })
-            .onActionStart(() => {
-              this.dragInProgress = true;
-              if (this.mapping.direction === null) {
-                return;
-              }
-              this.dragUid = EditConst.UID_DIRECTION;
-              this.dragBaseX = this.mapping.direction.centerX;
-              this.dragBaseY = this.mapping.direction.centerY;
-              this.dragLastOffsetX = 0;
-              this.dragLastOffsetY = 0;
-            })
-            .onActionUpdate((event: GestureEvent) => {
-              if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
-                return;
-              }
-              this.dragLastOffsetX = event.offsetX;
-              this.dragLastOffsetY = event.offsetY;
-              this.mapping.direction.centerX =
-                this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-              this.mapping.direction.centerY =
-                this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-              this.touch();
-            })
-            .onActionEnd(() => {
-              this.dragInProgress = false;
-              // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
-              if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
-                return;
-              }
-              const cx: number = this.toVpX(this.mapping.direction.centerX);
-              const cy: number = this.toVpY(this.mapping.direction.centerY);
-              if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
-                cy >= this.delY && cy <= this.delY + this.delH) {
-                this.mapping.direction = null;
-                if (this.selectedUid === EditConst.UID_DIRECTION) {
-                  this.selectedUid = '';
-                  this.panelTab = 0;
+          // 平移与双指缩放并行（安卓：拖动 + 双指放大调半径，drag_view_config_direction_basic_setting
+          // 「方向键，可在映射界面双指放大」；缩放即改 r，视图大小随 r）
+          GestureGroup(GestureMode.Parallel,
+            PanGesture({ fingers: 1 })
+              .onActionStart(() => {
+                this.dragInProgress = true;
+                if (this.mapping.direction === null) {
+                  return;
                 }
+                this.dragUid = EditConst.UID_DIRECTION;
+                this.dragBaseX = this.mapping.direction.centerX;
+                this.dragBaseY = this.mapping.direction.centerY;
+                this.dragLastOffsetX = 0;
+                this.dragLastOffsetY = 0;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
+                  return;
+                }
+                this.dragLastOffsetX = event.offsetX;
+                this.dragLastOffsetY = event.offsetY;
+                this.mapping.direction.centerX =
+                  this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+                this.mapping.direction.centerY =
+                  this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
                 this.touch();
-                this.status = '已删除方向盘';
-              }
-            })
+              })
+              .onActionEnd(() => {
+                this.dragInProgress = false;
+                // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
+                if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
+                  return;
+                }
+                const cx: number = this.toVpX(this.mapping.direction.centerX);
+                const cy: number = this.toVpY(this.mapping.direction.centerY);
+                if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+                  cy >= this.delY && cy <= this.delY + this.delH) {
+                  this.mapping.direction = null;
+                  if (this.selectedUid === EditConst.UID_DIRECTION) {
+                    this.selectedUid = '';
+                    this.panelTab = 0;
+                  }
+                  this.touch();
+                  this.status = '已删除方向盘';
+                }
+              }),
+            PinchGesture({ fingers: 2 })
+              .onActionStart(() => {
+                if (this.mapping.direction !== null) {
+                  this.pinchBaseR = this.mapping.direction.r;
+                }
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                if (this.mapping.direction === null) {
+                  return;
+                }
+                // 缩放改半径（安卓视图尺寸=r*2，捏合缩放即调 r）
+                this.mapping.direction.r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
+                this.touch();
+              })
+          )
         )
       }
 
@@ -783,11 +820,11 @@ export struct EditorPage {
             .objectFit(ImageFit.Contain)
             .draggable(false)
         }
-        .width(EditorPage.MOTION_SIZE_VP)
-        .height(EditorPage.MOTION_SIZE_VP)
+        .width(this.motionSizeVpOf(motion))
+        .height(this.motionSizeVpOf(motion))
         .position({
-          x: this.toVpX(motion.centerX) - EditorPage.MOTION_SIZE_VP / 2,
-          y: this.toVpY(motion.centerY) - EditorPage.MOTION_SIZE_VP / 2
+          x: this.toVpX(motion.centerX) - this.motionSizeVpOf(motion) / 2,
+          y: this.toVpY(motion.centerY) - this.motionSizeVpOf(motion) / 2
         })
         .onClick(() => {
           // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
@@ -797,63 +834,81 @@ export struct EditorPage {
           this.touch();
         })
         .gesture(
-          PanGesture({ fingers: 1 })
-            .onActionStart(() => {
-              this.dragInProgress = true;
-              const ms: Array<XyMotion> = this.mapping.motions;
-              if (idx < 0 || idx >= ms.length) {
-                return;
-              }
-              this.dragUid = EditConst.UID_MOTION;
-              this.motionSel = idx;
-              this.dragBaseX = ms[idx].centerX;
-              this.dragBaseY = ms[idx].centerY;
-              this.dragLastOffsetX = 0;
-              this.dragLastOffsetY = 0;
-            })
-            .onActionUpdate((event: GestureEvent) => {
-              if (this.dragUid !== EditConst.UID_MOTION) {
-                return;
-              }
-              const ms: Array<XyMotion> = this.mapping.motions;
-              if (this.motionSel < 0 || this.motionSel >= ms.length) {
-                return;
-              }
-              this.dragLastOffsetX = event.offsetX;
-              this.dragLastOffsetY = event.offsetY;
-              ms[this.motionSel].centerX =
-                this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-              ms[this.motionSel].centerY =
-                this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-              this.touch();
-            })
-            .onActionEnd(() => {
-              this.dragInProgress = false;
-              // 拖到删除图标（dev_denoter）上松手 = 删除
-              if (this.dragUid !== EditConst.UID_MOTION) {
-                return;
-              }
-              const ms: Array<XyMotion> = this.mapping.motions;
-              if (this.motionSel < 0 || this.motionSel >= ms.length) {
-                return;
-              }
-              const cx: number = this.toVpX(ms[this.motionSel].centerX);
-              const cy: number = this.toVpY(ms[this.motionSel].centerY);
-              if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
-                cy >= this.delY && cy <= this.delY + this.delH) {
-                const rest: Array<XyMotion> = ms.slice(0, this.motionSel).concat(ms.slice(this.motionSel + 1));
-                this.mapping.motions = rest;
-                this.motionSel = 0;
-                if (this.selectedUid === EditConst.UID_MOTION) {
-                  this.selectedUid = '';
-                  this.panelTab = 0;
+          // 平移与双指缩放并行（同方向盘：捏合改 r，视图大小随 r）
+          GestureGroup(GestureMode.Parallel,
+            PanGesture({ fingers: 1 })
+              .onActionStart(() => {
+                this.dragInProgress = true;
+                const ms: Array<XyMotion> = this.mapping.motions;
+                if (idx < 0 || idx >= ms.length) {
+                  return;
                 }
+                this.dragUid = EditConst.UID_MOTION;
+                this.motionSel = idx;
+                this.dragBaseX = ms[idx].centerX;
+                this.dragBaseY = ms[idx].centerY;
+                this.dragLastOffsetX = 0;
+                this.dragLastOffsetY = 0;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                if (this.dragUid !== EditConst.UID_MOTION) {
+                  return;
+                }
+                const ms: Array<XyMotion> = this.mapping.motions;
+                if (this.motionSel < 0 || this.motionSel >= ms.length) {
+                  return;
+                }
+                this.dragLastOffsetX = event.offsetX;
+                this.dragLastOffsetY = event.offsetY;
+                ms[this.motionSel].centerX =
+                  this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+                ms[this.motionSel].centerY =
+                  this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
                 this.touch();
-                this.status = '已删除摇杆';
-              }
-            })
+              })
+              .onActionEnd(() => {
+                this.dragInProgress = false;
+                // 拖到删除图标（dev_denoter）上松手 = 删除
+                if (this.dragUid !== EditConst.UID_MOTION) {
+                  return;
+                }
+                const ms: Array<XyMotion> = this.mapping.motions;
+                if (this.motionSel < 0 || this.motionSel >= ms.length) {
+                  return;
+                }
+                const cx: number = this.toVpX(ms[this.motionSel].centerX);
+                const cy: number = this.toVpY(ms[this.motionSel].centerY);
+                if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+                  cy >= this.delY && cy <= this.delY + this.delH) {
+                  const rest: Array<XyMotion> = ms.slice(0, this.motionSel).concat(ms.slice(this.motionSel + 1));
+                  this.mapping.motions = rest;
+                  this.motionSel = 0;
+                  if (this.selectedUid === EditConst.UID_MOTION) {
+                    this.selectedUid = '';
+                    this.panelTab = 0;
+                  }
+                  this.touch();
+                  this.status = '已删除摇杆';
+                }
+              }),
+            PinchGesture({ fingers: 2 })
+              .onActionStart(() => {
+                const ms: Array<XyMotion> = this.mapping.motions;
+                if (this.motionSel >= 0 && this.motionSel < ms.length) {
+                  this.pinchBaseR = ms[this.motionSel].r;
+                }
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                const ms: Array<XyMotion> = this.mapping.motions;
+                if (this.motionSel < 0 || this.motionSel >= ms.length) {
+                  return;
+                }
+                ms[this.motionSel].r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
+                this.touch();
+              })
+          )
         )
-      }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${this.renderTick}`)
+      }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${motion.r}-${this.renderTick}`)
 
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
       if (this.renderTick >= 0 && this.mapping.mouse !== null) {
@@ -949,7 +1004,9 @@ export struct EditorPage {
         }
         .width(EditorPage.KEY_SIZE_VP)
         .height(EditorPage.KEY_SIZE_VP)
-        .opacity(this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1)
+        // 按下反馈（DragViewItem.b(boolean)：物理按下 alpha 0.5，编辑时实时可见）
+        .opacity(this.pressedCodes.includes(ctrl.keyRaw) ? 0.5 :
+          (this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1))
         .scale({ x: this.selectedUid === ctrl.uid ? 1.15 : 1, y: this.selectedUid === ctrl.uid ? 1.15 : 1 })
         .position({
           x: this.toVpX(ctrl.x) - EditorPage.KEY_SIZE_VP / 2,
@@ -1686,6 +1743,38 @@ export struct EditorPage {
     return m === null || tick < 0 ? 0 : this.toVpY(m.centerY);
   }
 
+  /**
+   * 方向盘/摇杆的显示直径（vp）＝ 2r 按屏幕换算——安卓直接用 r*2px 建视图
+   * （DragViewContainer.java:1326-1331 方向盘、:1414-1422 摇杆；r<=0 回退 55/60dp）。
+   * r 的单位是「短边=screenMin 的屏幕上的 px」→ 直径 vp = 2r/screenMin*画布短边vp。
+   * 读 renderTick：r 的修改不被观察，不读它缩放时尺寸不会变。
+   */
+  private dirSizeVp(): number {
+    const tick: number = this.renderTick;
+    const d: XyDirection | null = this.mapping.direction;
+    if (d === null || tick < 0) {
+      return EditorPage.DOR_SIZE_VP;
+    }
+    const shortVp: number = Math.min(this.canvasW, this.canvasH);
+    if (d.r <= 0 || this.mapping.screenMin <= 0 || shortVp <= 0) {
+      return EditorPage.DOR_SIZE_VP;
+    }
+    return this.clamp(2 * d.r / this.mapping.screenMin * shortVp, 40, 240);
+  }
+
+  /** 摇杆尺寸（按 ForEach 条目自己的 r 取；键函数带 renderTick，条目会整体重建） */
+  private motionSizeVpOf(motion: XyMotion): number {
+    const tick: number = this.renderTick;
+    if (tick < 0) {
+      return EditorPage.MOTION_SIZE_VP;
+    }
+    const shortVp: number = Math.min(this.canvasW, this.canvasH);
+    if (motion.r <= 0 || this.mapping.screenMin <= 0 || shortVp <= 0) {
+      return EditorPage.MOTION_SIZE_VP;
+    }
+    return this.clamp(2 * motion.r / this.mapping.screenMin * shortVp, 40, 240);
+  }
+
   /** 面板徽标的图标（方向盘/摇杆/视角各用自己的图标，与画布外观一致） */
   private badgeIcon(): Resource {
     const tick: number = this.renderTick;
@@ -2019,6 +2108,19 @@ export struct EditorPage {
    *   - 鼠标位移不为 0 → 生成视角（KEY_MOUSE=10003）
    */
   private handleInput(ev: HjInputEvent): void {
+    // 按下态跟踪（DragViewItem.b(boolean)：按下 alpha 0.5 / 抬起恢复）——任何状态下都更新
+    if (ev.kind === HjEventKind.KEY) {
+      const i: number = this.pressedCodes.indexOf(ev.code);
+      if (ev.action === 1 && i < 0) {
+        const pc: Array<number> = this.pressedCodes.slice();
+        pc.push(ev.code);
+        this.pressedCodes = pc;
+      } else if (ev.action === 0 && i >= 0) {
+        const pc: Array<number> = this.pressedCodes.slice();
+        pc.splice(i, 1);
+        this.pressedCodes = pc;
+      }
+    }
     if (ev.kind === HjEventKind.JOYSTICK) {
       // K3（V2）的摇杆帧 0xFFF2 只带一组 X/Y，协议里没有第二个摇杆，所以只对应摇杆 1
       if (this.panelTab !== 1 && (ev.x !== 0 || ev.y !== 0) && this.mapping.motions.length === 0) {
@@ -2142,7 +2244,7 @@ export struct EditorPage {
     const d: XyDirection = new XyDirection();
     d.centerX = 1440;
     d.centerY = 1620;
-    d.r = 160;
+    d.r = 75;
     // 默认方向键取安卓 DragViewConfigDorNormalUtman.java:91-94：上 94 / 下 108 / 左 107 / 右 109
     d.up = 94;
     d.right = 109;
@@ -2158,7 +2260,8 @@ export struct EditorPage {
     m.motionId = this.mapping.motions.length + 1;
     m.centerX = 4320;
     m.centerY = 1620;
-    m.r = 160;
+    // 默认半径 = 安卓新建摇杆视图 60dp（MotionBean r=半宽；换算到 1080 短边域 ≈ 82）
+    m.r = 82;
     m.lockRun = 0;
     // 用新数组替换而不是原地 push：原地 push 不会触发 ArkUI 对 @State 的重绘，摇杆不会出现在画布上
     const ms: Array<XyMotion> = this.mapping.motions.slice();
@@ -2313,6 +2416,59 @@ export struct EditorPage {
       this.status = `读取失败（错误码 ${(e as BusinessError).code}）`;
     }
     this.busy = false;
+  }
+
+  /**
+   * 读取键盘 A/M 空间到编辑器（原版「切换数据」的数据加载；只读不写）。
+   * 读法与原版一致（M 空间直接读，不写 0x2001）；读到的包先做完整性校验，
+   * 通过才解码进编辑器，同时备份到本机（写前有备份可用）。
+   */
+  private async readToEditor(slot: number): Promise<void> {
+    if (!this.snap.connected || !this.snap.xyAvailable) {
+      this.status = '未连接或设备不支持逍遥模式';
+      return;
+    }
+    this.status = '正在读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间…';
+    try {
+      const bytes: Uint8Array = await this.session.readDeviceMap(slot);
+      if (bytes.length === 0) {
+        this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间是空的（键盘没有返回数据）';
+        return;
+      }
+      // 完整性校验（包头魔数 02 01 / 结构 / 流长），与原版包头 41 字节结构一致
+      if (bytes.length < XyConst.MIN_BLOB || bytes[0] !== 0x02 || bytes[1] !== 0x01 ||
+        bytes[2] !== 0x02 || bytes[4] !== 0x02) {
+        this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间数据不完整（' + bytes.length + ' 字节），未载入';
+        return;
+      }
+      const streamLen: number = (bytes[39] & 0xFF) | ((bytes[40] & 0xFF) << 8);
+      if (streamLen !== bytes.length - 41) {
+        this.status = '包头声明长度 ' + streamLen + ' ≠ 实际 ' + (bytes.length - 41) + '，未载入';
+        return;
+      }
+      // 备份到本机（十六进制，写前可回滚）
+      let hex: string = '';
+      for (let i = 0; i < bytes.length; i++) {
+        const h: string = bytes[i].toString(16).toUpperCase();
+        hex += (h.length < 2 ? '0' + h : h) + (i === bytes.length - 1 ? '' : ' ');
+      }
+      SettingsStore.setXyBackup(slot, hex);
+      // 解码进编辑器
+      const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
+      this.mapping = EditCodec.fromXy(cfg, this.mapping.screenMin);
+      this.slot = slot;
+      this.mapping.slot = slot;
+      this.selectedUid = '';
+      this.panelTab = 0;
+      this.touch();
+      this.status = '已读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间：' + cfg.keys.length + ' 个控件' +
+        (cfg.direction !== null ? ' + 方向盘' : '') + '，已备份到手机';
+      AppLog.info('xy', `读取槽位 ${slot} 进编辑器成功 ${bytes.length} 字节`);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      this.status = '读取失败：' + err.code + ' ' + err.message;
+      AppLog.warn('xy', `读取槽位 ${slot} 失败：${err.code} ${err.message}`);
+    }
   }
 
   private doSave(): void {

@@ -9,7 +9,7 @@ import { ConfigurationConstant } from '@kit.AbilityKit';
 import { HjSession } from '../ble/HjSession';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
-import { AppConst } from '../common/AppConst';
+import { AppConst, RouteName } from '../common/AppConst';
 import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, ActionTile, StatusChip } from '../view/Widgets';
@@ -24,6 +24,7 @@ export struct SettingsPage {
   @State layoutOverride: number = -1;
   /** 专业模式开关（与快照里的 developerMode 同源，进页面时读取一次） */
   @State developerMode: boolean = false;
+  private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -61,6 +62,9 @@ export struct SettingsPage {
       .align(Alignment.Top)
     }
     .title($r('app.string.nav_settings'))
+    .onReady((ctx: NavDestinationContext) => {
+      this.pathStack = ctx.pathStack;
+    })
     .backgroundColor($r('app.color.bg_page'))
   }
 
@@ -235,6 +239,17 @@ export struct SettingsPage {
         .padding({ top: 4, bottom: 4 })
 
         if (this.developerMode) {
+          Divider().color($r('app.color.divider'))
+          // 诊断页入口（原首页「我要…」的排障入口收编到这里，仅专业模式可见）
+          ActionTile({
+            title: '诊断',
+            desc: '检查功能、导出日志',
+            onTap: (): void => {
+              if (this.pathStack !== undefined) {
+                this.pathStack.pushPath({ name: RouteName.DIAGNOSE });
+              }
+            }
+          })
           Divider().color($r('app.color.divider'))
           Text('强制布局档位（用于在单一设备上验证手机/平板/2in1 版式；选择会保存，重启后仍生效）')
             .fontSize(10)

@@ -17,7 +17,6 @@ import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/
 import { DevicePage } from './DevicePage';
 import { InputPage } from './InputPage';
 import { PresetPage } from './PresetPage';
-import { MappingPage } from './MappingPage';
 import { EditorPage } from './EditorPage';
 import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
@@ -108,8 +107,6 @@ struct Index {
       InputPage()
     } else if (name === RouteName.PRESET) {
       PresetPage()
-    } else if (name === RouteName.MAPPING) {
-      MappingPage()
     } else if (name === RouteName.EDITOR) {
       EditorPage()
     } else if (name === RouteName.DIAGNOSE) {
@@ -140,7 +137,7 @@ struct Index {
     .backgroundColor($r('app.color.bg_page'))
   }
 
-  // ---------------- 首页 ----------------
+  // ---------------- 首页（对齐安卓 DeviceSelectActivity：标题 + 设备列表，连接后进键位设置） ----------------
 
   @Builder
   homeContent(): void {
@@ -148,13 +145,40 @@ struct Index {
       this.header()
       Scroll() {
         Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.connectionCard()
-          this.quickEntryCard()
+          // 安卓主界面只有一条标题（device_select_title：「请选择您当前使用的设备」）
+          Text('请选择您当前使用的设备')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+
+          // 未连接：连接操作 + 权限 + 状态
+          if (!this.snap.connected) {
+            this.connectCard()
+          }
+          // 扫描结果（安卓主界面主体就是设备列表）
           if (this.scanItems.length > 0 && !this.snap.connected) {
             this.scanCard()
           }
-          this.capabilityCard()
-          this.hintCard()
+          // 已连接：设备 + 大入口「键位设置」+ 次级入口（安卓连接后即进键位设置）
+          if (this.snap.connected) {
+            this.connectedCard()
+          }
+          if (this.snap.statusText.length > 0) {
+            Text(this.snap.statusText)
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_tertiary'))
+              .width('100%')
+          }
+          if (this.snap.errorText.length > 0) {
+            Text(this.snap.errorText)
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.danger'))
+              .width('100%')
+              .padding(8)
+              .backgroundColor($r('app.color.chip_bg'))
+              .borderRadius($r('app.float.radius_chip'))
+          }
         }
         .width('100%')
         .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
@@ -213,35 +237,15 @@ struct Index {
   }
 
   @Builder
-  connectionCard(): void {
-    SectionCard({ title: '连接状态' }) {
+  connectCard(): void {
+    SectionCard({ title: '连接' }) {
       Column({ space: 10 }) {
-        Row() {
-          Column({ space: 3 }) {
-            Text(this.snap.connected ? (this.snap.deviceName.length > 0 ? this.snap.deviceName : 'HandJoy 设备') : '未连接设备')
-              .fontSize(16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_primary'))
-            Text(this.snap.connected
-              ? `信号 ${this.snap.rssi} dBm`
-              : '连上后可以看设备信息、试试按键、配置映射')
-              .fontSize($r('app.float.font_caption'))
-              .fontColor($r('app.color.text_tertiary'))
-          }
-          .alignItems(HorizontalAlign.Start)
-          Blank()
-          if (this.snap.connected) {
-            StatusChip({ text: this.snap.protoText(), kind: 4 })
-          }
-        }
-        .width('100%')
-
         Row({ space: 10 }) {
           ActionTile({
             title: this.snap.scanning ? '停止扫描' : '扫描设备',
             desc: this.snap.scanning ? '正在搜索附近的键盘'
               : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限'),
-            primary: !this.snap.connected,
+            primary: true,
             isEnabled: this.snap.scanning || this.permState === PermState.GRANTED,
             onTap: (): void => {
               if (this.snap.scanning) {
@@ -257,15 +261,11 @@ struct Index {
           })
             .layoutWeight(1)
           ActionTile({
-            title: this.snap.connected ? '断开连接' : '自动重连',
-            desc: this.snap.connected ? '释放当前连接' : (this.snap.deviceId.length > 0 ? '重连上次设备' : '暂无上次设备'),
-            isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
+            title: '自动重连',
+            desc: this.snap.deviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
+            isEnabled: this.snap.deviceId.length > 0,
             onTap: (): void => {
-              if (this.snap.connected) {
-                this.session.disconnect();
-              } else if (this.snap.deviceId.length > 0) {
-                this.session.connect(this.snap.deviceId, this.snap.deviceName);
-              }
+              this.session.connect(this.snap.deviceId, this.snap.deviceName);
             }
           })
             .layoutWeight(1)
@@ -290,99 +290,69 @@ struct Index {
             .accessibilityText('申请或重新申请蓝牙权限')
         }
         .width('100%')
-
-        if (this.snap.statusText.length > 0) {
-          Text(this.snap.statusText)
-            .fontSize($r('app.float.font_caption'))
-            .fontColor($r('app.color.text_tertiary'))
-            .width('100%')
-        }
-        if (this.snap.errorText.length > 0) {
-          Text(this.snap.errorText)
-            .fontSize($r('app.float.font_caption'))
-            .fontColor($r('app.color.danger'))
-            .width('100%')
-            .padding(8)
-            .backgroundColor($r('app.color.chip_bg'))
-            .borderRadius($r('app.float.radius_chip'))
-        }
       }
       .width('100%')
     }
   }
 
   @Builder
-  quickEntryCard(): void {
-    // 按「玩家想做什么」组织，而不是按模块平铺：
-    // 最常用的是「调按键位置」，放主位；其次是换预设、查按键反应；读写备份/设备信息/诊断收在「更多」。
-    SectionCard({ title: '我要…' }) {
+  connectedCard(): void {
+    SectionCard({ title: '已连接' }) {
       Column({ space: 10 }) {
-        ActionTile({
-          title: '调按键位置',
-          desc: '导入游戏截图，对着画面摆键位，再存进键盘',
-          primary: true,
-          onTap: (): void => {
-            this.pathStack.pushPath({ name: RouteName.EDITOR });
+        Row() {
+          Column({ space: 3 }) {
+            Text(this.snap.deviceName.length > 0 ? this.snap.deviceName : 'HandJoy 设备')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+            Text(`信号 ${this.snap.rssi} dBm`)
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_tertiary'))
           }
-        })
+          .alignItems(HorizontalAlign.Start)
+          Blank()
+          StatusChip({ text: this.snap.protoText(), kind: 4 })
+          Text('断开')
+            .fontSize(12)
+            .fontColor($r('app.color.danger'))
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.session.disconnect();
+            })
+            .accessibilityText('断开连接')
+        }
+        .width('100%')
+
+        // 连接后的主入口：键位设置（安卓连接后即进键位编辑）
+        Button('键位设置')
           .width('100%')
+          .height(44)
+          .fontSize(15)
+          .backgroundColor($r('app.color.brand'))
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.pathStack.pushPath({ name: RouteName.EDITOR });
+          })
 
         Row({ space: 10 }) {
           ActionTile({
-            title: '用官方预设',
-            desc: '现成的键位方案，直接存',
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.PRESET });
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '检查按键反应',
+            title: '设备测试',
             desc: '按一下，看有没有反应',
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.INPUT });
             }
           })
             .layoutWeight(1)
+          ActionTile({
+            title: '设备详情',
+            desc: '型号、固件、序列号',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.DEVICE });
+            }
+          })
+            .layoutWeight(1)
         }
-        .width('100%')
-
-        Divider().color($r('app.color.divider'))
-
-        Grid() {
-          GridItem() {
-            ActionTile({
-              title: '键盘设置与备份',
-              desc: '读取 / 保存 / 备份映射',
-              onTap: (): void => {
-                this.pathStack.pushPath({ name: RouteName.MAPPING });
-              }
-            })
-          }
-
-          GridItem() {
-            ActionTile({
-              title: '设备详情',
-              desc: '型号、固件、序列号',
-              onTap: (): void => {
-                this.pathStack.pushPath({ name: RouteName.DEVICE });
-              }
-            })
-          }
-
-          GridItem() {
-            ActionTile({
-              title: '诊断',
-              desc: '检查功能、导出日志',
-              onTap: (): void => {
-                this.pathStack.pushPath({ name: RouteName.DIAGNOSE });
-              }
-            })
-          }
-        }
-        .columnsTemplate(this.tier === ScreenTier.COMPACT ? '1fr 1fr' : '1fr 1fr 1fr')
-        .columnsGap(10)
-        .rowsGap(10)
         .width('100%')
       }
       .width('100%')
@@ -424,49 +394,6 @@ struct Index {
         }, (item: HjScanItem) => item.deviceId)
       }
       .width('100%')
-    }
-  }
-
-  @Builder
-  capabilityCard(): void {
-    SectionCard({ title: '当前设备能力' }) {
-      Column({ space: 6 }) {
-        InfoRow({ label: '设备型号', value: this.snap.capability.label })
-        InfoRow({ label: this.snap.developerMode ? '协议代际' : '设备版本', value: this.snap.protoText() })
-        InfoRow({ label: '触摸板模式', value: this.snap.capability.supportsPadType ? '支持' : '不支持' })
-        InfoRow({ label: '键位槽', value: this.snap.capability.supportsKeymapSlot ? '支持' : '不支持' })
-        InfoRow({ label: '切换键盘/鼠标模式', value: this.snap.capability.supportsConnectType ? '支持' : '不支持' })
-        if (this.snap.capability.note.length > 0) {
-          Text(this.snap.capability.note)
-            .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
-            .width('100%')
-        }
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  hintCard(): void {
-    SectionCard({ title: '如何让键盘恢复可用' }) {
-      Column({ space: 6 }) {
-        Text('1. 连接设备后，在「设备」页点「切换为 HID 模式」；')
-          .fontSize($r('app.float.font_body'))
-          .fontColor($r('app.color.text_secondary'))
-        Text('2. 断开连接，到 系统设置 → 蓝牙 配对设备；')
-          .fontSize($r('app.float.font_body'))
-          .fontColor($r('app.color.text_secondary'))
-        Text('3. 配对后即为标准蓝牙键盘/鼠标，可输入文字与操作界面。')
-          .fontSize($r('app.float.font_body'))
-          .fontColor($r('app.color.text_secondary'))
-        Text('说明：鸿蒙不允许第三方应用把触摸注入其它应用，因此原安卓版的「按键映射成游戏触摸」无法在手机端复刻。')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
-          .margin({ top: 4 })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
     }
   }
 
