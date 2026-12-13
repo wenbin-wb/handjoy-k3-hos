@@ -45,6 +45,14 @@ export struct EditorPage {
   @State selectedUid: string = '';
   @State canvasW: number = 320;
   @State canvasH: number = 180;
+  /**
+   * 画布宽高比 = 真实屏幕横屏比例（如 2848:1276 ≈ 2.23）。
+   * 不能固定 16:9：设计坐标 5760×3240 只是「名义」比例，真机是 20:9 左右；
+   * 已用真机回读映射 + 游戏截图逐点叠图验证（docs/13 §8）：按轴等比换算才对得上，
+   * 因此画布必须跟屏幕同比例，映射点才会落在游戏真实按钮位置上。
+   * 原版安卓同理：DragViewContainer 用 getMeasuredWidth()/getMeasuredHeight()（全屏横屏即实际屏幕）。
+   */
+  @State canvasAspect: number = 2.23;
   @State capturing: boolean = false;
   @State status: string = '';
   @State savedList: Array<EditedMappingMeta> = [];
@@ -96,6 +104,22 @@ export struct EditorPage {
     this.bgOpacity = SettingsStore.getEditorBgOpacity();
     this.bgPath = SettingsStore.getEditorBgUri();
     await this.loadBackground(this.bgPath);
+    // 画布按真实屏幕比例自适应（对齐原版：画布 = 实际屏幕尺寸，而非固定 16:9）
+    this.refreshCanvasAspect();
+  }
+
+  /** 读真实显示尺寸算出横屏宽高比（长边/短边），供画布自适应 */
+  private refreshCanvasAspect(): void {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      const longSide: number = Math.max(d.width, d.height);
+      const shortSide: number = Math.min(d.width, d.height);
+      if (shortSide > 0) {
+        this.canvasAspect = longSide / shortSide;
+      }
+    } catch (e) {
+      AppLog.warn('ui', '读取屏幕尺寸失败，画布沿用默认比例');
+    }
   }
 
   /** 背景图沙箱路径（固定文件名，覆盖式保存，不占空间） */
@@ -108,7 +132,7 @@ export struct EditorPage {
     }
   }
 
-  /** 从沙箱文件加载背景为 PixelMap；失败则清空状态并记录原因 */
+  /** 从沙箱文件加载背景为 PixelMap；失败则清空状态并记录原因（不静默） */
   private async loadBackground(path: string): Promise<void> {
     if (path.length === 0) {
       this.bgPixelMap = undefined;
@@ -187,7 +211,6 @@ export struct EditorPage {
     this.bgPath = '';
     this.bgPixelMap = undefined;
     SettingsStore.setEditorBgUri('');
-    // 同时删掉沙箱里的旧图，避免残留
     const p: string = this.bgFilePath();
     if (p.length > 0) {
       try {
@@ -197,10 +220,6 @@ export struct EditorPage {
       }
     }
     this.status = '已清除对齐截图';
-  }
-
-  aboutToDisappear(): void {
-    this.session.removeListener(this.listener);
   }
 
   private static buildTypes(): Array<TypeOption> {
@@ -251,89 +270,109 @@ export struct EditorPage {
   toolbarCard(): void {
     SectionCard({ title: '映射编辑器', subtitle: EditCodec.summary(this.mapping) }) {
       Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          ActionTile({
-            title: '新建空白',
-            desc: '从零开始',
-            onTap: (): void => {
-              this.mapping = EditCodec.blank();
-              this.selectedUid = '';
-              this.touch();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: this.presetNames.length > 0 ? `预置：${this.presetNames[Math.max(0, this.presetIndex)]}` : '无预置',
-            desc: '点按切换，再点「导入」',
-            onTap: (): void => {
-              if (this.presetNames.length > 0) {
-                this.presetIndex = (this.presetIndex + 1) % this.presetNames.length;
-                this.status = `已选择预置：${this.presetNames[this.presetIndex]}`;
+        // 按钮自适应换行：窄屏 2 列、宽屏 4 列（原先固定 4 个一排，手机竖屏会把文字挤成两行截断）
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+          Column() {
+            ActionTile({
+              title: '新建空白',
+              desc: '从零开始',
+              onTap: (): void => {
+                this.mapping = EditCodec.blank();
+                this.selectedUid = '';
+                this.touch();
               }
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '导入预置',
-            desc: '作为起点编辑',
-            isEnabled: this.presetIndex >= 0,
-            onTap: (): void => {
-              this.importPreset();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '从键盘读取',
-            desc: '读 A 或 M 空间来编辑',
-            isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
-            onTap: (): void => {
-              this.importFromDevice();
-            }
-          })
-            .layoutWeight(1)
-        }
-        .width('100%')
+            })
+          }
+          .width(this.tileWidth())
 
-        Row({ space: 10 }) {
-          ActionTile({
-            title: '保存到键盘',
-            desc: this.canWrite() ? '把当前映射存进键盘' : '先修正下面的问题',
-            primary: true,
-            isEnabled: this.canWrite() && !this.busy,
-            onTap: (): void => {
-              this.confirmWrite();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '校验',
-            desc: '检查有没有填错的地方',
-            onTap: (): void => {
-              this.doValidate();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '添加控件',
-            desc: '在画布中心新增',
-            onTap: (): void => {
-              const c: EditControl = EditCodec.addControl(this.mapping, 1, 2880, 1620);
-              this.selectedUid = c.uid;
-              this.touch();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '切换空间',
-            desc: this.slot === 1 ? '当前 A 空间' : '当前 M 空间',
-            onTap: (): void => {
-              this.slot = this.slot === 1 ? 2 : 1;
-              this.mapping.slot = this.slot;
-              this.status = `保存到：${this.slot === 1 ? 'A' : 'M'} 空间`;
-              this.touch();
-            }
-          })
-            .layoutWeight(1)
+          Column() {
+            ActionTile({
+              title: this.presetNames.length > 0 ? `预置：${this.presetNames[Math.max(0, this.presetIndex)]}` : '无预置',
+              desc: '点按切换，再点「导入」',
+              onTap: (): void => {
+                if (this.presetNames.length > 0) {
+                  this.presetIndex = (this.presetIndex + 1) % this.presetNames.length;
+                  this.status = `已选择预置：${this.presetNames[this.presetIndex]}`;
+                }
+              }
+            })
+          }
+          .width(this.tileWidth())
+
+          Column() {
+            ActionTile({
+              title: '导入预置',
+              desc: '作为起点编辑',
+              isEnabled: this.presetIndex >= 0,
+              onTap: (): void => {
+                this.importPreset();
+              }
+            })
+          }
+          .width(this.tileWidth())
+
+          Column() {
+            ActionTile({
+              title: '从键盘读取',
+              desc: '读 A 或 M 空间来编辑',
+              isEnabled: this.snap.connected && this.snap.xyAvailable && !this.busy,
+              onTap: (): void => {
+                this.importFromDevice();
+              }
+            })
+          }
+          .width(this.tileWidth())
+
+          Column() {
+            ActionTile({
+              title: '保存到键盘',
+              desc: this.canWrite() ? '把当前映射存进键盘' : '先修正下面的问题',
+              primary: true,
+              isEnabled: this.canWrite() && !this.busy,
+              onTap: (): void => {
+                this.confirmWrite();
+              }
+            })
+          }
+          .width(this.tileWidth())
+
+          Column() {
+            ActionTile({
+              title: '校验',
+              desc: '检查有没有填错的地方',
+              onTap: (): void => {
+                this.doValidate();
+              }
+            })
+          }
+          .width(this.tileWidth())
+
+          Column() {
+            ActionTile({
+              title: '添加控件',
+              desc: '在画布中心新增',
+              onTap: (): void => {
+                const c: EditControl = EditCodec.addControl(this.mapping, 1, 2880, 1620);
+                this.selectedUid = c.uid;
+                this.touch();
+              }
+            })
+          }
+          .width(this.tileWidth())
+
+          Column() {
+            ActionTile({
+              title: '切换空间',
+              desc: this.slot === 1 ? '当前 A 空间' : '当前 M 空间',
+              onTap: (): void => {
+                this.slot = this.slot === 1 ? 2 : 1;
+                this.mapping.slot = this.slot;
+                this.status = `保存到：${this.slot === 1 ? 'A' : 'M'} 空间`;
+                this.touch();
+              }
+            })
+          }
+          .width(this.tileWidth())
         }
         .width('100%')
 
@@ -352,6 +391,11 @@ export struct EditorPage {
       }
       .width('100%')
     }
+  }
+
+  /** 工具栏按钮宽度：窄屏两列、宽屏四列（留出间距余量） */
+  private tileWidth(): string {
+    return this.tier === ScreenTier.COMPACT ? '48.5%' : '23.5%';
   }
 
   // ---------------- 画布 ----------------
@@ -488,7 +532,7 @@ export struct EditorPage {
           }, (ctrl: EditControl) => `${ctrl.uid}-${ctrl.x}-${ctrl.y}-${ctrl.keyRaw}-${this.renderTick}`)
         }
         .width('100%')
-        .aspectRatio(EditorPage.DESIGN_W / EditorPage.DESIGN_H)
+        .aspectRatio(this.canvasAspect)
         .onAreaChange((oldArea: Area, newArea: Area) => {
           this.canvasW = Number(newArea.width);
           this.canvasH = Number(newArea.height);
