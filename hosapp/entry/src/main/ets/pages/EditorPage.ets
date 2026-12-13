@@ -28,6 +28,25 @@ import { RouteName } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
 
+/** 画布上的子触点：分身模式的分身点 / 一键两击的「松开点」（蓝） */
+class SubPoint {
+  uid: string = '';
+  ctrlUid: string = '';
+  blue: boolean = false;
+  idx: number = 0;
+  x: number = 0;
+  y: number = 0;
+
+  constructor(uid: string, ctrlUid: string, blue: boolean, idx: number, x: number, y: number) {
+    this.uid = uid;
+    this.ctrlUid = ctrlUid;
+    this.blue = blue;
+    this.idx = idx;
+    this.x = x;
+    this.y = y;
+  }
+}
+
 /** 设置面板左栏的一行设置项（对应安卓 drag_config_item_view.xml 的 40dp 行） */
 class CfgItem {
   key: string = '';
@@ -198,6 +217,8 @@ export struct EditorPage {
   private static readonly DOR_SIZE_VP: number = 55;
   private static readonly MOUSE_SIZE_VP: number = 55;
   private static readonly MOTION_SIZE_VP: number = 60;
+  /** 画布子触点（分身点/松开点）的直径（vp） */
+  private static readonly SUB_POINT_VP: number = 24;
   private static readonly DESIGN_W: number = 5760;
   private static readonly DESIGN_H: number = 3240;
 
@@ -634,6 +655,63 @@ export struct EditorPage {
     .borderRadius(10)
   }
 
+  /**
+   * 子触点扁平视图：分身点（type 8 的 points，绿点带序号）+ 一键两击的松开点（type 10 的
+   * endX/endY，蓝点）。读 renderTick：points/endX 的修改不被 ArkUI 观察。
+   */
+  private subPoints(): Array<SubPoint> {
+    const tick: number = this.renderTick;
+    const out: Array<SubPoint> = [];
+    if (tick < 0) {
+      return out;
+    }
+    const cs: Array<EditControl> = this.mapping.controls;
+    for (let i = 0; i < cs.length; i++) {
+      const c: EditControl = cs[i];
+      if (c.type === 8) {
+        for (let j = 0; j < c.points.length; j++) {
+          out.push(new SubPoint('p-' + c.uid + '-' + j, c.uid, false, j + 1, c.points[j].x, c.points[j].y));
+        }
+      } else if (c.type === 10 && c.endX > 0) {
+        out.push(new SubPoint('e-' + c.uid, c.uid, true, 2, c.endX, c.endY));
+      }
+    }
+    return out;
+  }
+
+  private writeSubPoint(sp: SubPoint, nx: number, ny: number): void {
+    const c: EditControl | null = EditCodec.findControl(this.mapping, sp.ctrlUid);
+    if (c === null) {
+      return;
+    }
+    if (sp.blue) {
+      c.endX = nx;
+      c.endY = ny;
+      return;
+    }
+    const j: number = parseInt(sp.uid.substring(sp.uid.lastIndexOf('-') + 1), 10);
+    if (j >= 0 && j < c.points.length) {
+      c.points[j].x = nx;
+      c.points[j].y = ny;
+    }
+  }
+
+  /** 点分身点删除（DOC_OF_KEY_DIVIDE「点击分身即可删除分身」） */
+  private removeSubPoint(sp: SubPoint): void {
+    const c: EditControl | null = EditCodec.findControl(this.mapping, sp.ctrlUid);
+    if (c === null) {
+      return;
+    }
+    const j: number = parseInt(sp.uid.substring(sp.uid.lastIndexOf('-') + 1), 10);
+    if (j < 0 || j >= c.points.length) {
+      return;
+    }
+    const rest: Array<XyPoint> = c.points.slice(0, j).concat(c.points.slice(j + 1));
+    c.points = rest;
+    this.touch();
+    this.status = '已删除分身 ' + (j + 1) + '（剩 ' + rest.length + ' 个）';
+  }
+
   /** 「切换数据」的菜单（原版 DragViewLoadContainer：布局文件列表 + 载入；此处含读取外设与存档） */
   private switchDataMenu(): Array<MenuElement> {
     const list: Array<MenuElement> = [];
@@ -933,6 +1011,57 @@ export struct EditorPage {
           )
         )
       }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${motion.r}-${this.renderTick}`)
+
+      // ---- 子触点：分身模式的分身点（points[]）与一键两击的「松开点」（endX/endY）----
+      // 编码器写这两个数据（acd.java:186-207 点记录 / :164-173 双点），画布上必须可拖。
+      // 分身点按安卓文档「点击分身即可删除分身」（DOC_OF_KEY_DIVIDE）：点一下删一个；
+      // 一键两击的松开点为蓝色（安卓：按红区、松蓝区），拖动改 endX/endY。
+      ForEach(this.subPoints(), (sp: SubPoint) => {
+        Stack({ alignContent: Alignment.Center }) {
+          Circle()
+            .width(24)
+            .height(24)
+            .fill(sp.blue ? '#662E86FF' : '#6627AE60')
+            .stroke(sp.blue ? Color.Blue : Color.Green)
+            .strokeWidth(1.5)
+          Text(sp.idx.toString())
+            .fontSize(10)
+            .fontColor(Color.White)
+            .fontWeight(FontWeight.Bold)
+        }
+        .width(EditorPage.SUB_POINT_VP)
+        .height(EditorPage.SUB_POINT_VP)
+        .position({
+          x: this.toVpX(sp.x) - EditorPage.SUB_POINT_VP / 2,
+          y: this.toVpY(sp.y) - EditorPage.SUB_POINT_VP / 2
+        })
+        .gesture(
+          PanGesture({ fingers: 1 })
+            .onActionStart(() => {
+              this.dragUid = sp.uid;
+              this.dragBaseX = sp.x;
+              this.dragBaseY = sp.y;
+              this.dragLastOffsetX = 0;
+              this.dragLastOffsetY = 0;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.dragUid !== sp.uid) {
+                return;
+              }
+              const nx: number = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+              const ny: number = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+              this.writeSubPoint(sp, nx, ny);
+              this.touch();
+            })
+        )
+        .onClick(() => {
+          // 分身点：点击删除（DOC_OF_KEY_DIVIDE）；一键两击的松开点不可点删（拖回主键附近或拖出画面无效）
+          if (sp.blue) {
+            return;
+          }
+          this.removeSubPoint(sp);
+        })
+      }, (sp: SubPoint) => `${sp.uid}-${sp.x}-${sp.y}-${this.renderTick}`)
 
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
       if (this.renderTick >= 0 && this.mapping.mouse !== null) {
@@ -1700,9 +1829,30 @@ export struct EditorPage {
     }
     if (idx >= 0 && idx < types.length) {
       c.type = types[idx];
+      // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.j()/d(int) 的行为）
+      if (c.type === 8 && c.points.length < 2) {
+        this.initDividePoints(c, 2);
+      }
+      // 切到一键两击：第二触点（松开点）默认在主键右侧 400 设计像素处
+      if (c.type === 10 && c.endX <= 0) {
+        c.endX = this.clamp(c.x + 400, 0, EditorPage.DESIGN_W);
+        c.endY = c.y;
+      }
       this.touch();
       this.status = '已切换为：' + items[idx].label;
     }
+  }
+
+  /** 用主键坐标生成分身点（不足时补齐；同 DivideUtman.d(int) 增加分支） */
+  private initDividePoints(c: EditControl, count: number): void {
+    const pts: Array<XyPoint> = c.points.slice();
+    while (pts.length < count) {
+      const p: XyPoint = new XyPoint();
+      p.x = c.x;
+      p.y = c.y;
+      pts.push(p);
+    }
+    c.points = pts;
   }
 
   /** 类型名（原版 drag_config_state）：与功能名一致 */
