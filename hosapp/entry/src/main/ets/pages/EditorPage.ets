@@ -1146,11 +1146,15 @@ export struct EditorPage {
     const d: XyDirection = this.mapping.direction;
     // 原版：不能与其它方向键/静步键相同（key_setting_desc_as_dor_*）
     const used: Array<number> = [d.up, d.right, d.down, d.left, d.walkKey];
+    let dup: boolean = false;
     for (let i = 0; i < used.length; i++) {
       if (used[i] === code) {
-        this.status = '此键已经被设置为其它方向键，请重新设置';
-        return;
+        dup = true;
       }
+    }
+    if (dup) {
+      this.status = '此键已经被设置为其它方向键，请重新设置';
+      return;
     }
     if (this.dirCaptureSlot === 0) {
       d.up = code;
