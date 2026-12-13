@@ -243,31 +243,52 @@ export struct DevicePage {
         }
         .width('100%')
 
-        Row({ space: 10 }) {
-          ActionTile({
-            title: '查看连接参数',
-            desc: '刷新连接的详细参数',
-            isEnabled: this.snap.connected,
-            onTap: (): void => {
-              this.session.refreshInfo();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: this.snap.connected ? '断开连接' : '重新连接',
-            desc: this.snap.connected ? '断开与键盘的连接' : '连接上次用的键盘',
-            isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
-            onTap: (): void => {
-              if (this.snap.connected) {
-                this.session.disconnect();
-              } else {
-                this.session.connect(this.snap.deviceId, this.snap.deviceName);
+        // 查看连接参数是排障件，仅专业模式显示（减少普通玩家的干扰项）；
+        // 断开/重连保留为常显
+        if (this.snap.developerMode) {
+          Row({ space: 10 }) {
+            ActionTile({
+              title: '查看连接参数',
+              desc: '刷新连接的详细参数',
+              isEnabled: this.snap.connected,
+              onTap: (): void => {
+                this.session.refreshInfo();
               }
-            }
-          })
-            .layoutWeight(1)
+            })
+              .layoutWeight(1)
+            ActionTile({
+              title: this.snap.connected ? '断开连接' : '重新连接',
+              desc: this.snap.connected ? '断开与键盘的连接' : '连接上次用的键盘',
+              isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
+              onTap: (): void => {
+                if (this.snap.connected) {
+                  this.session.disconnect();
+                } else {
+                  this.session.connect(this.snap.deviceId, this.snap.deviceName);
+                }
+              }
+            })
+              .layoutWeight(1)
+          }
+          .width('100%')
+        } else {
+          Row({ space: 10 }) {
+            ActionTile({
+              title: this.snap.connected ? '断开连接' : '重新连接',
+              desc: this.snap.connected ? '断开与键盘的连接' : '连接上次用的键盘',
+              isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
+              onTap: (): void => {
+                if (this.snap.connected) {
+                  this.session.disconnect();
+                } else {
+                  this.session.connect(this.snap.deviceId, this.snap.deviceName);
+                }
+              }
+            })
+              .layoutWeight(1)
+          }
+          .width('100%')
         }
-        .width('100%')
       }
       .width('100%')
     }

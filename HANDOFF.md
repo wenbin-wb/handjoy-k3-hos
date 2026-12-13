@@ -233,14 +233,15 @@ hosapp/entry/src/main/ets/
 │   ├── HjBleCentral.ets      # GATT + 逍遥通道（写 0x2102 / 读 0x2001+0x2102 / 空间 0x2006）
 │   └── HjSession.ets         # 状态中枢（多页订阅）
 ├── pages/
-│   ├── Index.ets             # Navigation 宿主 + 首页
+│   ├── Index.ets             # Navigation 宿主 + 首页（安卓式：选设备 → 连接 → 键位设置）
 │   ├── DevicePage.ets        # 设备信息 / HID 切换 / 键位槽读+录制写入
-│   ├── MappingPage.ets       # 逍遥模式主界面（回读/写回/预置写入/手动 hex）
-│   ├── EditorPage.ets        # ← 映射编辑器（画布拖拽 + 属性面板 + 存档 + 写入）
-│   ├── InputPage.ets         # 输入诊断
+│   ├── EditorPage.ets        # ← 键位编辑器（安卓 1:1：按键盘生成按键/拖拽/两栏设置面板/飞行删除交互/
+│   │                         #    切换数据=读取A/M+存档载入+官方预置/更多=保存到A·M等）
+│   ├── InputPage.ets         # 设备测试（对照 HjDevTestActivity，进出切配置模式）
 │   ├── PresetPage.ets        # 预置浏览与导入导出
-│   ├── DiagnosePage.ets      # 全部自检 + 日志
+│   ├── DiagnosePage.ets      # 全部自检 + 日志（入口在设置页高级选项，仅专业模式）
 │   └── SettingsPage.ets      # 主题/保活/开发者选项
+│   （MappingPage 已删除：自创的读写工作台，功能并入编辑器，见 docs/13 §11.7）
 ├── common/                   # 常量、日志、设置、断点、权限、能力矩阵、EditStore（映射存档）
 └── service/KeepAlive.ets     # 蓝牙长时任务
 ```
