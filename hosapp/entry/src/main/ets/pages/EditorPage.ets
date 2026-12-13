@@ -152,11 +152,20 @@ export struct EditorPage {
   /** 按键在画布上的原中心（vp），「保存」时飞回 */
   @State flyFromX: number = 0;
   @State flyFromY: number = 0;
-  /** 删除区 = 顶部工具栏（安卓 DragView.java:296-306：拖入工具栏范围内松手即删除）；vp 坐标 */
+  /** 删除区 = 工具栏第一个设备图标（dev_denoter）的范围；拖动控件时它变为删除图标 */
   @State delX: number = -1;
   @State delY: number = -1;
   @State delW: number = 0;
   @State delH: number = 0;
+  /** 正在拖动任意控件（工具栏第一个图标此时显示为删除图标，KeysMapToolBar.a(true)） */
+  @State dragInProgress: boolean = false;
+
+  private recordDelZone(n: Area): void {
+    this.delX = n.globalPosition.x as number;
+    this.delY = n.globalPosition.y as number;
+    this.delW = n.width as number;
+    this.delH = n.height as number;
+  }
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
   /** 当前选中的摇杆下标 */
@@ -392,12 +401,6 @@ export struct EditorPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
         .margin({ top: 33 })
-        .onAreaChange((_o: Area, n: Area) => {
-          this.delX = n.globalPosition.x as number;
-          this.delY = n.globalPosition.y as number;
-          this.delW = n.width as number;
-          this.delH = n.height as number;
-        })
         if (this.panelTab > 0) {
           this.panelOverlay()
         }
@@ -470,13 +473,31 @@ export struct EditorPage {
   @Builder
   toolbarBar(): void {
     Row({ space: 6 }) {
-      // dev_denoter：原版是设备图标，这里用型号文字
-      Text(this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .padding({ left: 8, right: 8, top: 8, bottom: 8 })
-        .backgroundColor('#CC222222')
-        .borderRadius(8)
+      // dev_denoter（原版第一个设备图标）：拖动任意控件时变为删除图标（KeysMapToolBar.a(boolean)
+      // 换 seeting_bar_icon_delete），把控件拖到它上面松手即删除（DragView.java:296-306）
+      if (this.dragInProgress) {
+        Image($r('app.media.seeting_bar_icon_delete'))
+          .width(34)
+          .height(34)
+          .objectFit(ImageFit.Contain)
+          .draggable(false)
+          .padding(2)
+          .backgroundColor('#CC222222')
+          .borderRadius(8)
+          .onAreaChange((_o: Area, n: Area) => {
+            this.recordDelZone(n);
+          })
+      } else {
+        Text(this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3')
+          .fontSize(12)
+          .fontColor(Color.White)
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+          .backgroundColor('#CC222222')
+          .borderRadius(8)
+          .onAreaChange((_o: Area, n: Area) => {
+            this.recordDelZone(n);
+          })
+      }
 
       // 「添加按键」菜单：KeysMapToolBar.java:247-261 —— K3（deviceType=6）经 adapter/a.b(6) 得 4096，
       // 只加入「键鼠方向键」一项（没有手柄方向键）。摇杆与视角不在此菜单：
@@ -690,14 +711,59 @@ export struct EditorPage {
         .width(EditorPage.DOR_SIZE_VP)
         .height(EditorPage.DOR_SIZE_VP)
         .position({
-          x: this.toVpX(this.mapping.direction.centerX) - EditorPage.DOR_SIZE_VP / 2,
-          y: this.toVpY(this.mapping.direction.centerY) - EditorPage.DOR_SIZE_VP / 2
+          x: this.dirCx() - EditorPage.DOR_SIZE_VP / 2,
+          y: this.dirCy() - EditorPage.DOR_SIZE_VP / 2
         })
         .onClick(() => {
           this.selectedUid = EditConst.UID_DIRECTION;
           this.panelTab = 1;
           this.touch();
         })
+        .gesture(
+          PanGesture({ fingers: 1 })
+            .onActionStart(() => {
+              this.dragInProgress = true;
+              if (this.mapping.direction === null) {
+                return;
+              }
+              this.dragUid = EditConst.UID_DIRECTION;
+              this.dragBaseX = this.mapping.direction.centerX;
+              this.dragBaseY = this.mapping.direction.centerY;
+              this.dragLastOffsetX = 0;
+              this.dragLastOffsetY = 0;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
+                return;
+              }
+              this.dragLastOffsetX = event.offsetX;
+              this.dragLastOffsetY = event.offsetY;
+              this.mapping.direction.centerX =
+                this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+              this.mapping.direction.centerY =
+                this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+              this.touch();
+            })
+            .onActionEnd(() => {
+              this.dragInProgress = false;
+              // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
+              if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
+                return;
+              }
+              const cx: number = this.toVpX(this.mapping.direction.centerX);
+              const cy: number = this.toVpY(this.mapping.direction.centerY);
+              if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+                cy >= this.delY && cy <= this.delY + this.delH) {
+                this.mapping.direction = null;
+                if (this.selectedUid === EditConst.UID_DIRECTION) {
+                  this.selectedUid = '';
+                  this.panelTab = 0;
+                }
+                this.touch();
+                this.status = '已删除方向盘';
+              }
+            })
+        )
       }
 
       // 摇杆（DragViewMotion：背景 r_bg + rs_mode_normal 右摇杆 / ls_mode_normal 左摇杆）
@@ -730,6 +796,63 @@ export struct EditorPage {
           this.panelTab = 1;
           this.touch();
         })
+        .gesture(
+          PanGesture({ fingers: 1 })
+            .onActionStart(() => {
+              this.dragInProgress = true;
+              const ms: Array<XyMotion> = this.mapping.motions;
+              if (idx < 0 || idx >= ms.length) {
+                return;
+              }
+              this.dragUid = EditConst.UID_MOTION;
+              this.motionSel = idx;
+              this.dragBaseX = ms[idx].centerX;
+              this.dragBaseY = ms[idx].centerY;
+              this.dragLastOffsetX = 0;
+              this.dragLastOffsetY = 0;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.dragUid !== EditConst.UID_MOTION) {
+                return;
+              }
+              const ms: Array<XyMotion> = this.mapping.motions;
+              if (this.motionSel < 0 || this.motionSel >= ms.length) {
+                return;
+              }
+              this.dragLastOffsetX = event.offsetX;
+              this.dragLastOffsetY = event.offsetY;
+              ms[this.motionSel].centerX =
+                this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+              ms[this.motionSel].centerY =
+                this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+              this.touch();
+            })
+            .onActionEnd(() => {
+              this.dragInProgress = false;
+              // 拖到删除图标（dev_denoter）上松手 = 删除
+              if (this.dragUid !== EditConst.UID_MOTION) {
+                return;
+              }
+              const ms: Array<XyMotion> = this.mapping.motions;
+              if (this.motionSel < 0 || this.motionSel >= ms.length) {
+                return;
+              }
+              const cx: number = this.toVpX(ms[this.motionSel].centerX);
+              const cy: number = this.toVpY(ms[this.motionSel].centerY);
+              if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+                cy >= this.delY && cy <= this.delY + this.delH) {
+                const rest: Array<XyMotion> = ms.slice(0, this.motionSel).concat(ms.slice(this.motionSel + 1));
+                this.mapping.motions = rest;
+                this.motionSel = 0;
+                if (this.selectedUid === EditConst.UID_MOTION) {
+                  this.selectedUid = '';
+                  this.panelTab = 0;
+                }
+                this.touch();
+                this.status = '已删除摇杆';
+              }
+            })
+        )
       }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${this.renderTick}`)
 
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
@@ -751,8 +874,8 @@ export struct EditorPage {
         .width(EditorPage.MOUSE_SIZE_VP)
         .height(EditorPage.MOUSE_SIZE_VP)
         .position({
-          x: this.toVpX(this.mapping.mouse.centerX) - EditorPage.MOUSE_SIZE_VP / 2,
-          y: this.toVpY(this.mapping.mouse.centerY) - EditorPage.MOUSE_SIZE_VP / 2
+          x: this.mouseCx() - EditorPage.MOUSE_SIZE_VP / 2,
+          y: this.mouseCy() - EditorPage.MOUSE_SIZE_VP / 2
         })
         .onClick(() => {
           // 选中视角并打开它的设置（此前误设为方向盘的 id）
@@ -760,6 +883,51 @@ export struct EditorPage {
           this.panelTab = 1;
           this.touch();
         })
+        .gesture(
+          PanGesture({ fingers: 1 })
+            .onActionStart(() => {
+              this.dragInProgress = true;
+              if (this.mapping.mouse === null) {
+                return;
+              }
+              this.dragUid = EditConst.UID_MOUSE;
+              this.dragBaseX = this.mapping.mouse.centerX;
+              this.dragBaseY = this.mapping.mouse.centerY;
+              this.dragLastOffsetX = 0;
+              this.dragLastOffsetY = 0;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
+                return;
+              }
+              this.dragLastOffsetX = event.offsetX;
+              this.dragLastOffsetY = event.offsetY;
+              this.mapping.mouse.centerX =
+                this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
+              this.mapping.mouse.centerY =
+                this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
+              this.touch();
+            })
+            .onActionEnd(() => {
+              this.dragInProgress = false;
+              // 拖到删除图标（dev_denoter）上松手 = 删除
+              if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
+                return;
+              }
+              const cx: number = this.toVpX(this.mapping.mouse.centerX);
+              const cy: number = this.toVpY(this.mapping.mouse.centerY);
+              if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+                cy >= this.delY && cy <= this.delY + this.delH) {
+                this.mapping.mouse = null;
+                if (this.selectedUid === EditConst.UID_MOUSE) {
+                  this.selectedUid = '';
+                  this.panelTab = 0;
+                }
+                this.touch();
+                this.status = '已删除视角';
+              }
+            })
+        )
       }
 
       // 控件 —— 1:1 对应安卓 drag_item_view.xml：
@@ -796,6 +964,7 @@ export struct EditorPage {
         .gesture(
           PanGesture({ fingers: 1 })
             .onActionStart(() => {
+              this.dragInProgress = true;
               const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
               this.dragUid = ctrl.uid;
               this.dragBaseX = c === null ? 0 : c.x;
@@ -819,7 +988,8 @@ export struct EditorPage {
               this.touch();
             })
             .onActionEnd(() => {
-              // 删除判定（DragView.java:296-306）：松手时按键在工具栏（删除区）范围内 → 删除
+              this.dragInProgress = false;
+              // 删除判定（DragView.java:296-306）：松手时落在删除图标（dev_denoter）范围内 → 删除
               const c2: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
               if (c2 === null || this.delW <= 0) {
                 return;
@@ -1486,6 +1656,34 @@ export struct EditorPage {
       return ms.length > 0 ? ms[0] : null;
     }
     return ms[this.motionSel];
+  }
+
+  /** 方向盘中心（vp）。读 renderTick：嵌套对象字段（direction.centerX）的修改 ArkUI 观察不到，
+   *  不读它的话拖动时位置表达式不会重算——这是方向盘/视角此前「拖不动」的根因（普通按键靠
+   *  ForEach 键函数里的 renderTick 整体重建，所以能动）。 */
+  private dirCx(): number {
+    const tick: number = this.renderTick;
+    const d: XyDirection | null = this.mapping.direction;
+    return d === null || tick < 0 ? 0 : this.toVpX(d.centerX);
+  }
+
+  private dirCy(): number {
+    const tick: number = this.renderTick;
+    const d: XyDirection | null = this.mapping.direction;
+    return d === null || tick < 0 ? 0 : this.toVpY(d.centerY);
+  }
+
+  /** 视角中心（vp），同上需 renderTick 依赖 */
+  private mouseCx(): number {
+    const tick: number = this.renderTick;
+    const m: XyMouse | null = this.mapping.mouse;
+    return m === null || tick < 0 ? 0 : this.toVpX(m.centerX);
+  }
+
+  private mouseCy(): number {
+    const tick: number = this.renderTick;
+    const m: XyMouse | null = this.mapping.mouse;
+    return m === null || tick < 0 ? 0 : this.toVpY(m.centerY);
   }
 
   /** 面板徽标的图标（方向盘/摇杆/视角各用自己的图标，与画布外观一致） */
