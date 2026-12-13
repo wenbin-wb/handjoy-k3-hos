@@ -431,7 +431,7 @@ export class HjSession {
    * 写入整份映射。
    * **只有 A 空间有写入通道**：原版 `abt.java:111-113` → `adl.java:168-213` 恒定写 `0x2102`，函数内无选槽动作，
    * 全仓也找不到写 `0x2103`（M 空间）的路径。因此本方法不接收槽位参数——传 M 也不会写到 M。
-   * 调用方必须在目标为 M 空间时拦截（见 MappingPage / EditorPage 的 isMWriteBlocked）。
+   * 调用方必须在目标为 M 空间时拦截（见 EditorPage 的 confirmWrite）。
    */
   async writeDeviceConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
     return await this.ble.writeXiaoyaoConfig(blob, support);

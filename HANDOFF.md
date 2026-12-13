@@ -179,6 +179,13 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 
 原因：代理对大 POST 的 `Expect: 100-continue` 处理不兼容；关掉即可。拉取/克隆不受影响。
 
+**2026-12-13 夜补充（不依赖代理的直连排障，实测有效）**：
+代理软件没开时（7897 不监听），github.com 可能被本地 DNS 缓存钉在坏 IP（57.155.223.240）上。
+修复组合：`ipconfig /flushdns` 刷缓存 → `Resolve-DnsName github.com -Server 223.5.5.5`（阿里 DNS）
+拿到好 IP（当时是 20.205.243.166，会漂）→ 确认 `Test-NetConnection 20.205.243.166 -Port 443` 通
+→ 直接 `git push`（无需代理，HTTP/1.1 + 关 Expect 仍建议带上）。认反复失败时报
+`Authentication failed` 多为网络被打断的假象，换回好 IP 即消失。
+
 ## 6. 接下来该做什么（建议顺序）
 
 > 真机验证已完成 P0-1～P0-3（详见 [docs/12-realdevice-verification.md](docs/12-realdevice-verification.md)）。

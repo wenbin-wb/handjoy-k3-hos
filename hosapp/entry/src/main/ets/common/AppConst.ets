@@ -17,7 +17,6 @@ export class RouteName {
   static readonly DEVICE: string = 'device';
   static readonly INPUT: string = 'input';
   static readonly PRESET: string = 'preset';
-  static readonly MAPPING: string = 'mapping';
   static readonly EDITOR: string = 'editor';
   static readonly DIAGNOSE: string = 'diagnose';
   static readonly SETTINGS: string = 'settings';

@@ -670,15 +670,6 @@ export struct EditorPage {
     return list;
   }
 
-  /** 添加指定类型的透明按键（安卓：从按键类型图标拖到画面上） */
-  private addKeyByType(type: number): void {
-    const c: EditControl = EditCodec.addControl(this.mapping, type, 2880, 1620);
-    this.selectedUid = c.uid;
-    this.panelTab = 0;
-    this.touch();
-    this.status = '已添加「' + EditCodec.typeName(type) + '」：先拖到游戏按钮上，再点它设按键';
-  }
-
   /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
   private addDirection(): void {
     if (this.mapping.direction === null) {
@@ -2335,28 +2326,6 @@ export struct EditorPage {
     }
   }
 
-  private async importFromDevice(): Promise<void> {
-    this.busy = true;
-    this.status = '正在从键盘读取…';
-    try {
-      const bytes: Uint8Array = await this.session.readDeviceMap(this.slot);
-      if (bytes.length === 0) {
-        this.status = '读取为空：键盘没有返回数据（这个空间可能是空的）';
-        this.busy = false;
-        return;
-      }
-      const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
-      this.mapping = EditCodec.fromXy(cfg, this.screenMin());
-      this.mapping.slot = this.slot;
-      this.selectedUid = '';
-      this.touch();
-      this.status = `已从键盘 ${this.slot === 1 ? 'A' : 'M'} 空间导入：${EditCodec.summary(this.mapping)}`;
-    } catch (e) {
-      this.status = `读取失败（错误码 ${(e as BusinessError).code}）`;
-    }
-    this.busy = false;
-  }
-
   /**
    * 读取键盘 A/M 空间到编辑器（原版「切换数据」的数据加载；只读不写）。
    * 读法与原版一致（M 空间直接读，不写 0x2001）；读到的包先做完整性校验，
@@ -2374,15 +2343,20 @@ export struct EditorPage {
         this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间是空的（键盘没有返回数据）';
         return;
       }
-      // 完整性校验（包头魔数 02 01 / 结构 / 流长），与原版包头 41 字节结构一致
+      // 完整性校验（包头魔数 02 01 / 结构 / 流长 / 记录数），共 41 字节包头
       if (bytes.length < XyConst.MIN_BLOB || bytes[0] !== 0x02 || bytes[1] !== 0x01 ||
         bytes[2] !== 0x02 || bytes[4] !== 0x02) {
         this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间数据不完整（' + bytes.length + ' 字节），未载入';
         return;
       }
       const streamLen: number = (bytes[39] & 0xFF) | ((bytes[40] & 0xFF) << 8);
+      const count: number = bytes[38];
       if (streamLen !== bytes.length - 41) {
         this.status = '包头声明长度 ' + streamLen + ' ≠ 实际 ' + (bytes.length - 41) + '，未载入';
+        return;
+      }
+      if (count === 0 && streamLen !== 0) {
+        this.status = '记录数为 0 但指令流非空，未载入';
         return;
       }
       // 备份到本机（十六进制，写前可回滚）
@@ -2392,11 +2366,12 @@ export struct EditorPage {
         hex += (h.length < 2 ? '0' + h : h) + (i === bytes.length - 1 ? '' : ' ');
       }
       SettingsStore.setXyBackup(slot, hex);
-      // 解码进编辑器
+      // 解码进编辑器。screenMin 用当前设备短边（与写入路径同一口径；
+      // 用旧 mapping 的默认 1080 会让半径还原偏小 ≈15%，读→写往返持续漂移——复核抓到的真 bug）
       const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
-      this.mapping = EditCodec.fromXy(cfg, this.mapping.screenMin);
-      this.slot = slot;
+      this.mapping = EditCodec.fromXy(cfg, this.screenMin());
       this.mapping.slot = slot;
+      this.slot = slot;
       this.selectedUid = '';
       this.panelTab = 0;
       this.touch();
@@ -2433,12 +2408,15 @@ export struct EditorPage {
   }
 
   private confirmWrite(): void {
-    // M 空间没有写入通道：设备只提供 0x2102（A），继续会覆盖 A 空间里的映射
+    // M 空间没有写入通道：设备只提供 0x2102（A），继续会覆盖 A 空间里的映射。
+    // 不改 slot（菜单点「保存到M空间」被拒后保持原空间，复核指出残留问题）
     if (this.slot === 2) {
-      this.status = '暂不支持保存到 M 空间：设备只有 A 空间的写入通道，保存到 M 会覆盖 A。'
-        + '请先点「切换空间」回到 A 空间再保存（M 空间仍可读取）。';
+      this.status = '暂不支持保存到 M 空间：设备只有 A 空间的写入通道，保存会覆盖 A 空间的映射（M 空间仍可读取）。';
       return;
     }
+    // 「保存到A空间」入口已把 slot 置 1；保险起见这里按 A 处理
+    this.slot = 1;
+    this.mapping.slot = 1;
     const issues: Array<string> = EditCodec.validate(this.mapping);
     if (issues.length > 0) {
       this.status = `无法写入：${issues[0]}`;
