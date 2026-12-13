@@ -12,7 +12,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
-import { XyConfig, XyMotion, XyDirection, XyMouse } from '../protocol/XiaoyaoModel';
+import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint } from '../protocol/XiaoyaoModel';
 import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
 import { XyConst } from '../common/XyUuids';
 import { HjConnectType } from '../common/HjConst';
@@ -991,7 +991,31 @@ export struct EditorPage {
               }
               .width('100%')
             }
-            // ---- 吃鸡视角 / 分身模式 / 按键宏：安卓面板无专属控件（只有说明文字）----
+            // ---- 分身模式（DragViewConfigKeyDivideUtman + drag_config_setting_key_divide_utman.xml）----
+            // 「分身设置：」+ 数量选择 2/3（key_divide_values）+「关闭 / 开启」
+            // 数量变化：增加时用主键坐标生成分身点，减少时从前面移除（d(int)）
+            else if (this.currentType() === 8) {
+              Text('分身设置：').fontSize(12).fontColor(Color.White).width('100%')
+              Row({ space: 8 }) {
+                this.segBtn('2', this.currentPointCount() === 2, (): void => {
+                  this.setPointCount(2);
+                })
+                this.segBtn('3', this.currentPointCount() === 3, (): void => {
+                  this.setPointCount(3);
+                })
+              }
+              .width('100%')
+              Row({ space: 8 }) {
+                this.segBtn('关闭', this.currentUpmouse() === 0, (): void => {
+                  this.setUpmouse(0);
+                })
+                this.segBtn('开启', this.currentUpmouse() === 1, (): void => {
+                  this.setUpmouse(1);
+                })
+              }
+              .width('100%')
+            }
+            // ---- 吃鸡视角 / 按键宏：安卓面板无专属控件（只有说明文字）----
           }
         }
         .width('100%')
@@ -1315,6 +1339,35 @@ export struct EditorPage {
   }
 
   /** 写入 KeyBean.upmouse（DragViewConfigKeyNormalUtman.java:139-143 / DoubleClickUtman:156-160） */
+  /** 当前按键的分身点数量（KeyBean.points；未设置时按面板默认 2） */
+  private currentPointCount(): number {
+    const c: EditControl | null = this.current();
+    return c === null || c.points.length < 2 ? 2 : c.points.length;
+  }
+
+  /**
+   * 设置分身点数量（DragViewConfigKeyDivideUtman.d(int)）：
+   * 增加时用主键坐标 (x, y) 新建分身点；减少时移除最前面的点。
+   */
+  private setPointCount(count: number): void {
+    const c: EditControl | null = this.current();
+    if (c === null) {
+      return;
+    }
+    const pts: Array<XyPoint> = c.points.slice();
+    while (pts.length > count) {
+      pts.shift();
+    }
+    while (pts.length < count) {
+      const p: XyPoint = new XyPoint();
+      p.x = c.x;
+      p.y = c.y;
+      pts.push(p);
+    }
+    c.points = pts;
+    this.touch();
+  }
+
   private setUpmouse(v: number): void {
     const c: EditControl | null = this.current();
     if (c !== null) {
