@@ -50,21 +50,12 @@ export class EditControl {
   /** MOBA 施法控制量（仅 type3 写包，==1 写 1，其余写 0） */
   mobaController: number = 0;
   /**
-   * 压枪力度（原版 KeyBean.yaqiang；各 *Utman 面板的 drag_config_fps_fire_balance_seek_bar
-   * → NormalUtman:121 setYaqiang(i)）。存 KeyBean.attribute，逍遥模式不进 acd 主包
-   * （abw.e() 只在 type20 时把它当 support 写 0x2011）。
+   * 说明：原版 KeyBean 还有 yaqiang（压枪力度）、downupDelay（抬起延迟）、resetMotion（重置摇杆）
+   * 三个字段，但它们在逍遥模式各 *Utman 面板里的容器在 XML 中为 `visibility="gone"` 且
+   * 代码从不设为可见（NormalUtman/LocalMUtman/DoubleClickUtman 的 setVisibility 调用已逐个核对），
+   * 即原版 UI 上不可编辑；且逍遥模式不进 acd 主包（仅 abw.e() 在 type20 时取 support 写 0x2011）。
+   * 故本仓不建这三个字段，避免死代码。详见 docs/14-android-parity-audit.md §5。
    */
-  yaqiang: number = 0;
-  /**
-   * 按下/抬起延迟（原版 KeyBean.downupDelay；DoubleClickUtman 的
-   * drag_config_down_up_delay_seek_bar，文案「二段抬枪缩小时长，毫秒级」）
-   */
-  downupDelay: number = 0;
-  /**
-   * 抬起时重置摇杆（原版 KeyBean.resetMotion；DoubleClickUtman 的
-   * drag_config_reset_motion 开关，文案「重置摇杆」）
-   */
-  resetMotion: number = 0;
   /** 辅助射击切换键（内部键码，仅 type20） */
   switchKey: number = 0;
   /** 按键宏 id（仅 type23） */
