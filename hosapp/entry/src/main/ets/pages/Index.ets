@@ -411,9 +411,55 @@ struct Index {
           .width('100%')
           .padding({ top: 6, bottom: 6 })
         }, (item: HjScanItem) => item.deviceId)
+
+        // 无结果空态（原版 ConnectQuestionActivity 状态 E）：
+        // 标题「没有搜索到设备」+「有可能出现的问题：」+ 5 条排查建议（conqaty_fail_desc 原文）
+        if (!this.snap.scanning && this.scanItems.length === 0 && this.snap.scanHit === 0) {
+          Column({ space: 6 }) {
+            Text('没有搜索到设备')
+              .fontSize(14)
+              .fontColor($r('app.color.text_primary'))
+              .width('100%')
+            Text('有可能出现的问题：')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .width('100%')
+            ForEach(Index.scanTips(), (tip: string) => {
+              Text(tip)
+                .fontSize(12)
+                .fontColor($r('app.color.text_secondary'))
+                .width('100%')
+            }, (tip: string) => tip)
+            Text('重新搜索')
+              .fontSize(13)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .onClick(() => {
+                this.session.scan();
+              })
+              .accessibilityText('重新搜索设备')
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ top: 4 })
+        }
       }
       .width('100%')
     }
+  }
+
+  /** 搜索无结果时的 5 条排查建议（逐字取自原版 conqaty_fail_desc） */
+  private static scanTips(): Array<string> {
+    return [
+      '1、确保外设在手机附近',
+      '2、确保外设没有被其他手机连上',
+      '3、尝试重启外设（关闭电源再开）',
+      '4、重启手机蓝牙（关闭手机蓝牙后再打开）',
+      '5、点击重新搜索，重连外设'
+    ];
   }
 
   // ---------------- 隐私声明 ----------------

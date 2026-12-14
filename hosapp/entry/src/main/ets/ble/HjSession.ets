@@ -14,6 +14,8 @@ import { KeepAlive } from '../service/KeepAlive';
 /** 连接状态快照（页面用 @State 持有，整体替换以触发刷新） */
 export class ConnSnapshot {
   scanning: boolean = false;
+  /** 最近一次扫描自动停止时发现的设备数（-1 = 还没扫过；0 = 没有搜索到设备） */
+  scanHit: number = -1;
   connected: boolean = false;
   connecting: boolean = false;
   gen: number = 0; // HjProtoGen
@@ -85,6 +87,9 @@ export class HjListener {
   };
   onScan: (items: Array<HjScanItem>) => void = () => {
   };
+  /** 扫描自动停止（hit = 发现设备数，0 表示没有搜索到设备） */
+  onScanFinished: (hit: number) => void = () => {
+  };
   onError: (msg: string) => void = () => {
   };
 }
@@ -130,6 +135,16 @@ export class HjSession {
       for (let i = 0; i < this.listeners.length; i++) {
         this.listeners[i].onScan(items);
       }
+    };
+    hooks.onScanFinished = (hit: number): void => {
+      // BLE 层到点自动停了：同步本层的 scanning 标志，否则上层会一直当作还在扫描
+      this.scanning = false;
+      this.state.scanning = false;
+      this.state.scanHit = hit;
+      for (let i = 0; i < this.listeners.length; i++) {
+        this.listeners[i].onScanFinished(hit);
+      }
+      this.emitState();
     };
     hooks.onStateChange = (text: string): void => {
       this.state.statusText = text;
@@ -256,6 +271,7 @@ export class HjSession {
   snapshot(): ConnSnapshot {
     const s: ConnSnapshot = new ConnSnapshot();
     s.scanning = this.state.scanning;
+    s.scanHit = this.state.scanHit;
     s.connected = this.state.connected;
     s.connecting = this.state.connecting;
     s.gen = this.state.gen;
@@ -354,6 +370,8 @@ export class HjSession {
     }
     this.scanning = true;
     this.state.scanning = true;
+    // 新一轮扫描：清掉上一轮的结果计数，避免「没有搜索到设备」空态残留
+    this.state.scanHit = -1;
     this.emitState();
     await this.ble.startScan();
   }
@@ -442,6 +460,18 @@ export class HjSession {
     return await this.ble.readXiaoyaoRecoil();
   }
 
+  /**
+   * 写入压枪参数（0x2011，4 字节，4 组力度）。源 DeviceInfoActivity.writeConfig()。
+   * 成功后刷新快照里的 recoilParam / recoilCur。
+   */
+  async writeRecoilConfig(param: Uint8Array): Promise<number> {
+    const rc: number = await this.ble.writeXiaoyaoRecoil(param);
+    if (rc === 0) {
+      await this.ble.probeXiaoyao();
+    }
+    return rc;
+  }
+
   async refreshXiaoyaoStatus(): Promise<void> {
     await this.ble.probeXiaoyao();
   }
@@ -457,7 +487,11 @@ export class HjSession {
       return;
     }
     if (this.reconnectAttempts >= 3) {
+      // 达到上限要对用户可见（原版 failed.overtimes 语义：多次重连失败请重新扫描）
       AppLog.warn('conn', '自动重连已停止（连续 3 次失败），可手动重连');
+      this.state.errorText = '多次自动重连失败：请确认外设已开机、在手机附近，' +
+        '且没有被其他手机连接；可点「扫描设备」重新连接';
+      this.emitState();
       return;
     }
     this.reconnectAttempts++;

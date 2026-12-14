@@ -74,6 +74,9 @@ export class HjBleHooks {
   };
   onError: (msg: string) => void = () => {
   };
+  /** 扫描自动停止后回调（hit = 本次发现的设备数；0 表示「没有搜索到设备」） */
+  onScanFinished: (hit: number) => void = () => {
+  };
 }
 
 export class HjBleCentral {
@@ -81,6 +84,15 @@ export class HjBleCentral {
 
   /** 扫描信号门限（dBm）：官方文档规定 rssiThreshold 取值范围 [-128,127]，取 -127 表示不按信号强度过滤任何真实设备 */
   static readonly SCAN_RSSI_THRESHOLD_ALL: number = -127;
+  /**
+   * 扫描自动停止（原版 ConnectQuestionActivity.java:70 的 8 秒自动停；
+   * 鸿蒙原来只有手动 stopScan，用户会一直停在「扫描中」看不到无结果态）。
+   */
+  static readonly SCAN_AUTO_STOP_MS: number = 8000;
+  /** GATT 连接超时（原版 ConnectingActivity 连接阶段 5~15 秒，取上限 15 秒） */
+  static readonly CONNECT_TIMEOUT_MS: number = 15000;
+  /** 服务发现 + 初始化超时（原版 ConnectingActivity 初始化阶段 25 秒，HjKeyEvent:11） */
+  static readonly INIT_TIMEOUT_MS: number = 25000;
 
   static get(): HjBleCentral {
     if (HjBleCentral.instance === undefined) {
@@ -132,6 +144,12 @@ export class HjBleCentral {
   readonly parser: HjProtocolParser = new HjProtocolParser();
 
   private scanMap: Map<string, HjScanItem> = new Map<string, HjScanItem>();
+  /** 扫描自动停止定时器 */
+  private scanTimer: number = -1;
+  /** GATT 连接超时定时器 */
+  private connectTimer: number = -1;
+  /** 初始化超时定时器 */
+  private initTimer: number = -1;
 
   get connectionGen(): HjProtoGen {
     return this.gen;
@@ -204,6 +222,15 @@ export class HjBleCentral {
       this.scanMap.clear();
       this.emitState('正在扫描附近的 BLE 设备…');
       this.mergePairedDevices();
+      // 到点自动停（原版 8 秒），停后由上层展示「没有搜索到设备」空态
+      this.clearScanTimer();
+      this.scanTimer = setTimeout(() => {
+        this.scanTimer = -1;
+        const hit: number = this.scanMap.size;
+        this.stopScan();
+        this.emitState(hit > 0 ? `扫描结束，发现 ${hit} 个设备` : '扫描结束，没有搜索到设备');
+        this.hooks.onScanFinished(hit);
+      }, HjBleCentral.SCAN_AUTO_STOP_MS);
     } catch (e) {
       // 注册成功但启动失败：成对撤销监听
       this.offScanListener();
@@ -236,6 +263,7 @@ export class HjBleCentral {
   }
 
   stopScan(): void {
+    this.clearScanTimer();
     if (this.scanning) {
       try {
         ble.stopBLEScan();
@@ -256,6 +284,37 @@ export class HjBleCentral {
       }
       this.scanCb = undefined;
     }
+  }
+
+  /** 清扫描自动停止定时器 */
+  private clearScanTimer(): void {
+    if (this.scanTimer !== -1) {
+      clearTimeout(this.scanTimer);
+      this.scanTimer = -1;
+    }
+  }
+
+  /** 清连接超时定时器 */
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== -1) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = -1;
+    }
+  }
+
+  /** 清初始化超时定时器 */
+  private clearInitTimer(): void {
+    if (this.initTimer !== -1) {
+      clearTimeout(this.initTimer);
+      this.initTimer = -1;
+    }
+  }
+
+  /** 清全部超时定时器（断开/重连/清理时统一调用，防止幽灵超时把新连接打断） */
+  private clearAllTimers(): void {
+    this.clearScanTimer();
+    this.clearConnectTimer();
+    this.clearInitTimer();
   }
 
   private handleScan(results: Array<ble.ScanResult>): void {
@@ -387,6 +446,18 @@ export class HjBleCentral {
       gatt.on('BLECharacteristicChange', this.charChangeCb);
       gatt.connect();
       this.emitState(`正在连接 ${name}…`);
+      // 连接超时（原版 ConnectingActivity 连接阶段超时）
+      this.clearConnectTimer();
+      this.connectTimer = setTimeout(() => {
+        this.connectTimer = -1;
+        if (this.connected) {
+          return;
+        }
+        AppLog.warn('ble', '连接超时，自动放弃');
+        this.cleanup(true);
+        this.emitError(`连接超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒未连上）：` +
+          '请确认外设已开机、在手机附近，且没有被其他手机占用');
+      }, HjBleCentral.CONNECT_TIMEOUT_MS);
     } catch (e) {
       this.cleanup(true);
       this.emitError(HjBleCentral.describeBleError(e as Object, '连接'));
@@ -402,6 +473,9 @@ export class HjBleCentral {
 
   /** 清理：注销监听 + close；full=false 时保留 gatt 引用（远端断开场景） */
   private cleanup(full: boolean): void {
+    // 连接/初始化超时定时器一并清掉，避免上一轮的幽灵超时打断新一轮
+    this.clearConnectTimer();
+    this.clearInitTimer();
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt !== undefined) {
       try {
@@ -480,13 +554,23 @@ export class HjBleCentral {
           this.assignCharacteristic(uuid, ch);
         }
       }
+      this.clearConnectTimer();
       this.hooks.onServices(desc);
+      // 初始化超时（原版 25 秒）；探完逍遥模式即算初始化完成
+      this.clearInitTimer();
+      this.initTimer = setTimeout(() => {
+        this.initTimer = -1;
+        AppLog.warn('ble', '初始化超时');
+        this.emitError(`设备初始化超时（${HjBleCentral.INIT_TIMEOUT_MS / 1000} 秒）：` +
+          '已连接但设备未就绪，请断开后重试，或重启外设电源');
+      }, HjBleCentral.INIT_TIMEOUT_MS);
       // 与原版时序对齐（z1/adi.java:41-46、60-75）：先等设备就绪，再开通知，再等一段才开始读。
       await this.delay(XyConst.CONNECT_SETTLE_MS);
       await this.enableNotifications();
       await this.delay(XyConst.NOTIFY_SETTLE_MS);
       await this.runInitSequence();
       await this.probeXiaoyao();
+      this.clearInitTimer();
     } catch (e) {
       this.emitError(HjBleCentral.describeBleError(e as Object, '服务发现'));
     }
@@ -847,9 +931,35 @@ export class HjBleCentral {
     return (b[0] & 0xFF) | ((b[1] & 0xFF) << 8) | ((b[2] & 0xFF) << 16) | ((b[3] & 0xFF) << 24);
   }
 
-  /** 压枪参数（0x2011，4 字节；源 agc） */
+  /** 压枪参数（0x2011，4 字节；源 agc：value[0..3] 为 4 组压枪力度，各 & 0xFF） */
   async readXiaoyaoRecoil(): Promise<Uint8Array> {
     return await this.readBytes(this.xyRecoilParamChar);
+  }
+
+  /**
+   * 写入压枪参数（0x2011，4 字节）。源 DeviceInfoActivity.writeConfig():
+   * `((adh) a).a(new byte[]{a0, a1, a2, a3})` —— 4 组力度整包写。
+   */
+  async writeXiaoyaoRecoil(param: Uint8Array): Promise<number> {
+    if (this.xyRecoilParamChar === undefined) {
+      this.emitError('设备没有压枪参数通道（0x2011）');
+      return -1;
+    }
+    if (param.length < 4) {
+      this.emitError('压枪参数必须是 4 字节');
+      return -1;
+    }
+    const payload: Uint8Array = new Uint8Array(4);
+    for (let i = 0; i < 4; i++) {
+      payload[i] = param[i] & 0xFF;
+    }
+    try {
+      await this.writeStrict(this.xyRecoilParamChar, payload);
+      return 0;
+    } catch (e) {
+      this.emitError(`写入压枪参数失败：${(e as BusinessError).code}`);
+      return -1;
+    }
   }
 
   /** 读取一次 RSSI（dBm） */

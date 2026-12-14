@@ -23,8 +23,31 @@ export struct DevicePage {
   @State capturing: boolean = false;
   @State capturedKeys: Array<number> = [];
 
+  /** 压枪配置（0x2010 当前档 / 0x2011 四组力度）——当前编辑的组号与值 */
+  @State recoilEditSlot: number = 1;
+  @State recoilEditValue: number = 0;
+  /** 压枪力度取值范围（原版 dialog_gunconfig_setting 的 seekbar max=100） */
+  private static readonly RECOIL_MIN: number = 0;
+  private static readonly RECOIL_MAX: number = 100;
+  private static readonly RECOIL_COUNT: number = 4;
+
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
+
+  /** 压枪力度编辑弹窗（原版 dialog_gunconfig_setting：一个数值 + 滑动条 0..100） */
+  private recoilDialog: CustomDialogController = new CustomDialogController({
+    builder: RecoilEditDialog({
+      slot: this.recoilEditSlot,
+      value: this.recoilEditValue,
+      min: DevicePage.RECOIL_MIN,
+      max: DevicePage.RECOIL_MAX,
+      onSave: (slot: number, v: number): void => {
+        this.saveRecoil(slot, v);
+      }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Center
+  });
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -147,6 +170,7 @@ export struct DevicePage {
           this.basicCard()
           this.infoCard()
           this.actionCard()
+          this.recoilCard()
           this.settingCard()
           this.firmwareCard()
           this.servicesCard()
@@ -291,6 +315,108 @@ export struct DevicePage {
         }
       }
       .width('100%')
+    }
+  }
+
+  /**
+   * 压枪配置（原版 DeviceInfoActivity 的 cs_config 区块 + dialog_gunconfig_setting 编辑弹窗）：
+   * 0x2010 当前档位（value[0]，界面显示「当前：N+1」）、0x2011 四组力度（value[0..3] & 0xFF）。
+   * 点任一数值 → 滑动条编辑（范围 0..100，原版 seekbar max=100）→ 确认后整包写回 0x2011
+   * （DeviceInfoActivity.writeConfig：new byte[]{a0,a1,a2,a3}）。
+   */
+  @Builder
+  recoilCard(): void {
+    SectionCard({
+      title: '压枪配置',
+      subtitle: !this.snap.connected ? '未连接' : (this.snap.xyRecoilCur < 0 ? '未读取' : `当前：${this.snap.xyRecoilCur + 1}`)
+    }) {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          ForEach(this.recoilValues(), (v: number, idx: number) => {
+            Column({ space: 4 }) {
+              Text(`${idx + 1}`)
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+              Text(`${v}`)
+                .fontSize(20)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand') : $r('app.color.text_primary'))
+            }
+            .layoutWeight(1)
+            .padding({ top: 8, bottom: 8 })
+            .borderRadius($r('app.float.radius_card'))
+            .backgroundColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
+            .onClick(() => {
+              if (!this.snap.connected) {
+                this.toast('先连接键盘');
+                return;
+              }
+              this.recoilEditSlot = idx + 1;
+              this.recoilEditValue = v;
+              this.recoilDialog.open();
+            })
+            .accessibilityText(`第 ${idx + 1} 组压枪力度 ${v}`)
+          }, (v: number, idx: number) => `recoil-${idx}-${v}`)
+        }
+        .width('100%')
+
+        Row({ space: 10 }) {
+          Text(`共 ${DevicePage.RECOIL_COUNT} 组，范围 ${DevicePage.RECOIL_MIN}~${DevicePage.RECOIL_MAX}`)
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .layoutWeight(1)
+          Button('重新读取')
+            .height($r('app.float.touch_min'))
+            .fontSize(12)
+            .backgroundColor($r('app.color.btn_secondary_bg'))
+            .fontColor($r('app.color.text_primary'))
+            .enabled(this.snap.connected)
+            .onClick(() => {
+              this.session.refreshXiaoyaoStatus();
+            })
+            .accessibilityText('重新读取压枪配置')
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  /** 从快照的十六进制串解析 4 组压枪力度（HjProtocol.toHex 输出形如 "0A 14 1E 28"） */
+  private recoilValues(): Array<number> {
+    const out: Array<number> = [];
+    for (let i = 0; i < DevicePage.RECOIL_COUNT; i++) {
+      out.push(0);
+    }
+    const hex: string = this.snap.xyRecoilParam;
+    if (hex.length === 0) {
+      return out;
+    }
+    const parts: Array<string> = hex.split(' ');
+    for (let i = 0; i < DevicePage.RECOIL_COUNT && i < parts.length; i++) {
+      const v: number = parseInt(parts[i], 16);
+      out[i] = isNaN(v) ? 0 : (v & 0xFF);
+    }
+    return out;
+  }
+
+  /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
+  private async saveRecoil(slot: number, value: number): Promise<void> {
+    const cur: Array<number> = this.recoilValues();
+    const idx: number = slot - 1;
+    if (idx < 0 || idx >= DevicePage.RECOIL_COUNT) {
+      return;
+    }
+    cur[idx] = Math.max(DevicePage.RECOIL_MIN, Math.min(DevicePage.RECOIL_MAX, value)) & 0xFF;
+    const payload: Uint8Array = new Uint8Array(4);
+    for (let i = 0; i < DevicePage.RECOIL_COUNT; i++) {
+      payload[i] = cur[i] & 0xFF;
+    }
+    const rc: number = await this.session.writeRecoilConfig(payload);
+    if (rc === 0) {
+      this.toast(`已保存第 ${slot} 组压枪力度：${cur[idx]}`);
+    } else {
+      this.toast('保存压枪配置失败');
     }
   }
 
@@ -502,5 +628,70 @@ export struct DevicePage {
   private async switchHid(): Promise<void> {
     await this.session.setConnectType(HjConnectType.HID);
     this.toast('已发送切换命令；请断开后到系统蓝牙里配对');
+  }
+}
+
+/**
+ * 压枪力度编辑弹窗（原版 dialog_gunconfig_setting.xml：数值文本 + seekbar 0..100，
+ * 确定写入 4 组参数整包）。
+ */
+@CustomDialog
+struct RecoilEditDialog {
+  controller?: CustomDialogController;
+  /** 第几组（1 起） */
+  slot: number = 1;
+  /** 当前力度值 */
+  @Prop value: number = 0;
+  min: number = 0;
+  max: number = 100;
+  onSave: (slot: number, value: number) => void = (s: number, v: number): void => {
+  };
+
+  build() {
+    Column({ space: 14 }) {
+      Text(`第 ${this.slot} 组压枪力度`)
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+      Text(`${this.value}`)
+        .fontSize(30)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.brand'))
+      Slider({
+        value: this.value,
+        min: this.min,
+        max: this.max,
+        step: 1,
+        style: SliderStyle.OutSet
+      })
+        .width('100%')
+        .onChange((v: number) => {
+          this.value = Math.round(v);
+        })
+      Row({ space: 12 }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.btn_secondary_bg'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button('确定')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.brand'))
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.onSave(this.slot, this.value);
+            this.controller?.close();
+          })
+      }
+      .width('100%')
+    }
+    .width('86%')
+    .padding(20)
+    .borderRadius($r('app.float.radius_card'))
+    .backgroundColor($r('app.color.bg_card'))
   }
 }
