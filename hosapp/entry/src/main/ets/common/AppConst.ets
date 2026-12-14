@@ -42,6 +42,12 @@ export class StoreKey {
    * 用于设备广播名识别不出型号时手动纠正能力判定。
    */
   static readonly DEVICE_TYPE_OVERRIDE: string = 'device_type_override';
+  /**
+   * gameId → 游戏名 的本地映射（形如 `0:通用|5:和平精英`）。
+   * 对应安卓「A/M 配置名」：设备里只存 gameId（包头第 5 字节），原版用本地游戏库反查名字，
+   * 查不到显示 game_other「其他」。鸿蒙端无游戏大厅/游戏库，改由用户自己登记名字。
+   */
+  static readonly GAME_NAMES: string = 'game_names';
   /** 保存到外设成功后是否还显示使用指南（对应安卓 key_show_save_guide，勾「不再提醒」后置 false） */
   static readonly SHOW_SAVE_GUIDE: string = 'key_show_save_guide';
   static readonly XY_BACKUP_A: string = 'xy_backup_A';

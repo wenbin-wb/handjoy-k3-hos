@@ -127,6 +127,44 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.DEVICE_TYPE_OVERRIDE, v);
   }
 
+  /**
+   * gameId → 游戏名（对应安卓「A/M 配置名」：原版用本地游戏库 getGameNameById 反查，
+   * 空则显示 game_other「其他」；鸿蒙端无游戏库，改为用户自行登记）。
+   * 存储格式 `id:name|id:name`，读取时解析。
+   */
+  static getGameName(gameId: number): string {
+    const raw: string = SettingsStore.getStr(StoreKey.GAME_NAMES, '');
+    if (raw.length === 0) {
+      return '';
+    }
+    const parts: Array<string> = raw.split('|');
+    for (let i = 0; i < parts.length; i++) {
+      const kv: Array<string> = parts[i].split(':');
+      if (kv.length === 2 && parseInt(kv[0], 10) === gameId) {
+        return kv[1];
+      }
+    }
+    return '';
+  }
+
+  static setGameName(gameId: number, name: string): void {
+    const raw: string = SettingsStore.getStr(StoreKey.GAME_NAMES, '');
+    const kept: Array<string> = [];
+    if (raw.length > 0) {
+      const parts: Array<string> = raw.split('|');
+      for (let i = 0; i < parts.length; i++) {
+        const kv: Array<string> = parts[i].split(':');
+        if (kv.length === 2 && parseInt(kv[0], 10) !== gameId) {
+          kept.push(parts[i]);
+        }
+      }
+    }
+    if (name.length > 0) {
+      kept.push(gameId + ':' + name);
+    }
+    SettingsStore.put(StoreKey.GAME_NAMES, kept.join('|'));
+  }
+
   /** 保存到外设成功后是否显示使用指南（对应安卓 key_show_save_guide，默认 true） */
   static getShowSaveGuide(): boolean {
     return SettingsStore.getBool(StoreKey.SHOW_SAVE_GUIDE, true);

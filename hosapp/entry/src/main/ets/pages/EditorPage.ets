@@ -169,10 +169,27 @@ export struct EditorPage {
   @State pressedCodes: Array<number> = [];
   /** 双指缩放的基准半径（方向盘/摇杆） */
   private pinchBaseR: number = 0;
+  /** 「设置游戏名称」弹窗的草稿名（gameId → 名字，对应原版 A/M 配置名）；须声明在 controller 之前 */
+  @State gameNameDraft: string = '';
+  /** 「设置游戏名称」弹窗（gameId → 名字） */
+  private gameNameDialog: CustomDialogController = new CustomDialogController({
+    builder: GameNameDialog({
+      gameId: this.gameId,
+      name: this.gameNameDraft,
+      onSave: (id: number, name: string): void => {
+        SettingsStore.setGameName(id, name);
+        this.status = name.length > 0
+          ? `游戏编号 ${id} 的名称已设为「${name}」`
+          : `已清除游戏编号 ${id} 的名称`;
+      }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Center
+  });
   /** 「切换数据」浮层：选中条目的类型（1=A 2=M 3=存档 4=预置）与名称 */
   @State loadKind: number = 0;
   @State loadSelName: string = '';
-  /** 「保存到本地」浮层的文件名与描述（原版 dragv_setting_save 的两个输入框） */
+    /** 「保存到本地」浮层的文件名与描述（原版 dragv_setting_save 的两个输入框） */
   @State saveDialogName: string = '';
   @State saveDialogDesc: string = '';
   /** 飞行按键的当前中心（vp） */
@@ -625,6 +642,13 @@ export struct EditorPage {
               this.saveDialogDesc = this.mapping.desc;
               this.panelTab = 5;
               this.touch();
+            }
+          },
+          {
+            value: '设置游戏名称',
+            action: (): void => {
+              this.gameNameDraft = SettingsStore.getGameName(this.gameId);
+              this.gameNameDialog.open();
             }
           },
           {
@@ -2963,8 +2987,12 @@ export struct EditorPage {
       this.selectedUid = '';
       this.panelTab = 0;
       this.touch();
+      // A/M「配置名」等效（原版 DeviceInfoActivity.onReadDeviceInfoReady：
+      // 设备只存 gameId，原版用本地游戏库反查名字，查不到显示 game_other「其他」）
+      const gName: string = SettingsStore.getGameName(cfg.gameId);
       this.status = '已读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间：' + cfg.keys.length + ' 个控件' +
-        (cfg.direction !== null ? ' + 方向盘' : '') + '，已备份到手机';
+        (cfg.direction !== null ? ' + 方向盘' : '') + '，游戏：' + (gName.length > 0 ? gName : '其他') +
+        '，已备份到手机';
       AppLog.info('xy', `读取槽位 ${slot} 进编辑器成功 ${bytes.length} 字节`);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
@@ -3139,5 +3167,64 @@ export struct EditorPage {
     } catch (e) {
       AppLog.warn('ui', msg);
     }
+  }
+}
+
+
+/**
+ * 「设置游戏名称」弹窗：登记 gameId → 游戏名。
+ * 对应安卓 A/M 配置名的来源（设备只存 gameId 第 5 字节，原版用本地游戏库反查，
+ * 查不到显示 game_other「其他」，见 abt.java:180-198）。鸿蒙无游戏库，改为手动登记。
+ */
+@CustomDialog
+struct GameNameDialog {
+  controller?: CustomDialogController;
+  gameId: number = 0;
+  @Prop name: string = '';
+  onSave: (gameId: number, name: string) => void = (id: number, n: string): void => {
+  };
+
+  build() {
+    Column({ space: 14 }) {
+      Text(`游戏名称（编号 ${this.gameId}）`)
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+      TextInput({ text: this.name, placeholder: '例如：和平精英' })
+        .width('100%')
+        .height(40)
+        .fontSize(14)
+        .onChange((v: string) => {
+          this.name = v;
+        })
+      Text('留空并保存 = 清除名称（读取时显示「其他」）')
+        .fontSize(10)
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+      Row({ space: 12 }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.btn_secondary_bg'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button('保存')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.brand'))
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.onSave(this.gameId, this.name.trim());
+            this.controller?.close();
+          })
+      }
+      .width('100%')
+    }
+    .width('86%')
+    .padding(20)
+    .borderRadius($r('app.float.radius_card'))
+    .backgroundColor($r('app.color.bg_card'))
   }
 }
