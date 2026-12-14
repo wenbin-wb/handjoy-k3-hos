@@ -1927,14 +1927,20 @@ export struct EditorPage {
             // （DragViewConfigKeyPressClick：this.n.setVisibility(0)，n = toggle_is_mouse_protect_container），
             // 开关写 KeyBean.upmouse（1=开 / 0=关，LocalMUtman:82 同款语义）。
             else if (this.currentType() === 17) {
-              Row({ space: 8 }) {
-                Text('鼠标保护').fontSize(12).fontColor(Color.White).layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.currentUpmouse() === 1 })
-                  .onChange((on: boolean) => {
-                    this.setUpmouse(on ? 1 : 0);
-                  })
+              // 原版该开关是**有条件可见**：PressClick:142-144
+              //   `if (!acj.k() || !hjdevice.a.b()) this.n.setVisibility(0);`
+              // 逍遥模式下 acj.k() 恒 true，故条件退化为 !a.b()；a.b() 为
+              // 「deviceType 是 4 或 8」的设备（hjdevice/a.java:151-154）——这些型号原版不显示。
+              if (this.supportsMouseProtect()) {
+                Row({ space: 8 }) {
+                  Text('鼠标保护').fontSize(12).fontColor(Color.White).layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.currentUpmouse() === 1 })
+                    .onChange((on: boolean) => {
+                      this.setUpmouse(on ? 1 : 0);
+                    })
+                }
+                .width('100%')
               }
-              .width('100%')
             }
             // 吃鸡视角（type13）：安卓面板里可见的是「无边框 / 全屏」两个按钮，但它们的作用是
             // 把 KeyBean.r 置为 -2 / -3 并 setEndX(-101)，只影响**编辑器画布上控件的外观**
@@ -2503,6 +2509,16 @@ export struct EditorPage {
     }
     c.points = pts;
     this.touch();
+  }
+
+  /**
+   * 该型号是否显示「鼠标保护」开关。原版 PressClick:142-144 的条件是
+   * `!acj.k() || !hjdevice.a.b()`；逍遥模式 acj.k() 恒 true，故等价于 `!a.b()`，
+   * 而 hjdevice/a.java:151-154 的 a.b() 为「deviceType == 4 或 8」。
+   */
+  private supportsMouseProtect(): boolean {
+    const type: number = this.snap.capability.type;
+    return type !== 4 && type !== 8;
   }
 
   /** 当前按键的 r（视角范围标记：-2 无边框 / -3 全屏 / >0 半径） */

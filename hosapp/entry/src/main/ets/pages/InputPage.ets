@@ -84,9 +84,11 @@ export struct InputPage {
   /** 鼠标轨迹（对应原版 MouseTestFragment 的 TrajectoryRelativeLayout）：光标位置 + 历史点 */
   @State mouseCursor: TrailPt = new TrailPt(0, 0, 0);
   @State mouseTrail: Array<TrailPt> = [];
-  /** 摇杆轨迹（对应原版 RockerAndTouchTestFragment 的 StickTraceView） */
+  /** 摇杆轨迹（对应原版 RockerAndTouchTestFragment 的 rocker_test_layout） */
   @State joyCursor: TrailPt = new TrailPt(0, 0, 0);
   @State joyTrail: Array<TrailPt> = [];
+  /** 触摸板轨迹（原版同 Fragment 的第二个 StickTraceView：rocker_or_touch_layout） */
+  @State padTrail: Array<TrailPt> = [];
   @State rows: Array<InputRow> = [];
   @State rawVisible: boolean = false;
   @State eventCount: number = 0;
@@ -101,6 +103,8 @@ export struct InputPage {
   private joyTrailAt: number = 0;
   /** 轨迹点自增 id（ForEach 稳定键） */
   private trailSeq: number = 0;
+  /** 触摸板轨迹采样节流时间戳 */
+  private padTrailAt: number = 0;
   private static readonly LAYOUT: Array<KeyRow> = InputPage.buildLayout();
   /** 轨迹最多保留的点数（原版轨迹层同样是有限的短期历史） */
   private static readonly TRAIL_MAX: number = 80;
@@ -200,7 +204,27 @@ export struct InputPage {
       this.pushJoyTrail(ev.x, ev.y);
     } else if (ev.kind === HjEventKind.PAD_ABS) {
       this.padText = `${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
+      // 触摸板是归一化坐标（约 -1..1），映射到与摇杆同样的圆内
+      this.pushPadTrail(ev.x * InputPage.JOY_RANGE, ev.y * InputPage.JOY_RANGE);
     }
+  }
+
+  /** 触摸板轨迹（原版 RockerAndTouchTestFragment 第二个 StickTraceView，走 b()） */
+  private pushPadTrail(x: number, y: number): void {
+    const scale: number = InputPage.JOY_R / InputPage.JOY_RANGE;
+    const nx: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, x * scale));
+    const ny: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, y * scale));
+    const now: number = Date.now();
+    if (now - this.padTrailAt < InputPage.TRAIL_SAMPLE_MS) {
+      return;
+    }
+    this.padTrailAt = now;
+    const next: Array<TrailPt> = this.padTrail.slice();
+    next.push(new TrailPt(++this.trailSeq, nx, ny));
+    while (next.length > InputPage.TRAIL_MAX) {
+      next.shift();
+    }
+    this.padTrail = next;
   }
 
   /** 是否鼠标轨迹的最后一个点（按 id 比较，避免依赖 index） */
@@ -406,6 +430,17 @@ export struct InputPage {
                   y: InputPage.MOUSE_H / 2 + pt.y - (this.isLastMouse(pt) ? 4 : 2)
                 })
             }, (pt: TrailPt) => `m-${pt.id}`)
+            // 跟手当前点：用 mouseCursor 实时渲染，不受 TRAIL_SAMPLE_MS 节流
+            //（提交说明承诺「末点不受节流影响」；原实现只渲染节流后的历史末点，最多滞后 50ms）
+            Circle()
+              .width(10)
+              .height(10)
+              .fill($r('app.color.brand'))
+              .opacity(0.9)
+              .position({
+                x: InputPage.MOUSE_W / 2 + this.mouseCursor.x - 5,
+                y: InputPage.MOUSE_H / 2 + this.mouseCursor.y - 5
+              })
             // 十字准线（便于判断方向）
             Column()
               .width(1)
@@ -463,6 +498,16 @@ export struct InputPage {
               .height(1)
               .width(InputPage.JOY_R * 2)
               .backgroundColor($r('app.color.divider'))
+            // 跟手当前点（同上，不受节流）
+            Circle()
+              .width(12)
+              .height(12)
+              .fill($r('app.color.brand'))
+              .opacity(0.9)
+              .position({
+                x: InputPage.JOY_R + this.joyCursor.x - 6,
+                y: InputPage.JOY_R + this.joyCursor.y - 6
+              })
             // 轨迹点
             ForEach(this.joyTrail, (pt: TrailPt) => {
               Circle()
@@ -482,9 +527,70 @@ export struct InputPage {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
+
+        // ---- 触摸板轨迹区（原版 RockerAndTouchTestFragment 的第二个 StickTraceView）----
+        Column({ space: 4 }) {
+          Row() {
+            Text('触摸板')
+              .fontSize(11)
+              .fontColor($r('app.color.text_secondary'))
+              .layoutWeight(1)
+            Text('清除')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+              .onClick(() => {
+                this.padTrail = [];
+                this.padTrailAt = 0;
+              })
+              .accessibilityText('清除触摸板轨迹')
+          }
+          .width('100%')
+
+          Stack({ alignContent: Alignment.Center }) {
+            Circle()
+              .width(InputPage.JOY_R * 2)
+              .height(InputPage.JOY_R * 2)
+              .fill($r('app.color.bg_card_alt'))
+              .stroke($r('app.color.divider'))
+              .strokeWidth(1)
+            Column()
+              .width(1)
+              .height(InputPage.JOY_R * 2)
+              .backgroundColor($r('app.color.divider'))
+            Row()
+              .height(1)
+              .width(InputPage.JOY_R * 2)
+              .backgroundColor($r('app.color.divider'))
+            ForEach(this.padTrail, (pt: TrailPt) => {
+              Circle()
+                .width(this.isLastPad(pt) ? 12 : 4)
+                .height(this.isLastPad(pt) ? 12 : 4)
+                .fill(this.isLastPad(pt) ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(this.isLastPad(pt) ? 1 : 0.35)
+                .position({
+                  x: InputPage.JOY_R + pt.x - (this.isLastPad(pt) ? 6 : 2),
+                  y: InputPage.JOY_R + pt.y - (this.isLastPad(pt) ? 6 : 2)
+                })
+            }, (pt: TrailPt) => `p-${pt.id}`)
+          }
+          .width(InputPage.JOY_R * 2)
+          .height(InputPage.JOY_R * 2)
+          .clip(true)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
     }
+  }
+
+  /** 是否触摸板轨迹的最后一个点 */
+  private isLastPad(pt: TrailPt): boolean {
+    const n: number = this.padTrail.length;
+    return n > 0 && this.padTrail[n - 1].id === pt.id;
   }
 
   @Builder

@@ -262,7 +262,7 @@ export struct SettingsPage {
           title: '查看设置教程',
           desc: '手柄/键鼠的连接与使用方法（官方图文）',
           onTap: (): void => {
-            this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=976&extra=');
+            this.openTutorial();
           }
         })
         ActionTile({
@@ -275,6 +275,35 @@ export struct SettingsPage {
       }
       .width('100%')
     }
+  }
+
+  /**
+   * 打开当前型号的设置教程。原版按内部设备 id 查表拼 URL
+   * （hjdevice/b.java:79-97 的 d()：id 4→976、2→980、7→977、8→978、9→979），
+   * 查不到时 toast「该设备暂无设置教程」（device_no_setting_guide）。
+   * 这里按能力 type 近似映射，未命中则提示而不是硬塞 K3 的教程（复核 D18）。
+   */
+  private openTutorial(): void {
+    const type: number = HjSession.get().snapshot().capability.type;
+    // type → BBS tid。K3/D3/Tmax 等与官方 id 的对应关系来自 b.java:79-97 的表；
+    // 未列出的型号给出提示，避免用错教程。
+    let tid: number = 0;
+    if (type === 6) {
+      tid = 976; // K3 / King1（官方 id 4）
+    } else if (type === 3) {
+      tid = 980; // Kmax / D3 系列（官方 id 2）
+    } else if (type === 1) {
+      tid = 977; // M2（官方 id 7）
+    } else if (type === 8) {
+      tid = 978; // Xmax / Nano（官方 id 8）
+    } else if (type === 4) {
+      tid = 979; // Tmax（官方 id 9）
+    }
+    if (tid === 0) {
+      this.toastMsg('该设备暂无设置教程');
+      return;
+    }
+    this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=' + tid + '&extra=');
   }
 
   /** K3 激活说明（原文取自 guide_fragment_k3_active_help2 / _body） */

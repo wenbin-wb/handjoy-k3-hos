@@ -163,6 +163,8 @@ export class HjDeviceName {
       ['HJ KING1', '6', 'King1'],
       ['HJ K3', '6', 'K3'],
       ['HJ KMAX', '3', 'Kmax'],
+      // 注意：hjdevice/a.java:71-98 的型号表里**没有 KMAX2**（只有 HJ kmax/STK M/D3/D4 → 3），
+      // 这里的 3 是按 Kmax 同族推定，未经源码核实（复核 D16）。若后续拿到设备回包可校正。
       ['HJ KMAX2', '3', 'Kmax2'],
       ['HJ D3', '3', 'D3'],
       ['HJ XMAX', '8', 'Xmax'],
