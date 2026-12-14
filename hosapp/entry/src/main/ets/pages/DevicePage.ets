@@ -9,6 +9,7 @@ import { HjConnectType, HjPadType } from '../common/HjConst';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { AppLog } from '../common/AppLog';
+import { SettingsStore } from '../common/SettingsStore';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile } from '../view/Widgets';
@@ -163,6 +164,21 @@ export struct DevicePage {
     }
   }
 
+  /**
+   * 型号展示文案。手动指定过型号时显示「自动识别结果（手动指定：X）」，让覆盖结果可见；
+   * 否则只显示自动识别结果。
+   */
+  private modelText(): string {
+    const auto: string = this.snap.capability.label.length > 0 ? this.snap.capability.label : '未知型号';
+    const overrideType: number = SettingsStore.getDeviceTypeOverride();
+    if (overrideType < 0) {
+      return auto;
+    }
+    const name: string = SettingsStore.getDeviceTypeOverrideName();
+    const shown: string = name.length > 0 ? name : `type ${overrideType}`;
+    return `${auto}（手动指定：${shown}）`;
+  }
+
   private isV2(): boolean {
     return this.snap.gen === HjProtoGen.V2;
   }
@@ -213,7 +229,9 @@ export struct DevicePage {
         InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
         InfoRow({ label: this.snap.developerMode ? '协议代际' : '设备版本', value: this.snap.protoText() })
         InfoRow({ label: '信号', value: this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-' })
-        InfoRow({ label: '设备型号', value: this.snap.capability.label })
+        // 手动指定型号时把覆盖值一并显示：覆盖只改 type，label 仍按设备广播名推断，
+        // 否则用户在「名字认不出型号」的场景下无从核对生效的是哪个型号（复核 D17）。
+        InfoRow({ label: '设备型号', value: this.modelText() })
         if (this.snap.statusText.length > 0) {
           Text(this.snap.statusText)
             .fontSize(10)
