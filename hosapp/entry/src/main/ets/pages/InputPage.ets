@@ -29,6 +29,17 @@ class KeyRow {
   keys: Array<KeyDef> = [];
 }
 
+/** 轨迹点（画布内坐标，vp） */
+class TrailPt {
+  x: number = 0;
+  y: number = 0;
+
+  constructor(x: number, y: number) {
+    this.x = x;
+    this.y = y;
+  }
+}
+
 /**
  * 数值小块（鼠标/滚轮/摇杆/触摸板）。
  * 必须是 @Component + @Prop：@Builder 的参数按值传递，数值变化后不会刷新（同 SegBtn 的坑）。
@@ -66,6 +77,12 @@ export struct InputPage {
   @State wheelText: string = '0';
   @State joyText: string = '0, 0';
   @State padText: string = '-';
+  /** 鼠标轨迹（对应原版 MouseTestFragment 的 TrajectoryRelativeLayout）：光标位置 + 历史点 */
+  @State mouseCursor: TrailPt = new TrailPt(0, 0);
+  @State mouseTrail: Array<TrailPt> = [];
+  /** 摇杆轨迹（对应原版 RockerAndTouchTestFragment 的 StickTraceView） */
+  @State joyCursor: TrailPt = new TrailPt(0, 0);
+  @State joyTrail: Array<TrailPt> = [];
   @State rows: Array<InputRow> = [];
   @State rawVisible: boolean = false;
   @State eventCount: number = 0;
@@ -75,7 +92,24 @@ export struct InputPage {
   private pending: Array<InputRow> = [];
   private flushTimer: number = -1;
   private pressedCodes: Set<number> = new Set<number>();
+  /** 轨迹采样节流时间戳 */
+  private mouseTrailAt: number = 0;
+  private joyTrailAt: number = 0;
   private static readonly LAYOUT: Array<KeyRow> = InputPage.buildLayout();
+  /** 轨迹最多保留的点数（原版轨迹层同样是有限的短期历史） */
+  private static readonly TRAIL_MAX: number = 80;
+  /** 鼠标测试区尺寸（vp）：矩形轨迹区 */
+  private static readonly MOUSE_W: number = 300;
+  private static readonly MOUSE_H: number = 140;
+  /** 摇杆测试区半径（vp）：圆形轨迹区 */
+  private static readonly JOY_R: number = 70;
+  /** 摇杆输入量程（协议里摇杆是 ±100） */
+  private static readonly JOY_RANGE: number = 100;
+  /**
+   * 轨迹采样间隔（毫秒）。鼠标/摇杆事件可达 100Hz+，逐事件重建 ForEach 会明显掉帧；
+   * 按 50ms（20Hz）采样足够看清轨迹走向，又不卡。末点位置每次都更新，不受采样限制。
+   */
+  private static readonly TRAIL_SAMPLE_MS: number = 50;
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -143,13 +177,54 @@ export struct InputPage {
       this.pressed = Array.from(this.pressedCodes);
     } else if (ev.kind === HjEventKind.MOUSE_MOVE) {
       this.mouseText = `dx=${ev.x} dy=${ev.y}`;
+      this.pushMouseTrail(ev.x, ev.y);
     } else if (ev.kind === HjEventKind.MOUSE_WHEEL) {
       this.wheelText = `${ev.wheel}`;
     } else if (ev.kind === HjEventKind.JOYSTICK) {
       this.joyText = `${ev.x}, ${ev.y}`;
+      this.pushJoyTrail(ev.x, ev.y);
     } else if (ev.kind === HjEventKind.PAD_ABS) {
       this.padText = `${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
     }
+  }
+
+  /** 鼠标轨迹：把相对位移累积成区域内的绝对光标位置（对应原版 MouseTestFragment 的光标移动） */
+  private pushMouseTrail(dx: number, dy: number): void {
+    const halfW: number = InputPage.MOUSE_W / 2;
+    const halfH: number = InputPage.MOUSE_H / 2;
+    const nx: number = Math.max(-halfW, Math.min(halfW, this.mouseCursor.x + dx));
+    const ny: number = Math.max(-halfH, Math.min(halfH, this.mouseCursor.y + dy));
+    this.mouseCursor = new TrailPt(nx, ny);
+    const now: number = Date.now();
+    if (now - this.mouseTrailAt < InputPage.TRAIL_SAMPLE_MS) {
+      return;
+    }
+    this.mouseTrailAt = now;
+    const next: Array<TrailPt> = this.mouseTrail.slice();
+    next.push(new TrailPt(nx, ny));
+    while (next.length > InputPage.TRAIL_MAX) {
+      next.shift();
+    }
+    this.mouseTrail = next;
+  }
+
+  /** 摇杆轨迹：把 ±JOY_RANGE 的轴值映射到圆形区域内（对应原版 StickTraceView） */
+  private pushJoyTrail(x: number, y: number): void {
+    const scale: number = InputPage.JOY_R / InputPage.JOY_RANGE;
+    const nx: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, x * scale));
+    const ny: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, y * scale));
+    this.joyCursor = new TrailPt(nx, ny);
+    const now: number = Date.now();
+    if (now - this.joyTrailAt < InputPage.TRAIL_SAMPLE_MS) {
+      return;
+    }
+    this.joyTrailAt = now;
+    const next: Array<TrailPt> = this.joyTrail.slice();
+    next.push(new TrailPt(nx, ny));
+    while (next.length > InputPage.TRAIL_MAX) {
+      next.shift();
+    }
+    this.joyTrail = next;
   }
 
   private mouseSummary(): string {
@@ -173,6 +248,7 @@ export struct InputPage {
           this.statusBar()
           this.keyboardCard()
           this.axisCard()
+          this.trailCard()
           this.eventCard()
         }
         .width('100%')
@@ -252,6 +328,132 @@ export struct InputPage {
           AxisItem({ label: '触摸板', value: this.padText })
         }
         .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  /**
+   * 轨迹可视化（对应原版两个测试 Fragment）：
+   *   鼠标 → MouseTestFragment（TrajectoryRelativeLayout，光标移动留下轨迹）
+   *   摇杆 → RockerAndTouchTestFragment（StickTraceView，轴值轨迹 + clear_rocker_data 清除）
+   * 数值只能看瞬时值，轨迹才能看出连续移动是否顺滑、方向是否正确。
+   */
+  @Builder
+  trailCard(): void {
+    SectionCard({ title: '轨迹测试', subtitle: '移动键鼠看轨迹' }) {
+      Column({ space: 10 }) {
+        // ---- 鼠标轨迹区 ----
+        Column({ space: 4 }) {
+          Row() {
+            Text('鼠标')
+              .fontSize(11)
+              .fontColor($r('app.color.text_secondary'))
+              .layoutWeight(1)
+            Text('清除')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+              .onClick(() => {
+                this.mouseTrail = [];
+                this.mouseCursor = new TrailPt(0, 0);
+                this.mouseTrailAt = 0;
+              })
+              .accessibilityText('清除鼠标轨迹')
+          }
+          .width('100%')
+
+          // 轨迹层：ForEach 画历史点（读 @State 数组，变化即重绘）
+          Stack({ alignContent: Alignment.Center }) {
+            ForEach(this.mouseTrail, (pt: TrailPt, idx: number) => {
+              Circle()
+                .width(idx === this.mouseTrail.length - 1 ? 8 : 4)
+                .height(idx === this.mouseTrail.length - 1 ? 8 : 4)
+                .fill(idx === this.mouseTrail.length - 1 ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(idx === this.mouseTrail.length - 1 ? 1 : 0.35)
+                .position({
+                  x: InputPage.MOUSE_W / 2 + pt.x - (idx === this.mouseTrail.length - 1 ? 4 : 2),
+                  y: InputPage.MOUSE_H / 2 + pt.y - (idx === this.mouseTrail.length - 1 ? 4 : 2)
+                })
+            }, (pt: TrailPt, idx: number) => `m-${idx}-${pt.x}-${pt.y}`)
+            // 十字准线（便于判断方向）
+            Column()
+              .width(1)
+              .height(InputPage.MOUSE_H)
+              .backgroundColor($r('app.color.divider'))
+            Row()
+              .height(1)
+              .width(InputPage.MOUSE_W)
+              .backgroundColor($r('app.color.divider'))
+          }
+          .width(InputPage.MOUSE_W)
+          .height(InputPage.MOUSE_H)
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+          .clip(true)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        // ---- 摇杆轨迹区 ----
+        Column({ space: 4 }) {
+          Row() {
+            Text('摇杆 / 触摸板')
+              .fontSize(11)
+              .fontColor($r('app.color.text_secondary'))
+              .layoutWeight(1)
+            Text('清除')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+              .onClick(() => {
+                this.joyTrail = [];
+                this.joyCursor = new TrailPt(0, 0);
+                this.joyTrailAt = 0;
+              })
+              .accessibilityText('清除摇杆轨迹')
+          }
+          .width('100%')
+
+          Stack({ alignContent: Alignment.Center }) {
+            // 外圈 + 十字
+            Circle()
+              .width(InputPage.JOY_R * 2)
+              .height(InputPage.JOY_R * 2)
+              .fill($r('app.color.bg_card_alt'))
+              .stroke($r('app.color.divider'))
+              .strokeWidth(1)
+            Column()
+              .width(1)
+              .height(InputPage.JOY_R * 2)
+              .backgroundColor($r('app.color.divider'))
+            Row()
+              .height(1)
+              .width(InputPage.JOY_R * 2)
+              .backgroundColor($r('app.color.divider'))
+            // 轨迹点
+            ForEach(this.joyTrail, (pt: TrailPt, idx: number) => {
+              Circle()
+                .width(idx === this.joyTrail.length - 1 ? 12 : 4)
+                .height(idx === this.joyTrail.length - 1 ? 12 : 4)
+                .fill(idx === this.joyTrail.length - 1 ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(idx === this.joyTrail.length - 1 ? 1 : 0.35)
+                .position({
+                  x: InputPage.JOY_R + pt.x - (idx === this.joyTrail.length - 1 ? 6 : 2),
+                  y: InputPage.JOY_R + pt.y - (idx === this.joyTrail.length - 1 ? 6 : 2)
+                })
+            }, (pt: TrailPt, idx: number) => `j-${idx}-${pt.x}-${pt.y}`)
+          }
+          .width(InputPage.JOY_R * 2)
+          .height(InputPage.JOY_R * 2)
+          .clip(true)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
     }

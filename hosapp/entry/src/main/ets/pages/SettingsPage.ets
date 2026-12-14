@@ -51,6 +51,7 @@ export struct SettingsPage {
           this.appearanceCard()
           this.connectionCard()
           this.modelCard()
+          this.helpCard()
           this.dataCard()
           this.developerCard()
           this.aboutCard()
@@ -241,6 +242,84 @@ export struct SettingsPage {
         .padding({ top: 4, bottom: 4 })
       }
       .width('100%')
+    }
+  }
+
+  /**
+   * 使用帮助（对照原版两处入口）：
+   *   1. 「设置教程」——ConnectQuestionFragment:139-147 → DeviceTypeWrap 的 BBS 教程链接（K3 = tid 976）
+   *   2. 「K3激活」——GuideActOrConnFragment:164-165（guide_fragment_k3_active_help2 / _body 原文）
+   * 原版激活靠 USB 调试窗口点确定（Android 专有），鸿蒙无此通道，故此处给原文 + 适配说明。
+   */
+  @Builder
+  helpCard(): void {
+    SectionCard({ title: '使用帮助' }) {
+      Column({ space: 8 }) {
+        ActionTile({
+          title: '查看设置教程',
+          desc: '手柄/键鼠的连接与使用方法（官方图文）',
+          onTap: (): void => {
+            this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=976&extra=');
+          }
+        })
+        ActionTile({
+          title: 'K3 激活说明',
+          desc: '首次使用需要先激活，点开看步骤',
+          onTap: (): void => {
+            this.showK3ActiveDialog();
+          }
+        })
+      }
+      .width('100%')
+    }
+  }
+
+  /** K3 激活说明（原文取自 guide_fragment_k3_active_help2 / _body） */
+  private showK3ActiveDialog(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: 'K3激活',
+        message: '.使用数据线连接K3与手机\n' +
+          '.等待手机弹出USB调试窗口\n' +
+          '.在USB调试窗口中点击确定\n\n' +
+          '说明：USB 调试授权是安卓系统的能力，鸿蒙系统不提供该通道。' +
+          '若你的 K3 还没激活过，请先用一台安卓手机按上面三步激活一次；' +
+          '激活完成后，K3 可以直接以蓝牙键盘身份连接本机使用（逍遥模式映射保存在键盘芯片里）。',
+        primaryButton: {
+          value: '知道了',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '打开教程',
+          action: (): void => {
+            this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=976&extra=');
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '激活说明弹窗失败');
+    }
+  }
+
+  /** 打开外部链接（鸿蒙用 openLink；失败回退复制到剪贴板） */
+  private openUrl(url: string): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      ctx.openLink(url, { appLinkingOnly: false });
+    } catch (e) {
+      AppLog.warn('ui', `打开链接失败：${(e as BusinessError).code}`);
+      this.copyToClipboard(url);
+    }
+  }
+
+  private async copyToClipboard(text: string): Promise<void> {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.toastMsg('链接已复制，可在浏览器打开');
+    } catch (e) {
+      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
     }
   }
 
