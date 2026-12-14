@@ -10,6 +10,7 @@ import { HjSession } from '../ble/HjSession';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
 import { AppConst, RouteName } from '../common/AppConst';
+import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, ActionTile, StatusChip } from '../view/Widgets';
@@ -24,9 +25,15 @@ export struct SettingsPage {
   @State layoutOverride: number = -1;
   /** 专业模式开关（与快照里的 developerMode 同源，进页面时读取一次） */
   @State developerMode: boolean = false;
+  /** 手动指定的设备型号 type（-1 = 自动识别），对应安卓「机型选择」 */
+  @State modelOverride: number = -1;
+  /** 手动型号的展示名（type 6 同时对应 KING1 与 K3，只能靠名字区分高亮） */
+  @State modelOverrideName: string = '';
   private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
+    this.modelOverride = SettingsStore.getDeviceTypeOverride();
+    this.modelOverrideName = this.modelLabel(this.modelOverride);
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.colorMode = SettingsStore.getColorMode();
     this.autoReconnect = SettingsStore.getAutoReconnect();
@@ -43,6 +50,7 @@ export struct SettingsPage {
         Column({ space: BreakpointUtil.gutter(this.tier) }) {
           this.appearanceCard()
           this.connectionCard()
+          this.modelCard()
           this.dataCard()
           this.developerCard()
           this.aboutCard()
@@ -93,6 +101,87 @@ export struct SettingsPage {
         .width('100%')
       }
       .width('100%')
+    }
+  }
+
+  /**
+   * 设备型号（对照安卓 DeviceSelectActivity「请选择您当前使用的设备」，device_select_title）。
+   * 用途：设备广播名识别不出型号时手动纠正，影响能力判定（哪些设置项可用）。
+   * 默认「自动识别」；选了型号后写入偏好，连接时覆盖自动识别结果（HjDeviceName.toModel 的 overrideType）。
+   */
+  @Builder
+  modelCard(): void {
+    SectionCard({
+      title: '设备型号',
+      subtitle: this.modelOverride < 0 ? '自动识别' : `手动指定：${this.modelLabel(this.modelOverride)}`
+    }) {
+      Column({ space: 8 }) {
+        Text('设备名字识别不出型号时，可以在这里手动指定；指定后按该型号判断可用功能。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
+        Flex({ wrap: FlexWrap.Wrap }) {
+          // 「自动识别」+ 9 个型号（安卓 DeviceSelectActivity 的候选）
+          Text('自动识别')
+            .fontSize(12)
+            .fontColor(this.modelOverride < 0 ? Color.White : $r('app.color.text_primary'))
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .margin({ right: 8, bottom: 8 })
+            .backgroundColor(this.modelOverride < 0 ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+            .borderRadius($r('app.float.radius_chip'))
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.setModelOverride(-1);
+            })
+            .accessibilityText('设备型号自动识别')
+          ForEach(HjDeviceName.candidates(), (m: HjModelInfo) => {
+            Text(m.label)
+              .fontSize(12)
+              .fontColor(this.modelOverrideName === m.label ? Color.White : $r('app.color.text_primary'))
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .margin({ right: 8, bottom: 8 })
+              .backgroundColor(this.modelOverrideName === m.label ?
+                $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+              .borderRadius($r('app.float.radius_chip'))
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .onClick(() => {
+                this.setModelOverride(m.type, m.label);
+              })
+              .accessibilityText(`指定型号 ${m.label}`)
+          }, (m: HjModelInfo) => `model-${m.label}`)
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  private modelLabel(type: number): string {
+    if (type < 0) {
+      return '自动识别';
+    }
+    const list: Array<HjModelInfo> = HjDeviceName.candidates();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].type === type) {
+        return list[i].label;
+      }
+    }
+    return `type ${type}`;
+  }
+
+  private setModelOverride(type: number, label: string = ''): void {
+    this.modelOverride = type;
+    this.modelOverrideName = type < 0 ? '自动识别' : label;
+    SettingsStore.setDeviceTypeOverride(type);
+    this.toastMsg(type < 0 ? '已改为自动识别设备型号' : `已指定型号：${label}（重新连接后生效）`);
+  }
+
+  private toastMsg(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1600 });
+    } catch (e) {
+      AppLog.warn('ui', msg);
     }
   }
 
@@ -289,6 +378,16 @@ export struct SettingsPage {
           InfoRow({ label: '系统 API', value: `${deviceInfo.sdkApiVersion}` })
           InfoRow({ label: '手机型号', value: deviceInfo.productModel })
         }
+        // 完整「关于」页（对照安卓 AboutActivity：图标/版本/官网/公众号/版权 + 版本号连击）
+        ActionTile({
+          title: '查看关于详情',
+          desc: '版本信息、官方网站、联系方式',
+          onTap: (): void => {
+            if (this.pathStack !== undefined) {
+              this.pathStack.pushPath({ name: RouteName.ABOUT });
+            }
+          }
+        })
         Divider().color($r('app.color.divider'))
         Text('本应用为非官方维护工具，用于个人 HandJoy 键鼠设备的连接、配置与故障诊断，与设备厂商无隶属关系。')
           .fontSize(10)

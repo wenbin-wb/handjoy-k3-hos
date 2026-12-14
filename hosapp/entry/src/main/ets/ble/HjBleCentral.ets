@@ -12,6 +12,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { HjUuid, HjCmd, HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { XyUuid, XyConst } from '../common/XyUuids';
 import { AppLog } from '../common/AppLog';
+import { SettingsStore } from '../common/SettingsStore';
 import { HjFrame, HjFrameDecoder, HjFrameBuilder, HjInputEvent, HjProtocolParser, HjDeviceInfo } from '../protocol/HjProtocol';
 
 /** 蓝牙接口错误码（依据 SDK @ohos.bluetooth.ble.d.ts 的 @throws 说明） */
@@ -431,7 +432,7 @@ export class HjBleCentral {
     this.gen = HjProtoGen.UNKNOWN;
     this.decoder.reset();
     this.parser.reset();
-    const model: HjModelInfo = HjDeviceName.toModel(name);
+    const model: HjModelInfo = HjDeviceName.toModel(name, SettingsStore.getDeviceTypeOverride());
     this.parser.setDeviceType(model.type);
     try {
       const gatt: ble.GattClientDevice = ble.createGattClientDevice(deviceId);

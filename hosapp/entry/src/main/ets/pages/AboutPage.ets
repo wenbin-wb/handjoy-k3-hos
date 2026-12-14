@@ -1,0 +1,235 @@
+/**
+ * 关于页（对照安卓 AboutActivity / AboutFragment，res/layout/activity_about.xml）。
+ *
+ * 原版条目与行为（逐条对齐，来源 ui/activity/AboutActivity.java）：
+ *   1. App 图标 + 名称                       —— 原版是品牌名，本仓用应用名
+ *   2. 版本号                               —— Activity:54,104-109；5 连击（600ms 窗口）翻转隐藏调试开关
+ *   3. 官方网站 www.handjoy.com             —— :64-65 → WebActivity 打开（此处用系统浏览器）
+ *   4. 微信公众号 handjoy66                 —— 原版 :99 走 default 分支、无任何点击处理；
+ *                                              鸿蒙无公众号跳转能力，改为「复制到剪贴板」
+ *   5. 版权 掌趣环球科技有限公司版权所有       —— activity_about.xml:5
+ *
+ * 安卓的 QQ 群条目是 visibility=gone 的隐藏项（activity_about.xml:12），不移植。
+ */
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { AppConst } from '../common/AppConst';
+import { AppLog } from '../common/AppLog';
+import { SettingsStore } from '../common/SettingsStore';
+import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
+import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
+
+/** 版本号连击打开隐藏调试开关：原版 600ms 内的 5 次点击（AboutActivity:73-97） */
+const TAP_WINDOW_MS: number = 600;
+const TAP_REQUIRED: number = 5;
+
+@Component
+export struct AboutPage {
+  @State tier: number = ScreenTier.COMPACT;
+  /** 版本号连击计数与首次点击时间 */
+  private tapCount: number = 0;
+  private tapFirstAt: number = 0;
+  private pathStack: NavPathStack | undefined = undefined;
+
+  aboutToAppear(): void {
+    this.tier = BreakpointUtil.tier(this.getUIContext());
+  }
+
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: BreakpointUtil.gutter(this.tier) }) {
+          this.brandCard()
+          this.linksCard()
+          this.copyrightCard()
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
+        .padding({
+          left: BreakpointUtil.pagePadding(this.tier),
+          right: BreakpointUtil.pagePadding(this.tier),
+          top: 8,
+          bottom: 24
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .scrollBar(BarState.Auto)
+    }
+    .title('关于')
+    .onReady((ctx: NavDestinationContext) => {
+      this.pathStack = ctx.pathStack;
+    })
+    .backgroundColor($r('app.color.bg_page'))
+  }
+
+  /** App 图标 + 名称 + 版本号（版本号 5 连击） */
+  @Builder
+  brandCard(): void {
+    SectionCard({ title: '应用' }) {
+      Column({ space: 10 }) {
+        Image($r('app.media.startIcon'))
+          .width(72)
+          .height(72)
+          .objectFit(ImageFit.Contain)
+          .draggable(false)
+          .accessibilityText('应用图标')
+        Text(AppConst.APP_NAME)
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+        // 版本号：连击 5 次切换隐藏调试开关（原版 firmware_debug）
+        Text(`v${AppConst.APP_VERSION}`)
+          .fontSize(13)
+          .fontColor($r('app.color.text_secondary'))
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.onVersionTap();
+          })
+          .accessibilityText(`版本号 ${AppConst.APP_VERSION}`)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+    }
+  }
+
+  /** 官方网站 / 微信公众号（原版 AboutActivity:64-72） */
+  @Builder
+  linksCard(): void {
+    SectionCard({ title: '联系我们' }) {
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('官方网站')
+              .fontSize(14)
+              .fontColor($r('app.color.text_primary'))
+            Text('www.handjoy.com')
+              .fontSize(11)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Text('打开')
+            .fontSize(12)
+            .fontColor($r('app.color.brand'))
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.brand_soft'))
+            .borderRadius($r('app.float.radius_chip'))
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.openUrl('http://www.handjoy.com');
+            })
+            .accessibilityText('打开官方网站')
+        }
+        .width('100%')
+
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('微信公众号')
+              .fontSize(14)
+              .fontColor($r('app.color.text_primary'))
+            Text('handjoy66')
+              .fontSize(11)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Text('复制')
+            .fontSize(12)
+            .fontColor($r('app.color.brand'))
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.brand_soft'))
+            .borderRadius($r('app.float.radius_chip'))
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.copyText('handjoy66');
+            })
+            .accessibilityText('复制公众号')
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  /** 版权 + 免责说明（activity_about.xml:5「掌趣环球科技有限公司版权所有」） */
+  @Builder
+  copyrightCard(): void {
+    SectionCard({ title: '版权' }) {
+      Column({ space: 6 }) {
+        Text('掌趣环球科技有限公司版权所有')
+          .fontSize(12)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        if (SettingsStore.getDeveloperMode()) {
+          InfoRow({ label: '系统 API', value: `${deviceInfo.sdkApiVersion}` })
+          InfoRow({ label: '手机型号', value: deviceInfo.productModel })
+          InfoRow({ label: '应用包名', value: AppConst.BUNDLE })
+        }
+        Divider().color($r('app.color.divider'))
+        Text('本应用为非官方维护工具，用于个人 HandJoy 键鼠设备的连接、配置与故障诊断，与设备厂商无隶属关系。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
+      }
+      .width('100%')
+    }
+  }
+
+  /**
+   * 版本号连击（原版 AboutActivity:73-97）：600ms 内连点 5 次翻转隐藏调试开关。
+   * 原版成功提示是英文调试文案，这里保留行为、改成中文提示。
+   */
+  private onVersionTap(): void {
+    const now: number = Date.now();
+    if (now - this.tapFirstAt > TAP_WINDOW_MS) {
+      this.tapCount = 0;
+      this.tapFirstAt = now;
+    }
+    this.tapCount++;
+    if (this.tapCount < TAP_REQUIRED) {
+      return;
+    }
+    this.tapCount = 0;
+    this.tapFirstAt = 0;
+    // 翻转「专业模式」：相当于原版 firmware_debug 的可见性切换
+    const next: boolean = !SettingsStore.getDeveloperMode();
+    SettingsStore.setDeveloperMode(next);
+    this.toast(next ? '已开启专业模式' : '已关闭专业模式');
+    AppLog.info('ui', `关于页版本号连击：专业模式=${next}`);
+  }
+
+  private openUrl(url: string): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      ctx.openLink(url, { appLinkingOnly: false });
+    } catch (e) {
+      AppLog.warn('ui', `打开链接失败：${(e as BusinessError).code}`);
+      this.copyText(url);
+    }
+  }
+
+  private async copyText(text: string): Promise<void> {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.toast('已复制：' + text);
+    } catch (e) {
+      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
+      this.toast('复制失败');
+    }
+  }
+
+  private toast(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1600 });
+    } catch (e) {
+      AppLog.warn('ui', msg);
+    }
+  }
+}

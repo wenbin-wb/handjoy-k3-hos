@@ -157,7 +157,7 @@ export class HjSession {
       this.state.connecting = false;
       this.state.gen = gen;
       this.reconnectAttempts = 0;
-      const model: HjModelInfo = HjDeviceName.toModel(this.state.deviceName);
+      const model: HjModelInfo = HjDeviceName.toModel(this.state.deviceName, SettingsStore.getDeviceTypeOverride());
       this.state.capability = DeviceCapabilities.of(model);
       AppLog.info('conn', `已连接：${this.state.deviceName} 协议=${gen === HjProtoGen.V2 ? 'V2' : 'V1'} 型号=${this.state.capability.label}`);
       // 连接期间申请蓝牙长时任务，降低后台被系统回收的概率

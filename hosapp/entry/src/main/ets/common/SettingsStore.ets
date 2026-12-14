@@ -118,6 +118,15 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.DEVELOPER_MODE, v);
   }
 
+  /** 手动指定的设备型号 type（-1 = 自动识别） */
+  static getDeviceTypeOverride(): number {
+    return SettingsStore.getNum(StoreKey.DEVICE_TYPE_OVERRIDE, -1);
+  }
+
+  static setDeviceTypeOverride(v: number): void {
+    SettingsStore.put(StoreKey.DEVICE_TYPE_OVERRIDE, v);
+  }
+
   /** 保存到外设成功后是否显示使用指南（对应安卓 key_show_save_guide，默认 true） */
   static getShowSaveGuide(): boolean {
     return SettingsStore.getBool(StoreKey.SHOW_SAVE_GUIDE, true);

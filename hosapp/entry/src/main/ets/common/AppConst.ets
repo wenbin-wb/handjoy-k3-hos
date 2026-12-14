@@ -20,6 +20,7 @@ export class RouteName {
   static readonly EDITOR: string = 'editor';
   static readonly DIAGNOSE: string = 'diagnose';
   static readonly SETTINGS: string = 'settings';
+  static readonly ABOUT: string = 'about';
 }
 
 /** 持久化键（@ohos.data.preferences） */
@@ -35,6 +36,12 @@ export class StoreKey {
   static readonly DEVELOPER_MODE: string = 'developer_mode';
   /** 编辑器对齐用的游戏截图（相册 URI，仅本机保存） */
   static readonly EDITOR_BG_URI: string = 'editor_bg_uri';
+  /**
+   * 手动指定的设备型号 type（-1 = 自动识别）。
+   * 对应安卓的「机型选择」（DeviceSelectActivity，标题 device_select_title「请选择您当前使用的设备」），
+   * 用于设备广播名识别不出型号时手动纠正能力判定。
+   */
+  static readonly DEVICE_TYPE_OVERRIDE: string = 'device_type_override';
   /** 保存到外设成功后是否还显示使用指南（对应安卓 key_show_save_guide，勾「不再提醒」后置 false） */
   static readonly SHOW_SAVE_GUIDE: string = 'key_show_save_guide';
   static readonly XY_BACKUP_A: string = 'xy_backup_A';

@@ -139,13 +139,43 @@ export class HjDeviceName {
     return name !== undefined && name.length > 0 && name.toUpperCase().startsWith('HANDJOY');
   }
 
-  static toModel(name: string): HjModelInfo {
+  /**
+   * 设备名 -> 型号。overrideType >= 0 时用调用方提供的型号覆盖自动识别结果
+   * （对应安卓「机型选择」：用户在 DeviceSelectActivity 里手动选型号后，能力判定按所选型号走）。
+   * label/isV2 仍按真实名字推断——名字是设备上报的事实，型号是可纠正的判断。
+   */
+  static toModel(name: string, overrideType: number = -1): HjModelInfo {
     const info = new HjModelInfo();
     info.name = name;
-    info.type = HjDeviceName.matchType(name);
+    const auto: number = HjDeviceName.matchType(name);
+    info.type = overrideType >= 0 ? overrideType : auto;
     info.label = HjDeviceName.labelOf(name);
     info.isV2 = HjDeviceName.isV2Name(name);
     return info;
+  }
+
+  /** 手动型号选择用的候选列表（对照安卓 DeviceSelectActivity 的 9 个型号，type 依 hjdevice/a.java） */
+  static candidates(): Array<HjModelInfo> {
+    const out: Array<HjModelInfo> = [];
+    const raw: Array<Array<string>> = [
+      ['HJ NPRO2', '2', 'nPro2'],
+      ['HJ TMAX', '4', 'Tmax'],
+      ['HJ KING1', '6', 'King1'],
+      ['HJ K3', '6', 'K3'],
+      ['HJ KMAX', '3', 'Kmax'],
+      ['HJ KMAX2', '3', 'Kmax2'],
+      ['HJ D3', '3', 'D3'],
+      ['HJ XMAX', '8', 'Xmax'],
+      ['HJ NANO', '8', 'Nano']
+    ];
+    for (let i = 0; i < raw.length; i++) {
+      const m: HjModelInfo = new HjModelInfo();
+      m.name = raw[i][0];
+      m.type = parseInt(raw[i][1], 10);
+      m.label = raw[i][2];
+      out.push(m);
+    }
+    return out;
   }
 
   private static labelOf(name: string): string {

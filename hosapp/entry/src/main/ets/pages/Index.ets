@@ -20,6 +20,7 @@ import { PresetPage } from './PresetPage';
 import { EditorPage } from './EditorPage';
 import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
+import { AboutPage } from './AboutPage';
 
 @Entry
 @Component
@@ -113,6 +114,8 @@ struct Index {
       DiagnosePage()
     } else if (name === RouteName.SETTINGS) {
       SettingsPage()
+    } else if (name === RouteName.ABOUT) {
+      AboutPage()
     }
   }
 
