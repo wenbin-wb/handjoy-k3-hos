@@ -74,6 +74,8 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 | **`docs/10-v2变更与验收.md`** | v2 功能对照、验证矩阵、未实现项 |
 | **`docs/11-xiaoyao-protocol.md`** | **逍遥模式协议**：0x2000 服务族、分块写入、指令流 opcode、坐标/键码换算、回读 |
 | **`docs/12-realdevice-verification.md`** | **真机验证报告（P0）**：实测值、完整十六进制、返回码、12 项缺陷修复、未通过项 |
+| **`docs/13-interaction-redesign.md`** | 编辑器 1:1 复刻全记录（四轮复核、已知偏差速查） |
+| **`docs/14-android-parity-audit.md`** | **安卓功能迁移盘点**：已实现 9 域逐项对照、平台不可行 8 类、原版死代码 9 处、待补 2 项、已知差异 8 条 |
 | `docs/shots/` | 模拟器截图（含 58/58、40/40 自检、预置编码字节数） |
 | `docs/shots/realdevice/` | **真机截图与取证**（连接/回读/自检/界面改版、A 空间 225 字节十六进制、导出日志） |
 | `dist/entry-default-signed.hap` | 本机签名产物（见 §5 注意事项） |

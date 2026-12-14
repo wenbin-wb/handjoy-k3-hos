@@ -1,0 +1,189 @@
+# 14 · 安卓功能迁移盘点（Full Parity Audit）
+
+> 目的：回答「安卓所有功能是否都迁移过来了」。本文是**可核查的完整性清单**，
+> 逐项给出「安卓实现位置 → 鸿蒙实现位置 → 状态」或「不做 + 源码依据」。
+>
+> 采集基线：APK `1.30.2.1839_1552488`（`com.sta.mz`），反编译产物见 `re/jadx/sources`、`re/apktool/res`。
+> 行号随 APK 版本漂移；换版本需重跑核对。
+>
+> 最近更新：2026-12-15（无人值守轮次）
+
+---
+
+## 0. 结论摘要
+
+| 维度 | 数量 | 说明 |
+|---|---|---|
+| 安卓 Activity | 25 | 含 ViewBinding/Lambda 生成类，实体约 16 个 |
+| 安卓 Fragment | 40 | 含生成类，实体约 22 个 |
+| 编辑器自定义 View / Container | 10 / 8 | 全部已核对 |
+| **已在鸿蒙实现** | **9 大功能域** | 见 §1 |
+| **平台不可行（明确不做）** | **8 类** | 见 §2，均有源码/平台依据 |
+| **原版死代码（不移植）** | **9 处** | 见 §3，从未被实例化或无调用方 |
+| **待补（暂缓）** | **2 项** | 宏系统、A/M 配置名，见 §4 |
+
+---
+
+## 1. 已实现并对齐（逐项可查）
+
+### 1.1 首页 / 连接
+
+| 功能 | 安卓实现 | 鸿蒙实现 | 状态 |
+|---|---|---|---|
+| 设备扫描列表（名称/地址/RSSI/型号） | `ConnectQuestionActivity` 状态 D（`:279-289`） | `Index.scanCard` | ✅ |
+| 扫描 8 秒自动停止 | `ConnectQuestionActivity:70` | `HjBleCentral.SCAN_AUTO_STOP_MS` + 定时器 | ✅ |
+| 「没有搜索到设备」空态 + 5 条排查建议 | `conqaty_title_search_fail` / `conqaty_fail_desc` | `Index.scanTips()`（文案逐字） | ✅ |
+| 点击设备连接 | `ConnectQuestionActivity:170-177` | `Index` 列表 onClick | ✅ |
+| 连接超时（原版 5~15 秒，取上限） | `ConnectingActivity` 三档超时 | `HjBleCentral.CONNECT_TIMEOUT_MS = 15000` | ✅ |
+| 初始化超时（25 秒） | `ConnectingActivity` + `HjKeyEvent:11` | `INIT_TIMEOUT_MS = 25000` | ✅ |
+| 失联自动重连 + 上限提示 | `failed.overtimes`（150s 内 ≥3 次） | `HjSession.scheduleReconnect`（2s×3，达上限写 errorText 可见） | ✅（阈值按鸿蒙实现，见 §5 差异） |
+| 蓝牙未开的可读提示 | 原版直接 `enable()` 掩盖 | `HjBleCentral` 检测 + `emitError` 文案 | ✅（鸿蒙约束下的等效） |
+| 连接失败分类文案 | 原版 6 个失败 action **全部映射同一句「连接失败」**（`ConnectQuestionActivity:468-495`） | `describeBleError` 细分 6 类错误码 | ✅（比原版更细，见 §5） |
+
+### 1.2 设备页
+
+| 功能 | 安卓实现 | 鸿蒙实现 | 状态 |
+|---|---|---|---|
+| 设备名/固件/芯片/序列号/连接参数 | `DeviceInfoActivity` | `DevicePage.infoCard` | ✅ |
+| 固件信息只读展示 | `DeviceInfoActivity`（升级链路） | `DevicePage.firmwareCard`（**只读，不写**） | ✅（写入属高危，见 §2） |
+| **压枪配置（4 组 + 当前档）** | `DeviceInfoActivity.cs_config` + `dialog_gunconfig_setting`（`agb`/`agc` 读 0x2010/0x2011） | `DevicePage.recoilCard` + `RecoilEditDialog`（0..100 滑杆）+ `HjBleCentral.writeXiaoyaoRecoil` | ✅ |
+| HID / 配置模式切换 | `h.a().a(dev, 0/1)`，`DragViewActivity:167-169` | `DevicePage.switchHid` / `editor` 进入退出 | ✅ |
+| 键位槽读取 + 录制写入 | `HjDevTestActivity` | `DevicePage` 录制 7 键 | ✅ |
+| 鼠标保护/疾跑锁定等键盘设置 | `SettingActivity` | `DevicePage.settingCard` | ✅ |
+| GATT 服务列表 | 原版无此页（排障用） | `DevicePage.servicesCard`（仅专业模式） | ✅（鸿蒙补充） |
+
+### 1.3 编辑器（核心）
+
+| 功能 | 安卓实现 | 鸿蒙实现 | 状态 |
+|---|---|---|---|
+| 按键盘生成按键（同键重复只选中） | `DragViewContainer:2283-2374` | `EditorPage.handleInput` | ✅ |
+| 按键外观（40dp 圆图 + 单行键名） | `single_key_mode_*` 原图 | APK 原图入库，逐像素一致 | ✅ |
+| 拖拽移动 / 双指缩放（方向盘、摇杆） | `DragViewItem` + `PinchGesture` 等效 | `EditorPage` PanGesture + PinchGesture | ✅ |
+| 拖到工具栏删除图标 = 删除 | `DragViewContainer.b():1841-1844` | 拖动时 `seeting_bar_icon_delete` + 松手判定 | ✅ |
+| 点按键 → 飞入面板徽标位（300ms） | 原版视图物理移动 | 浮层 + 隐藏近似（见 §5） | ✅ |
+| 设置面板两栏（左功能项 40dp / 右专属控件） | `drag_view_config_container.xml` | `EditorPage.cfgPanel()` | ✅ |
+| 面板纯黑不透明背景 | `black_test.png` 实测 RGBA(0,0,0,255) | `#000000` | ✅ |
+| **面板左栏 7 项（逍遥模式）** | `acj.b(int)` 的 `k()` 分支 → 19/16/21/23/24/20/27 | `EditorPage.cfgItems()` | ✅ |
+| 面板项名称 | `acj.b(Context,int)`（逐字） | 同名（含原版「弹窗模式」错配文案，照抄） | ✅ |
+| **UI 索引 → 设备 type 转换** | 各 `*Utman.setType()`：19→1、16→17、21→10、23→7、24→8、20→13、27→23 | `onCfgItem` 的 `types=[1,17,10,7,8,13,23]` | ✅ |
+| 普通点击：防止视觉失灵三态 | `NormalUtman`（`upmouse` 0/1/2） | `EditorPage` SegBtn 三态 | ✅ |
+| 连续点击：速度滑杆 + 开关键 + 设置按键 + 恢复默认 | `RepeatUtman` | `EditorPage` type7 分支 | ✅ |
+| 按下抬起点击：说明 + 双点 | `DoubleClickUtman` | `EditorPage` type10 分支 | ✅ |
+| **按下点击：鼠标保护开关** | `PressClick`：`toggle_is_mouse_protect_container setVisibility(0)` | `EditorPage` type17 分支（`upmouse` 0/1） | ✅ |
+| **吃鸡视角：无边框 / 全屏** | `LocalMUtman:195-204`（`r=-2` / `r=-3` + `endX=-2`） | `EditorPage` type13 分支 + `setViewRange` | ✅ |
+| 分身模式：2/3 个分身 + 关闭/开启 | `DivideUtman` | `EditorPage` type8 分支 | ✅ |
+| **分身点画布显示/拖动** | `DragViewKeyDivide`（母键隐藏 `:1525`，分身用 `single_key_mode_divide`） | `EditorPage.subPoints`（母键隐藏、专属图、可拖） | ✅ |
+| **点击分身 = 打开母键设置** | `Container.c():250-253` 转 parent | 同 | ✅ |
+| 一键两击：主键 + 蓝色松开点 | `acd.java:164-173` 双点记录 | `subPoints` 蓝点可拖 | ✅ |
+| 方向盘：疾跑切换 + 四键自定义 | `DorNormalUtman` | `EditorPage` 方向盘分支 | ✅ |
+| 摇杆：疾跑锁定 + 锁定键 | `MotionNormal` | `EditorPage` 摇杆分支 | ✅ |
+| 视角：鼠标速度 | `MouseFpsUtman` | `EditorPage` 视角分支 | ✅ |
+| **「切换数据」编辑器内浮层** | `DragViewLoadContainer`（`Container:1050-1070` addView） | `EditorPage.loadPanel`（panelTab=4） | ✅ |
+| **「保存到本地」另存为浮层** | `DragViewSaveContainer` + `dragv_setting_save.xml`（文件名 + 描述 + 列表 + 保存/返回） | `EditorPage.savePanel`（panelTab=5） | ✅ |
+| 「保存到外设」子菜单 A/M | `keys_map_toolbar_more_0_sub` | 二选一对话框（ArkUI 无二级菜单） | ✅（等效） |
+| 保存成功指南（可不再提醒） | `Container:624-640` + `key_show_save_guide` | `EditorPage.showSaveSuccessGuide` + `SettingsStore.getShowSaveGuide` | ✅ |
+| 恢复默认 / 查看包名和分辨率 | `KeysMapToolBar:179-181` | 更多菜单 | ✅ |
+| 进入切配置模式 / 退出切 HID | `DragViewActivity:167-169` | `aboutToAppear` / `aboutToDisappear` | ✅ |
+
+### 1.4 输入测试（设备测试）
+
+| 功能 | 安卓实现 | 鸿蒙实现 | 状态 |
+|---|---|---|---|
+| 按键测试（网格 + 按下高亮） | `HjDevKeyTestFragment` | `InputPage.keyboardCard` | ✅ |
+| **鼠标轨迹可视化** | `MouseTestFragment`（`TrajectoryRelativeLayout`） | `InputPage.trailCard` 鼠标区（十字准线 + 80 点轨迹 + 清除） | ✅ |
+| **摇杆/触摸轨迹 + 清除** | `RockerAndTouchTestFragment`（`StickTraceView` + `clear_rocker_data`） | `InputPage.trailCard` 摇杆区 | ✅ |
+| 轴值/滚轮/触摸板数值 | 原版各 Fragment 内 | `InputPage.axisCard`（@Component+@Prop 保证刷新） | ✅ |
+| 进出切配置模式 | `HjDevTestActivity.onStart` | `InputPage.aboutToAppear/Disappear` | ✅ |
+| 事件流记录 | 原版无 | `InputPage.eventCard` | ✅（鸿蒙补充） |
+
+### 1.5 预设 / 关于 / 设置
+
+| 功能 | 安卓实现 | 鸿蒙实现 | 状态 |
+|---|---|---|---|
+| 官方预置浏览 | 云端布局库（`DragViewLoadContainer` 列表） | `PresetPage`（内置 rawfile 方案） | ✅ |
+| 预置导入（.d 文本/JSON） | `z1/abw` 解析 | `PresetCodec` + `PresetPage.doImport` | ✅ |
+| 预置载入编辑器 | 「切换数据」选文件 | 预置页「载入到编辑器」+ 编辑器 `onShown` 消费 | ✅ |
+| 关于：图标/版本/官网/公众号/版权 | `AboutActivity` + `AboutFragment` | `AboutPage` | ✅ |
+| 版本号 5 连击隐藏开关 | `AboutActivity:73-97`（600ms） | `AboutPage.onVersionTap`（翻转专业模式） | ✅ |
+| 设备型号手动指定 | `DeviceSelectActivity`（9 型号） | `SettingsPage.modelCard` + `HjDeviceName.candidates()` | ✅ |
+| 设置教程链接 | `ConnectQuestionFragment:139-147`（K3 → tid 976） | `SettingsPage.helpCard` | ✅ |
+| K3 激活说明 | `GuideActOrConnFragment:164-165` 原文 | `SettingsPage.showK3ActiveDialog`（原文 + 鸿蒙适配说明） | ✅ |
+| 外观/连接行为/数据与隐私 | `SettingActivity` | `SettingsPage` | ✅ |
+| 诊断（协议自检 42 条） | 原版无 | `DiagnosePage`（专业模式入口） | ✅（鸿蒙补充） |
+
+---
+
+## 2. 平台不可行（明确不做，附依据）
+
+| # | 功能 | 安卓实现 | 不可行原因 |
+|---|---|---|---|
+| 1 | **触摸注入 / 悬浮窗映射界面** | `FloatViewManager`、`CaptureService`、`touchservice/*` | 鸿蒙不允许第三方应用向其他应用注入触摸事件，也无法绘制系统级悬浮映射层。这也是本仓只做「逍遥模式」（映射写进键盘芯片）的根本原因 |
+| 2 | **USB 调试激活链路** | `WaitingPresenter:145-153`、`ConnectingActivity:434-444`、`tutorial*` 全套 | 依赖 USB Accessory + ADB 授权 + `Settings.Secure adb_enabled` + `getprop persist.security.adbinput`；鸿蒙 NEXT 无这些 API/属性 |
+| 3 | 厂商 ROM 设置页跳转 | `miui.intent.action.APP_PERM_EDITOR`、`com.miui.powerkeeper`、`com.iqoo.powersaving`、`android.settings.*` | 鸿蒙设备上不存在这些组件 |
+| 4 | 读取应用信息（UsageStats） | `z1/aaf.java:62-73`、`z1/ahd.java:46-54` | 鸿蒙无 UsageStatsManager；改为显式手动流程 |
+| 5 | 固件升级（OAD） | `FwListActivity` / `FwSelectActivity` / `docs/08` | 高危不可逆：原实现无回读校验、无断点续传、进度 ≥99% 时错误按成功处理。本仓**只读不写** |
+| 6 | 登录 / 账号 / 云同步 | `LoginActivity`、`UserInfoActivity`、`oss` 上传 | 云端服务 + 账号体系；且连接/映射全链路**不校验登录态**（`ConnectQuestionActivity:313-318` 反而移除登录菜单） |
+| 7 | 游戏大厅 / 虚拟引擎 / 录屏启动 | `MainActivity`、`LoadingActivity`、VirtualApp | 依赖双开虚拟引擎与 MediaProjection，鸿蒙无对应能力 |
+| 8 | 按键宏录制 | `DragViewMacroContainer`、`MacroManagerUtman`、`CaptureService` | 录制依赖触摸采集；且宏库数据（`macro_touch.d`）与云端均不可得（用户本轮明确「宏功能可以暂时不做」） |
+
+---
+
+## 3. 原版死代码（不移植，均有证据）
+
+| # | 对象 | 证据 |
+|---|---|---|
+| 1 | `ChooseXiaoYActivity` | 未在 `AndroidManifest.xml` 注册、全源码树无 `.build(ATY_CHOOSE_XIAOY)` 调用、按钮无监听 |
+| 2 | `DragViewSettingContainer` | 全源码树无 `new DragViewSettingContainer(...)` |
+| 3 | `DragViewSimpleContainer` | 全源码树无 `new DragViewSimpleContainer(...)` |
+| 4 | `DragViewTipsShowContainer` | 全源码树无实例化 |
+| 5 | `custom/DragGuideView` | 字段 `Container.U` 从未被赋值（无 `new DragGuideView(...)`） |
+| 6 | `widget/HjKeysPromptView` | 仅出现在 `R.java` 资源常量，无任何实例化 |
+| 7 | `DragViewConfigDorCustomKeys` | 无外部实例化（`DragViewConfigContainer` 无引用） |
+| 8 | `ConnectQuestionActivity` 的 3 处不可见控件 | `tv_scan` 恒 `invisible`（只 setText 不 setVisible）、`mainQuestionView` 恒 `gone`、`connect_failed_introduction` 恒 `gone` 且数据从未填充 |
+| 9 | `GuideActOrConnFragment` 的死热区/死按钮 | 「检测激活」末页按钮被自身逻辑设 `invisible`（`:393-401`）；`connect_success` 从不显示；`to_device_repair` 热区点击处理器为空 lambda |
+
+---
+
+## 4. 待补（暂缓，非遗漏）
+
+| # | 功能 | 状态 | 说明 |
+|---|---|---|---|
+| 1 | 按键宏面板（`RecordMacroUtman2`：我的/官方宏 tab、上传、编辑、执行方式单次/循环、搜索） | **暂缓** | 用户 2026-12-15 明确「宏功能可以暂时不做」。技术上：宏列表需读 `touchdata/<包名>/macro/macro_touch.d`，本仓无宏数据；录制需触摸采集，鸿蒙不可行。可做部分：若用户提供宏文件，可实现「读列表 + 选 macroId 绑定」（编码器已支持 type23 写宏槽位） |
+| 2 | A/M 空间配置名称显示 | **未完成** | 原版 `DeviceInfoActivity.onReadDeviceInfoReady(index, name)` 经 `z1/abt`（ConfigTransfer）异步回填；`abt` 走 `LocalBroadcastManager` + 数据库，读取路径尚未定位到具体协议命令，需真机加日志再确认 |
+
+---
+
+## 5. 已知实现差异（有意为之，非缺陷）
+
+| 项 | 安卓 | 鸿蒙 | 原因 |
+|---|---|---|---|
+| 飞行动画 | 同一个 View 物理移动 | 浮层 + 原位置隐藏近似 | ArkUI 无「视图跨容器移动」能力 |
+| 二级子菜单 | `SimpleTextRvAdapter` 支持子项 | 二选一对话框 | ArkUI `bindMenu` 不支持嵌套子菜单 |
+| 删除判定 | 手指位置 + 位移门槛 | 控件中心 + PanGesture 默认距离 | 交互模型差异 |
+| 重连阈值 | 150 秒窗口内 ≥3 次 | 2 秒间隔 × 3 次 | 鸿蒙无「系统配对态」语义，按可观测信号折中 |
+| 失败原因文案 | 6 个内部 action → 同一句「连接失败」 | 按错误码细分 6 类可读文案 | 鸿蒙可观测的错误码更细；原版 UI 层面并不分类 |
+| 首启教学浮层 | `DragGuideView`（**死代码**） | 未做 | 原版从未实例化 |
+| 待机键（问号键） | `dragv_config_doc_desc_standby_key` | 未做 | 可选功能：放占位键后按键即绑定；本仓未接 |
+| 组合键（`shiftkey`） | `DragViewConfigKeyUnite` | 未做 | **逍遥模式不支持**：`acd.java` 编码完全不读 `shiftkey`，`acj.b()` 的逍遥分支也无该项 |
+
+---
+
+## 6. 核查方法（可复现）
+
+```powershell
+# 1) 列出安卓全部界面类
+Get-ChildItem re\jadx\sources\com\handjoy\utman\ui\activity -Filter *.java
+Get-ChildItem re\jadx\sources\com\handjoy\utman\ui\fragment -Filter *.java
+
+# 2) 判断某个 Container/View 是否真的被使用（死代码判定）
+Get-ChildItem re\jadx\sources -Recurse -Filter *.java |
+  Select-String -Pattern "new DragViewSimpleContainer"
+
+# 3) 面板控件真实可见性（XML 初始 + 代码 setVisibility）
+#    见 work/panel_visibility.py、work/field_map.py 的临时脚本思路
+
+# 4) 面板项名称与 type 转换
+#    acj.b(Context,int) 取名称；各 *Utman 的 setType(x) 取设备 type
+```
+
+**门禁**：`devecocli build clean` 0 告警、`devecocli check lint` 0 error、协议自检 42 条断言。
