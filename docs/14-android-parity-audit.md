@@ -149,7 +149,9 @@
 | # | 功能 | 状态 | 说明 |
 |---|---|---|---|
 | 1 | 按键宏面板（`RecordMacroUtman2`：我的/官方宏 tab、上传、编辑、执行方式单次/循环、搜索） | **暂缓** | 用户 2026-12-15 明确「宏功能可以暂时不做」。技术上：宏列表需读 `touchdata/<包名>/macro/macro_touch.d`（`acv.java:246-254`），本仓无宏数据；录制需触摸采集，鸿蒙不可行。可做部分：若用户提供宏文件，可实现「读列表 + 选 macroId 绑定」（编码器已支持 type23 写宏槽位，`acd.java:209-213`） |
-| 2 | A/M 空间配置名称显示 | **未完成** | 原版 `DeviceInfoActivity.onReadDeviceInfoReady(index, name)` 经 `z1/abt`（ConfigTransfer）异步回填；`abt` 走 `LocalBroadcastManager` + 数据库，读取路径尚未定位到具体协议命令，需真机加日志再确认 |
+| 2 | ~~A/M 空间配置名称显示~~ | **已实现（等效）** | 核实机制：设备包头第 5 字节只存 gameId（`abs.java` 取 `[5]`），原版用本地游戏库反查名字（`abt.java:180-187`），查不到显示 `game_other`「其他」（`:190-198`）。游戏库属游戏大厅（§2 第 7 条不可行），故改为**手动登记**：`SettingsStore.getGameName/setGameName` + 编辑器「更多 → 设置游戏名称」+ `readToEditor` 状态栏显示「游戏：<名字或『其他』>」 |
+
+**§4 待补项现仅剩宏面板一项。**
 
 ### 4.1 已核实「不是缺陷」的疑点（避免重复排查）
 
