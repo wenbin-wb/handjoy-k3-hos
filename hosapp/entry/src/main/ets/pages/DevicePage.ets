@@ -81,6 +81,10 @@ export struct DevicePage {
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
+    // 进页即读一次压枪配置（原版 DeviceInfoActivity:219-220 进页先读 0x2010/0x2011）
+    if (this.snap.connected) {
+      this.session.refreshXiaoyaoStatus();
+    }
   }
 
   aboutToDisappear(): void {
@@ -337,7 +341,7 @@ export struct DevicePage {
               Text(`${idx + 1}`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_tertiary'))
-              Text(`${v}`)
+              Text(this.recoilReady() ? `${v}` : '--')
                 .fontSize(20)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand') : $r('app.color.text_primary'))
@@ -349,6 +353,10 @@ export struct DevicePage {
             .onClick(() => {
               if (!this.snap.connected) {
                 this.toast('先连接键盘');
+                return;
+              }
+              if (!this.recoilReady()) {
+                this.toast('还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）');
                 return;
               }
               this.recoilEditSlot = idx + 1;
@@ -382,6 +390,16 @@ export struct DevicePage {
     }
   }
 
+  /**
+   * 是否已从设备读到压枪基线（0x2011 至少 4 字节）。
+   * 未读到时**禁止编辑**：原版是进页即先读再用读回值回填（DeviceInfoActivity:219-220 +
+   * showConfigDialog:552-553 用 mConfigs.a[i]），本仓若在未读到基线时用 0 填充再整包写回，
+   * 会把设备里其余 3 组的真实力度清零（复核指出的高危项）。
+   */
+  private recoilReady(): boolean {
+    return this.snap.xyRecoilParam.length > 0 && this.recoilValues().length === DevicePage.RECOIL_COUNT;
+  }
+
   /** 从快照的十六进制串解析 4 组压枪力度（HjProtocol.toHex 输出形如 "0A 14 1E 28"） */
   private recoilValues(): Array<number> {
     const out: Array<number> = [];
@@ -402,6 +420,10 @@ export struct DevicePage {
 
   /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
   private async saveRecoil(slot: number, value: number): Promise<void> {
+    if (!this.recoilReady()) {
+      this.toast('未读到压枪基线，已取消（避免覆盖设备里的其它组）');
+      return;
+    }
     const cur: Array<number> = this.recoilValues();
     const idx: number = slot - 1;
     if (idx < 0 || idx >= DevicePage.RECOIL_COUNT) {

@@ -159,8 +159,10 @@ struct Index {
           if (!this.snap.connected) {
             this.connectCard()
           }
-          // 扫描结果（安卓主界面主体就是设备列表）
-          if (this.scanItems.length > 0 && !this.snap.connected) {
+          // 扫描结果（安卓主界面主体就是设备列表）。
+          // 注意必须把「扫完了但一个都没找到」也算进渲染条件，否则 scanCard 内部的
+          // 无结果空态（scanItems.length === 0）永远不会被求值——复核指出的高危死代码。
+          if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit === 0)) {
             this.scanCard()
           }
           // 已连接：设备 + 大入口「键位设置」+ 次级入口（安卓连接后即进键位设置）

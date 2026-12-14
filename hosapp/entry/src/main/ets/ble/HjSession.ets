@@ -87,9 +87,6 @@ export class HjListener {
   };
   onScan: (items: Array<HjScanItem>) => void = () => {
   };
-  /** 扫描自动停止（hit = 发现设备数，0 表示没有搜索到设备） */
-  onScanFinished: (hit: number) => void = () => {
-  };
   onError: (msg: string) => void = () => {
   };
 }
@@ -141,9 +138,6 @@ export class HjSession {
       this.scanning = false;
       this.state.scanning = false;
       this.state.scanHit = hit;
-      for (let i = 0; i < this.listeners.length; i++) {
-        this.listeners[i].onScanFinished(hit);
-      }
       this.emitState();
     };
     hooks.onStateChange = (text: string): void => {
@@ -368,25 +362,43 @@ export class HjSession {
     if (this.scanning) {
       return;
     }
+    // 先启动、成功后再置标志：BLE 层在「蓝牙未开启」等分支会提前返回（不抛异常、
+    // 也不会走 onScanFinished），若先置 scanning 会让 UI 永远停在「扫描中」。
+    this.state.scanHit = -1; // 新一轮扫描：清掉上一轮结果，避免空态残留
+    this.emitState();
+    const started: boolean = await this.ble.startScan();
+    if (!started) {
+      this.scanning = false;
+      this.state.scanning = false;
+      this.emitState();
+      return;
+    }
     this.scanning = true;
     this.state.scanning = true;
-    // 新一轮扫描：清掉上一轮的结果计数，避免「没有搜索到设备」空态残留
-    this.state.scanHit = -1;
     this.emitState();
-    await this.ble.startScan();
   }
 
+  /** 用户手动停止扫描：让 BLE 层按当前命中数回传结论（原版停止即判定找到/没找到） */
   stopScan(): void {
     this.scanning = false;
     this.state.scanning = false;
-    this.ble.stopScan();
+    this.ble.stopScan(true);
     this.emitState();
   }
 
-  async connect(deviceId: string, name: string): Promise<void> {
+  /**
+   * 连接设备。
+   * @param resetAttempts 是否清零自动重连计数。用户主动连接/切换设备时清零；
+   *        自动重连内部调用必须传 false，否则计数永远归零、上限提示永不触发
+   *        （复核指出的中危项：原版 ConnectingActivity:217-227 用独立持久计数，
+   *        仅在连接成功时归零 :200）。
+   */
+  async connect(deviceId: string, name: string, resetAttempts: boolean = true): Promise<void> {
     this.stopScan();
     this.cancelReconnect();
-    this.reconnectAttempts = 0;
+    if (resetAttempts) {
+      this.reconnectAttempts = 0;
+    }
     this.manualDisconnect = false;
     this.state.deviceId = deviceId;
     this.state.deviceName = name;
@@ -498,7 +510,7 @@ export class HjSession {
     this.cancelReconnect();
     this.reconnectTimer = setTimeout(() => {
       AppLog.info('conn', `自动重连（第 ${this.reconnectAttempts} 次）`);
-      this.connect(this.state.deviceId, this.state.deviceName);
+      this.connect(this.state.deviceId, this.state.deviceName, false);
     }, 2000);
   }
 

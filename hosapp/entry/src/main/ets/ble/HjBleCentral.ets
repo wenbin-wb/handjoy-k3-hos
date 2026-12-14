@@ -147,10 +147,26 @@ export class HjBleCentral {
   private scanMap: Map<string, HjScanItem> = new Map<string, HjScanItem>();
   /** 扫描自动停止定时器 */
   private scanTimer: number = -1;
+  /**
+   * 本轮扫描「空中发现的 HandJoy 设备」数量（不含扫描前合并进来的已配对设备）。
+   * 原版「没有搜索到设备」判定用的是适配器里过滤后的 HJ 设备数
+   * （common/a.java:42 仅收 HjDeviceName 命中的设备，:51 返回该数；
+   * ConnectQuestionActivity:110-117/285-293 用它决定是否显示排查建议），
+   * 因此不能拿 scanMap.size 当口径（那会把耳机等非 HJ 设备和已配对设备都算进来）。
+   */
+  private airHjHit: number = 0;
   /** GATT 连接超时定时器 */
   private connectTimer: number = -1;
   /** 初始化超时定时器 */
   private initTimer: number = -1;
+  /**
+   * 连接代际：每次 connect() 递增。discover() 在开头快照它，每个 await 之后比对，
+   * 不一致说明期间发生过断开/重连，旧续体必须安静退出——否则会用旧代际的
+   * onConnected 回调、并清掉新一轮的 initTimer（复核指出的加固项）。
+   */
+  private connSeq: number = 0;
+  /** 服务是否已发现（用于区分「连上但服务发现卡住」与「根本连不上」两类超时） */
+  private servicesReady: boolean = false;
 
   get connectionGen(): HjProtoGen {
     return this.gen;
@@ -205,13 +221,17 @@ export class HjBleCentral {
 
   // ---------------- 扫描 ----------------
 
-  async startScan(): Promise<void> {
+  /**
+   * 开始扫描。返回是否真的启动了（用于让上层回滚 scanning 标志：
+   * 蓝牙未开等提前返回的分支不会走 onScanFinished，若不回滚会让 UI 永远停在「扫描中」）。
+   */
+  async startScan(): Promise<boolean> {
     if (this.scanning) {
-      return;
+      return true;
     }
     if (!this.isBluetoothOn()) {
       this.emitError('蓝牙未开启，请先在系统设置中打开蓝牙');
-      return;
+      return false;
     }
     this.scanCb = (results: Array<ble.ScanResult>): void => {
       this.handleScan(results);
@@ -221,22 +241,25 @@ export class HjBleCentral {
       ble.startBLEScan(HjBleCentral.buildScanFilters(), HjBleCentral.buildScanOptions());
       this.scanning = true;
       this.scanMap.clear();
+      this.airHjHit = 0;
       this.emitState('正在扫描附近的 BLE 设备…');
       this.mergePairedDevices();
       // 到点自动停（原版 8 秒），停后由上层展示「没有搜索到设备」空态
       this.clearScanTimer();
       this.scanTimer = setTimeout(() => {
         this.scanTimer = -1;
-        const hit: number = this.scanMap.size;
+        const hit: number = this.airHjHit;
         this.stopScan();
-        this.emitState(hit > 0 ? `扫描结束，发现 ${hit} 个设备` : '扫描结束，没有搜索到设备');
+        this.emitState(hit > 0 ? `扫描结束，发现 ${hit} 个键盘` : '扫描结束，没有搜索到设备');
         this.hooks.onScanFinished(hit);
       }, HjBleCentral.SCAN_AUTO_STOP_MS);
     } catch (e) {
       // 注册成功但启动失败：成对撤销监听
       this.offScanListener();
       this.emitError(HjBleCentral.describeBleError(e as Object, '扫描'));
+      return false;
     }
+    return true;
   }
 
   /**
@@ -263,7 +286,12 @@ export class HjBleCentral {
     return options;
   }
 
-  stopScan(): void {
+  /**
+   * 停止扫描。reportResult=true 时按当前空口命中数回传结论
+   * （原版手动停止会立刻给出「找到/没找到」的判定：ConnectQuestionActivity:285-295）。
+   * connect() 内部调用的 stopScan 不传该参数，避免把「连接前停扫」误报成扫描结论。
+   */
+  stopScan(reportResult: boolean = false): void {
     this.clearScanTimer();
     if (this.scanning) {
       try {
@@ -274,6 +302,11 @@ export class HjBleCentral {
     }
     this.offScanListener();
     this.scanning = false;
+    if (reportResult) {
+      const hit: number = this.airHjHit;
+      this.emitState(hit > 0 ? `已停止扫描，发现 ${hit} 个键盘` : '已停止扫描，没有搜索到设备');
+      this.hooks.onScanFinished(hit);
+    }
   }
 
   private offScanListener(): void {
@@ -329,7 +362,12 @@ export class HjBleCentral {
       const model: HjModelInfo = HjDeviceName.toModel(name);
       item.isHj = model.type !== -1;
       item.model = item.isHj ? model.label : '';
+      const known: boolean = this.scanMap.has(r.deviceId);
       this.scanMap.set(r.deviceId, item);
+      // 只对「本轮空中首次发现的 HJ 设备」计数（同设备重复上报不重复计）
+      if (item.isHj && !known) {
+        this.airHjHit++;
+      }
     }
     this.publishScanList();
   }
@@ -429,6 +467,8 @@ export class HjBleCentral {
   async connect(deviceId: string, name: string): Promise<void> {
     this.stopScan();
     this.cleanup(true);
+    this.connSeq++;
+    this.servicesReady = false;
     this.gen = HjProtoGen.UNKNOWN;
     this.decoder.reset();
     this.parser.reset();
@@ -451,13 +491,19 @@ export class HjBleCentral {
       this.clearConnectTimer();
       this.connectTimer = setTimeout(() => {
         this.connectTimer = -1;
-        if (this.connected) {
+        // 只有「服务已发现」才算真正就绪；单纯 STATE_CONNECTED 不足以放行——
+        // 否则 getServices() 挂起时会永久停在「已连接，正在发现服务…」（复核指出的超时缺口）
+        if (this.servicesReady) {
           return;
         }
-        AppLog.warn('ble', '连接超时，自动放弃');
+        AppLog.warn('ble', this.connected ? '服务发现超时，自动放弃' : '连接超时，自动放弃');
+        const wasConnected: boolean = this.connected;
         this.cleanup(true);
-        this.emitError(`连接超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒未连上）：` +
-          '请确认外设已开机、在手机附近，且没有被其他手机占用');
+        this.emitError(wasConnected
+          ? `已连上设备但服务发现超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒）：` +
+            '请断开后重试，或重启外设电源'
+          : `连接超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒未连上）：` +
+            '请确认外设已开机、在手机附近，且没有被其他手机占用');
       }, HjBleCentral.CONNECT_TIMEOUT_MS);
     } catch (e) {
       this.cleanup(true);
@@ -474,9 +520,9 @@ export class HjBleCentral {
 
   /** 清理：注销监听 + close；full=false 时保留 gatt 引用（远端断开场景） */
   private cleanup(full: boolean): void {
-    // 连接/初始化超时定时器一并清掉，避免上一轮的幽灵超时打断新一轮
-    this.clearConnectTimer();
-    this.clearInitTimer();
+    // 清掉全部超时定时器（连接/初始化/扫描），避免上一轮的幽灵超时打断新一轮
+    this.clearAllTimers();
+    this.servicesReady = false;
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt !== undefined) {
       try {
@@ -542,8 +588,13 @@ export class HjBleCentral {
     if (gatt === undefined) {
       return;
     }
+    const seq: number = this.connSeq; // 代际快照：await 之后比对，过了就安静退出
     try {
       const services: Array<ble.GattService> = await gatt.getServices();
+      if (seq !== this.connSeq) {
+        AppLog.info('ble', '服务发现期间发生重连，丢弃旧的发现结果');
+        return;
+      }
       let desc: string = '';
       for (let i = 0; i < services.length; i++) {
         const svc: ble.GattService = services[i];
@@ -556,6 +607,7 @@ export class HjBleCentral {
         }
       }
       this.clearConnectTimer();
+      this.servicesReady = true;
       this.hooks.onServices(desc);
       // 初始化超时（原版 25 秒）；探完逍遥模式即算初始化完成
       this.clearInitTimer();
@@ -567,12 +619,29 @@ export class HjBleCentral {
       }, HjBleCentral.INIT_TIMEOUT_MS);
       // 与原版时序对齐（z1/adi.java:41-46、60-75）：先等设备就绪，再开通知，再等一段才开始读。
       await this.delay(XyConst.CONNECT_SETTLE_MS);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.enableNotifications();
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(XyConst.NOTIFY_SETTLE_MS);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.runInitSequence();
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.probeXiaoyao();
+      if (seq !== this.connSeq) {
+        return;
+      }
       this.clearInitTimer();
     } catch (e) {
+      this.clearConnectTimer();
+      this.clearInitTimer();
       this.emitError(HjBleCentral.describeBleError(e as Object, '服务发现'));
     }
   }
@@ -954,13 +1023,14 @@ export class HjBleCentral {
     for (let i = 0; i < 4; i++) {
       payload[i] = param[i] & 0xFF;
     }
-    try {
-      await this.writeStrict(this.xyRecoilParamChar, payload);
-      return 0;
-    } catch (e) {
-      this.emitError(`写入压枪参数失败：${(e as BusinessError).code}`);
+    // writeStrict 内部 catch 后返回 false（不抛异常），必须检查返回值；
+    // 对照同文件 writeXiaoyaoConfig 的 `if (!await this.writeStrict(...)) return -2;`
+    const ok: boolean = await this.writeStrict(this.xyRecoilParamChar, payload);
+    if (!ok) {
+      this.emitError('写入压枪参数失败（GATT 写入未成功）');
       return -1;
     }
+    return 0;
   }
 
   /** 读取一次 RSSI（dBm） */
