@@ -138,7 +138,6 @@ export struct EditorPage {
   @State savedList: Array<EditedMappingMeta> = [];
   @State presetNames: Array<string> = [];
   @State presetIndex: number = -1;
-  @State saveName: string = 'my_map';
   @State gameId: number = 0;
   @State slot: number = 1;
   @State renderTick: number = 0;
@@ -173,6 +172,9 @@ export struct EditorPage {
   /** 「切换数据」浮层：选中条目的类型（1=A 2=M 3=存档 4=预置）与名称 */
   @State loadKind: number = 0;
   @State loadSelName: string = '';
+  /** 「保存到本地」浮层的文件名与描述（原版 dragv_setting_save 的两个输入框） */
+  @State saveDialogName: string = '';
+  @State saveDialogDesc: string = '';
   /** 飞行按键的当前中心（vp） */
   @State flyX: number = 0;
   @State flyY: number = 0;
@@ -592,25 +594,16 @@ export struct EditorPage {
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
         .backgroundColor('#CC333333')
         .borderRadius(8)
-        // 「更多」菜单按 KeysMapToolBar.java:174-183 的顺序与文案：
-        //   保存到外设（原版为子菜单：保存到A空间 / 保存到M空间，这里平铺两项）、
-        //   恢复默认、保存到本地、查看包名和分辨率
+        // 「更多」菜单按 KeysMapToolBar.java:174-200 的顺序与文案：
+        //   保存到外设（原版带子菜单 A/M：keys_map_toolbar_more_0_sub）→ 恢复默认 → 保存到本地 → 查看包名和分辨率
+        // ArkUI 的 bindMenu 不支持二级子菜单，故「保存到外设」点开后再弹 A/M 二选一对话框，
+        // 等价于原版展开子菜单（文案沿用 keys_map_save_auto / keys_map_save_mannual）。
         // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
         .bindMenu([
           {
-            value: '保存到A空间',
+            value: '保存到外设',
             action: (): void => {
-              this.slot = 1;
-              this.mapping.slot = 1;
-              this.confirmWrite();
-            }
-          },
-          {
-            value: '保存到M空间',
-            action: (): void => {
-              this.slot = 2;
-              this.mapping.slot = 2;
-              this.confirmWrite();
+              this.askSaveSlot();
             }
           },
           {
@@ -627,7 +620,11 @@ export struct EditorPage {
           {
             value: '保存到本地',
             action: (): void => {
-              this.doSave();
+              // 原版打开另存为浮层（DragViewSaveContainer）：文件名 + 描述 + 已有数据列表 + 保存/返回
+              this.saveDialogName = '';
+              this.saveDialogDesc = this.mapping.desc;
+              this.panelTab = 5;
+              this.touch();
             }
           },
           {
@@ -781,12 +778,206 @@ export struct EditorPage {
   panelOverlay(): void {
     if (this.panelTab === 4) {
       this.loadPanel()
+    } else if (this.panelTab === 5) {
+      this.savePanel()
     } else {
       Column() {
         this.cfgPanel()
       }
       .width('100%')
       .height('100%')
+    }
+  }
+
+  /**
+   * 「保存到本地」浮层（原版 DragViewSaveContainer + dragv_setting_save.xml）：
+   * 左右两栏权重 3:2 —— 左栏 = 数据图标 + 文件名输入 + 已有数据列表（点选填入名字、可删）；
+   * 右栏 = 「模式说明：」标题 + 描述输入 + 底部「保存 / 返回」。
+   * 文件名留空时用自动编号的默认名（原版 hint「默认数据(1)」）。
+   */
+  @Builder
+  savePanel(): void {
+    Row() {
+      // ---- 左栏（weight 3）：文件名 + 已有数据列表 ----
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Image($r('app.media.toolbarking1'))
+            .width(28)
+            .height(28)
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
+          TextInput({ text: this.saveDialogName, placeholder: this.defaultSaveName() })
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(13)
+            .backgroundColor('#22FFFFFF')
+            .fontColor(Color.White)
+            .placeholderColor('#88FFFFFF')
+            .onChange((v: string) => {
+              this.saveDialogName = v;
+            })
+        }
+        .width('100%')
+
+        List({ space: 4 }) {
+          ForEach(this.savedList, (meta: EditedMappingMeta) => {
+            ListItem() {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(meta.title.length > 0 ? meta.title : meta.name)
+                    .fontSize(13)
+                    .fontColor(Color.White)
+                  Text(`${meta.controls} 控件 · ${meta.name}` + (meta.desc.length > 0 ? ' · ' + meta.desc : ''))
+                    .fontSize(10)
+                    .fontColor('#99FFFFFF')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                Text('删除')
+                  .fontSize(11)
+                  .fontColor('#FF6B6B')
+                  .padding({ left: 8, right: 8 })
+                  .onClick(() => {
+                    EditStore.remove(meta.name);
+                    this.loadSavedList();
+                    this.status = '已删除存档：' + meta.name;
+                  })
+              }
+              .width('100%')
+              .padding({ top: 6, bottom: 6, left: 8, right: 8 })
+              .backgroundColor('#22FFFFFF')
+              .borderRadius(6)
+              .onClick(() => {
+                // 点列表项 = 把该名字填入文件名框（原版：选中后 setText(title)）
+                this.saveDialogName = meta.title.length > 0 ? meta.title : meta.name;
+                this.saveDialogDesc = meta.desc;
+                this.status = '已选中存档：' + meta.name;
+              })
+            }
+          }, (meta: EditedMappingMeta) => `sd-${meta.name}-${meta.updatedAt}`)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+      }
+      .width('60%')
+      .height('100%')
+      .padding(6)
+
+      // ---- 右栏（weight 2）：模式说明 + 描述 + 保存/返回 ----
+      Column({ space: 8 }) {
+        Text('模式说明：')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Color.White)
+          .width('100%')
+          .padding(8)
+          .backgroundColor('#22FFFFFF')
+        TextArea({ text: this.saveDialogDesc, placeholder: '这里可输入自定义的数据描述' })
+          .layoutWeight(1)
+          .width('100%')
+          .fontSize(12)
+          .backgroundColor('#22FFFFFF')
+          .fontColor(Color.White)
+          .placeholderColor('#88FFFFFF')
+          .onChange((v: string) => {
+            this.saveDialogDesc = v;
+          })
+        Row({ space: 10 }) {
+          Blank()
+          Button('保存')
+            .width(90)
+            .fontSize(13)
+            .backgroundColor('#1E64D6')
+            .fontColor(Color.White)
+            .onClick(() => {
+              this.doSaveDialog();
+            })
+          Button('返回')
+            .width(90)
+            .fontSize(13)
+            .backgroundColor('#555555')
+            .fontColor(Color.White)
+            .onClick(() => {
+              this.panelTab = 0;
+            })
+        }
+        .width('100%')
+      }
+      .width('40%')
+      .height('100%')
+      .padding(6)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#000000')
+    .padding(5)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
+  }
+
+  /**
+   * 「保存到外设」：原版是子菜单（保存到A空间 / 保存到M空间）。ArkUI bindMenu 无二级子菜单，
+   * 用二选一对话框等价实现（文案沿用 keys_map_save_auto / keys_map_save_mannual）。
+   */
+  private askSaveSlot(): void {
+    this.getUIContext().showAlertDialog({
+      title: '保存到外设',
+      message: '选择要保存到的存储空间。',
+      primaryButton: {
+        value: '保存到A空间',
+        action: (): void => {
+          this.slot = 1;
+          this.mapping.slot = 1;
+          this.confirmWrite();
+        }
+      },
+      secondaryButton: {
+        value: '保存到M空间',
+        action: (): void => {
+          this.slot = 2;
+          this.mapping.slot = 2;
+          this.confirmWrite();
+        }
+      },
+      cancel: (): void => {
+      }
+    });
+  }
+
+  /** 自动编号的默认名：扫描已有「默认数据(N)」取 N 最大值 +1（原版 DragViewSaveContainer.a(list)） */
+  private defaultSaveName(): string {
+    const base: string = '默认数据';
+    let maxN: number = 0;
+    for (let i = 0; i < this.savedList.length; i++) {
+      const t: string = this.savedList[i].title;
+      if (t.startsWith(base + '(') && t.endsWith(')')) {
+        const n: number = parseInt(t.substring(base.length + 1, t.length - 1), 10);
+        if (!isNaN(n) && n > maxN) {
+          maxN = n;
+        }
+      }
+    }
+    return base + '(' + (maxN + 1) + ')';
+  }
+
+  /** 浮层「保存」：名称留空用默认名；写入 title/desc 后存本地（原版 type=5 事件的落库语义） */
+  private doSaveDialog(): void {
+    const name: string = this.saveDialogName.trim().length > 0 ? this.saveDialogName.trim() : this.defaultSaveName();
+    if (!EditStore.isValidName(name)) {
+      this.status = '这个名字不能用，别包含 / \\ .. 等符号';
+      return;
+    }
+    this.mapping.title = name;
+    this.mapping.desc = this.saveDialogDesc;
+    const ok: boolean = EditStore.save(name, this.mapping);
+    if (ok) {
+      this.loadSavedList();
+      this.panelTab = 0;
+      this.status = '已保存到本地：' + name + (this.saveDialogDesc.length > 0 ? '（' + this.saveDialogDesc + '）' : '');
+    } else {
+      this.status = '保存失败';
     }
   }
 
@@ -2711,15 +2902,6 @@ export struct EditorPage {
     }
   }
 
-  private doSave(): void {
-    if (!EditStore.isValidName(this.saveName)) {
-      this.toast('这个名字不能用，别包含 / \\ .. 等符号');
-      return;
-    }
-    const ok: boolean = EditStore.save(this.saveName, this.mapping);
-    this.status = ok ? `已保存存档：${this.saveName}` : '保存失败';
-    this.loadSavedList();
-  }
 
   private doLoad(name: string): void {
     const m: EditMapping | null = EditStore.load(name);
@@ -2827,12 +3009,48 @@ export struct EditorPage {
         this.status = (diff === 0
           ? `写入成功并校验一致（${blob.length} 字节）✅`
           : `写入完成但回读不一致：差异 ${diff} 字节`) + backupNote;
+        if (diff === 0) {
+          // 与原版一致：写入成功后显示使用指南（DragViewContainer.java:624-640，
+          // 由 key_show_save_guide 控制；勾「不再提醒」后不再显示）
+          this.showSaveSuccessGuide();
+        }
       }
       AppLog.info('xy', `编辑器写入槽位 ${this.slot}：rc=${rc}，${blob.length} 字节，diff=${diff}`);
     } catch (e) {
       this.status = `写入异常：${(e as BusinessError).code}`;
     }
     this.busy = false;
+  }
+
+  /**
+   * 保存到外设成功后的使用指南（原版 DragViewContainer.java:624-640）：
+   * 标题「保存到外设成功」、正文说明可脱离大厅使用，按钮「关闭 / 不再提醒」。
+   * 「不再提醒」置 key_show_save_guide=false（原版是对话框 checkbox 的 onChecked 语义）。
+   */
+  private showSaveSuccessGuide(): void {
+    if (!SettingsStore.getShowSaveGuide()) {
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '保存到外设成功',
+        message: '映射配置已成功保存到外设中，下次使用外设玩该游戏时，可以脱离大厅使用' +
+          '（打开外设电源，等待系统蓝牙自动连接，桌面启动游戏）。',
+        primaryButton: {
+          value: '关闭',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '不再提醒',
+          action: (): void => {
+            SettingsStore.setShowSaveGuide(false);
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '保存成功提示失败');
+    }
   }
 
   private bytesToHex(bytes: Uint8Array): string {

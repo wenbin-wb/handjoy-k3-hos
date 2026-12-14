@@ -67,6 +67,9 @@ export class EditControl {
 export class EditMapping {
   /** 映射标题（保存/列表展示用；不写设备包 —— 设备包头 32 字节是常量占位） */
   title: string = '我的映射';
+  /** 数据描述（本地存档用；对应安卓 dragv_setting_save 的描述输入 →
+   *  `save_data_description` → 数据库记录的 desc 字段。不写设备包） */
+  desc: string = '';
   /** 游戏包名（可为空；不写设备包，仅用于列表/匹配） */
   game: string = '';
   /** 编码目标设备型号（`XyDeviceProfile.deviceType`，K3=6；==4 时编码器不写鼠标段） */

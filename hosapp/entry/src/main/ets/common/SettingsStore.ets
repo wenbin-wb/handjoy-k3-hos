@@ -118,6 +118,15 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.DEVELOPER_MODE, v);
   }
 
+  /** 保存到外设成功后是否显示使用指南（对应安卓 key_show_save_guide，默认 true） */
+  static getShowSaveGuide(): boolean {
+    return SettingsStore.getBool(StoreKey.SHOW_SAVE_GUIDE, true);
+  }
+
+  static setShowSaveGuide(v: boolean): void {
+    SettingsStore.put(StoreKey.SHOW_SAVE_GUIDE, v);
+  }
+
   /** 编辑器对齐背景图（相册 URI；空串表示未设置） */
   static getEditorBgUri(): string {
     return SettingsStore.getStr(StoreKey.EDITOR_BG_URI, '');

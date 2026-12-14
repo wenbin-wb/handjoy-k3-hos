@@ -32,6 +32,8 @@ export class EditedMappingMeta {
   name: string = '';
   /** 映射标题（`EditMapping.title`） */
   title: string = '';
+  /** 数据描述（`EditMapping.desc`，安卓 save_data_description） */
+  desc: string = '';
   /** 游戏包名（`EditMapping.game`） */
   game: string = '';
   /** 按键控件个数（`EditMapping.controls.length`） */
@@ -114,6 +116,7 @@ class EditMotionDto {
 
 class EditMappingDto {
   title: string = '';
+  desc: string = '';
   game: string = '';
   deviceType: number = 6;
   ratio: string = '16:9';
@@ -189,6 +192,7 @@ interface EditMotionJson {
 
 interface EditMappingJson {
   title?: string | null;
+  desc?: string | null;
   game?: string | null;
   deviceType?: number | null;
   ratio?: string | null;
@@ -269,6 +273,7 @@ export class EditStore {
       const meta: EditedMappingMeta = new EditedMappingMeta();
       meta.name = name;
       meta.title = m.title;
+      meta.desc = m.desc;
       meta.game = m.game;
       meta.controls = m.controls.length;
       meta.updatedAt = m.updatedAt;
@@ -460,6 +465,7 @@ export class EditStore {
   private static mappingToDto(m: EditMapping): EditMappingDto {
     const dto: EditMappingDto = new EditMappingDto();
     dto.title = m.title;
+    dto.desc = m.desc;
     dto.game = m.game;
     dto.deviceType = m.deviceType;
     dto.ratio = m.ratio;
@@ -534,6 +540,7 @@ export class EditStore {
     // 先用类默认值建好（EditMapping 的字段初值即契约默认值），再逐字段覆盖已在文件里的值
     const m: EditMapping = new EditMapping();
     m.title = EditStore.readStr(mj.title, m.title);
+    m.desc = EditStore.readStr(mj.desc, m.desc);
     m.game = EditStore.readStr(mj.game, m.game);
     m.deviceType = EditStore.readInt(mj.deviceType, m.deviceType);
     m.ratio = EditStore.readStr(mj.ratio, m.ratio);

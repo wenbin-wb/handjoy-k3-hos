@@ -35,6 +35,8 @@ export class StoreKey {
   static readonly DEVELOPER_MODE: string = 'developer_mode';
   /** 编辑器对齐用的游戏截图（相册 URI，仅本机保存） */
   static readonly EDITOR_BG_URI: string = 'editor_bg_uri';
+  /** 保存到外设成功后是否还显示使用指南（对应安卓 key_show_save_guide，勾「不再提醒」后置 false） */
+  static readonly SHOW_SAVE_GUIDE: string = 'key_show_save_guide';
   static readonly XY_BACKUP_A: string = 'xy_backup_A';
   static readonly XY_BACKUP_M: string = 'xy_backup_M';
   static readonly XY_SUPPORT_A: string = 'xy_support_A';
