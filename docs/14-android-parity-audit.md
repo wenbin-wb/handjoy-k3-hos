@@ -148,8 +148,17 @@
 
 | # | 功能 | 状态 | 说明 |
 |---|---|---|---|
-| 1 | 按键宏面板（`RecordMacroUtman2`：我的/官方宏 tab、上传、编辑、执行方式单次/循环、搜索） | **暂缓** | 用户 2026-12-15 明确「宏功能可以暂时不做」。技术上：宏列表需读 `touchdata/<包名>/macro/macro_touch.d`，本仓无宏数据；录制需触摸采集，鸿蒙不可行。可做部分：若用户提供宏文件，可实现「读列表 + 选 macroId 绑定」（编码器已支持 type23 写宏槽位） |
+| 1 | 按键宏面板（`RecordMacroUtman2`：我的/官方宏 tab、上传、编辑、执行方式单次/循环、搜索） | **暂缓** | 用户 2026-12-15 明确「宏功能可以暂时不做」。技术上：宏列表需读 `touchdata/<包名>/macro/macro_touch.d`（`acv.java:246-254`），本仓无宏数据；录制需触摸采集，鸿蒙不可行。可做部分：若用户提供宏文件，可实现「读列表 + 选 macroId 绑定」（编码器已支持 type23 写宏槽位，`acd.java:209-213`） |
 | 2 | A/M 空间配置名称显示 | **未完成** | 原版 `DeviceInfoActivity.onReadDeviceInfoReady(index, name)` 经 `z1/abt`（ConfigTransfer）异步回填；`abt` 走 `LocalBroadcastManager` + 数据库，读取路径尚未定位到具体协议命令，需真机加日志再确认 |
+
+### 4.1 已核实「不是缺陷」的疑点（避免重复排查）
+
+| 疑点 | 核实结论 | 证据 |
+|---|---|---|
+| `gameId` 恒为 0 是否错误 | **不是**。真机 A 空间回读的包头第 [5] 字节就是 `0x00`（`docs/shots/realdevice/slot-A-readback-225B.txt` 前 6 字节 `02 01 02 00 02 00`）。原版 gameId 由「游戏白名单数据库」按包名查得（`abt.java:101-103`），查不到即 0；本仓无游戏库，恒 0 与设备现状一致 | 回读数据 + `abt.java:101` |
+| 包头 [3] 字节该写几 | **写 1 正确**。原版 `acv.java:114` → `a(paramsBean, 1)` → `abw.a(1)` → `acc(this.a=1, this.c=gameId)`，即写包时该字节恒为 1。设备里那份数据是**出厂预置**（非 App 写入），故为 0 | `acv.java:114,276-283` + `acc.java:11-22` |
+| 面板索引 19/16/21/23/24/20/27 与设备 type 1/17/10/7/8/13/23 不一致 | **两套值都是对的**：前者是 UI 索引（`acj.b(int)` 名称表、`ConfigRcvAdapter` 渲染），后者是 `KeyBean.type`（`acd.java` 编码）。转换由各 `*Utman.setType()` 完成，本仓 `onCfgItem` 的 `types=[1,17,10,7,8,13,23]` 即这套映射 | 各 `*Utman` 的 setType + `acd.java:63-223` |
+| 摇杆面板项名为「弹窗模式」是否写错 | **原版就是「弹窗模式」**（`acj.b(Context,200)` → `drag_view_config_one_key_two_clicking_mode_tag`）。按 1:1 复刻照抄，并注明疑为原版文案错配 | `acj.java:425-428`、`strings.xml` |
 
 ---
 
