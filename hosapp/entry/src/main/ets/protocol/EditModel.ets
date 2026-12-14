@@ -49,6 +49,22 @@ export class EditControl {
   upmouse: number = 0;
   /** MOBA 施法控制量（仅 type3 写包，==1 写 1，其余写 0） */
   mobaController: number = 0;
+  /**
+   * 压枪力度（原版 KeyBean.yaqiang；各 *Utman 面板的 drag_config_fps_fire_balance_seek_bar
+   * → NormalUtman:121 setYaqiang(i)）。存 KeyBean.attribute，逍遥模式不进 acd 主包
+   * （abw.e() 只在 type20 时把它当 support 写 0x2011）。
+   */
+  yaqiang: number = 0;
+  /**
+   * 按下/抬起延迟（原版 KeyBean.downupDelay；DoubleClickUtman 的
+   * drag_config_down_up_delay_seek_bar，文案「二段抬枪缩小时长，毫秒级」）
+   */
+  downupDelay: number = 0;
+  /**
+   * 抬起时重置摇杆（原版 KeyBean.resetMotion；DoubleClickUtman 的
+   * drag_config_reset_motion 开关，文案「重置摇杆」）
+   */
+  resetMotion: number = 0;
   /** 辅助射击切换键（内部键码，仅 type20） */
   switchKey: number = 0;
   /** 按键宏 id（仅 type23） */

@@ -1898,7 +1898,45 @@ export struct EditorPage {
               }
               .width('100%')
             }
-            // ---- 吃鸡视角 / 按键宏：安卓面板无专属控件（只有说明文字）----
+            // ---- 按下点击（DragViewConfigKeyPressClick + normal_view.xml）----
+            // 该面板唯一被显式设为可见的附加容器是 toggle_is_mouse_protect_container
+            // （DragViewConfigKeyPressClick：this.n.setVisibility(0)，n = toggle_is_mouse_protect_container），
+            // 开关写 KeyBean.upmouse（1=开 / 0=关，LocalMUtman:82 同款语义）。
+            else if (this.currentType() === 17) {
+              Row({ space: 8 }) {
+                Text('鼠标保护').fontSize(12).fontColor(Color.White).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.currentUpmouse() === 1 })
+                  .onChange((on: boolean) => {
+                    this.setUpmouse(on ? 1 : 0);
+                  })
+              }
+              .width('100%')
+            }
+            // ---- 吃鸡视角（DragViewConfigKeyLocalMUtman + key_strafe_view.xml）----
+            // 该面板可见的附加控件是「无边框 / 全屏」两个子按钮
+            // （LocalMUtman:129-130 只把 child_stv_one/two 放进高亮列表；
+            //   child_stv_three「显示边框」在 w() 里被 setVisibility(8) 隐掉，
+            //   所以它的 onClick(半径滑块显示) 实际不可达）：
+            //   无边框 → setR(-2) 且 setEndX(-2)   （LocalMUtman:195-196）
+            //   全屏   → setR(-3) 且 setEndX(-2)   （:203-204）
+            // 压枪力度 / 鼠标保护容器在该面板 XML 里是 gone 且从不设 0，故不显示。
+            else if (this.currentType() === 13) {
+              Text('视角范围：').fontSize(12).fontColor(Color.White).width('100%')
+              Row({ space: 6 }) {
+                SegBtn({ label: '无边框', on: this.currentR() === -2, onTap: (): void => {
+                  this.setViewRange(-2);
+                }})
+                SegBtn({ label: '全屏', on: this.currentR() === -3, onTap: (): void => {
+                  this.setViewRange(-3);
+                }})
+              }
+              .width('100%')
+              Text('无边框：视角只在手指移动范围内生效；全屏：视角按整屏范围生效。')
+                .fontSize(10)
+                .fontColor('#CCCCCC')
+                .width('100%')
+            }
+            // 按键宏（type23）依赖宏库数据，本仓无宏数据，只有说明文字
           }
         }
         .width('100%')
@@ -2452,6 +2490,30 @@ export struct EditorPage {
     this.touch();
   }
 
+  /** 当前按键的 r（视角范围标记：-2 无边框 / -3 全屏 / >0 半径） */
+  private currentR(): number {
+    const tick: number = this.renderTick;
+    const c: EditControl | null = this.current();
+    return c === null ? 0 : c.r;
+  }
+
+  /**
+   * 设置视角范围（原版 LocalMUtman:195-204）：
+   * 无边框 → r=-2、endX=-2；全屏 → r=-3、endX=-2。endX=-2 表示「无第二点」
+   * （与 acd.java 里 MOBA 用 -100 的语义不同，这里是 -2 = PackageHelper.INSTALL_PARSE_FAILED_BAD_MANIFEST）。
+   */
+  private setViewRange(kind: number): void {
+    const c: EditControl | null = this.current();
+    if (c === null) {
+      return;
+    }
+    c.r = kind;
+    c.endX = -2;
+    c.endY = -2;
+    this.touch();
+    this.status = kind === -2 ? '视角范围：无边框' : '视角范围：全屏';
+  }
+
   private setUpmouse(v: number): void {
     const c: EditControl | null = this.current();
     if (c !== null) {
@@ -2517,11 +2579,6 @@ export struct EditorPage {
   private currentEndY(): number {
     const c: EditControl | null = this.current();
     return c === null ? 0 : c.endY;
-  }
-
-  private currentR(): number {
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.r;
   }
 
   private currentFreq(): number {
