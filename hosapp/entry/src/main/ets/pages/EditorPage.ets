@@ -670,10 +670,8 @@ export struct EditorPage {
     .borderRadius(10)
   }
 
-  /**
-   * 子触点扁平视图：分身点（type 8 的 points，绿点带序号）+ 一键两击的松开点（type 10 的
-   * endX/endY，蓝点）。读 renderTick：points/endX 的修改不被 ArkUI 观察。
-   */
+  /** 子触点扁平视图：分身点（type 8 的 points）+ 一键两击的松开点（type 10 的 endX/endY，蓝）。
+   *  读 renderTick：points/endX 的修改不被 ArkUI 观察。 */
   private subPoints(): Array<SubPoint> {
     const tick: number = this.renderTick;
     const out: Array<SubPoint> = [];
@@ -692,6 +690,12 @@ export struct EditorPage {
       }
     }
     return out;
+  }
+
+  /** 分身渲染用：按 uid 取键名 */
+  private ctrlKeyByUid(uid: string): number {
+    const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
+    return c === null ? 0 : c.keyRaw;
   }
 
   private writeSubPoint(sp: SubPoint, nx: number, ny: number): void {
@@ -1123,32 +1127,51 @@ export struct EditorPage {
         )
       }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${motion.r}-${this.renderTick}`)
 
-      // ---- 子触点：分身模式的分身点（points[]）与一键两击的「松开点」（endX/endY）----
-      // 编码器写这两个数据（acd.java:186-207 点记录 / :164-173 双点），画布上必须可拖。
-      // 分身点按安卓文档「点击分身即可删除分身」（DOC_OF_KEY_DIVIDE）：点一下删一个；
-      // 一键两击的松开点为蓝色（安卓：按红区、松蓝区），拖动改 endX/endY。
+      // ---- 子触点 ----
+      // 分身模式（type 8）按原版 DragViewContainer.java:1501-1527：
+      //   每个 point 渲染一个完整按键外观的分身（DragViewKeyDivide 与母键同款），母键隐藏
+      //   （:1525 setVisibility(8)）；分身可拖、点击删除该分身（DOC_OF_KEY_DIVIDE）。
+      // 一键两击（type 10）：主键=按下点，蓝色第二触点=松开点（官方文案「按红区松蓝区」），
+      //   母键不隐藏，两个点都在。
       ForEach(this.subPoints(), (sp: SubPoint) => {
         Stack({ alignContent: Alignment.Center }) {
-          Circle()
-            .width(24)
-            .height(24)
-            .fill(sp.blue ? '#662E86FF' : '#6627AE60')
-            .stroke(sp.blue ? Color.Blue : Color.Green)
-            .strokeWidth(1.5)
-          Text(sp.idx.toString())
-            .fontSize(10)
-            .fontColor(Color.White)
-            .fontWeight(FontWeight.Bold)
+          if (sp.blue) {
+            Circle()
+              .width('100%')
+              .height('100%')
+              .fill('#4A2E86FF')
+              .stroke(Color.Blue)
+              .strokeWidth(1.5)
+            Text('松')
+              .fontSize(10)
+              .fontColor(Color.White)
+              .fontWeight(FontWeight.Bold)
+          } else {
+            // 分身外观 = 专属图 single_key_mode_divide（原版 DragViewKeyDivide.a(int) 强制用它，
+            // 不是母键的图）；文字 = 母键键名（setFirstKey：getTheme().j = 母键键码）
+            Image($r('app.media.single_key_mode_divide'))
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+            Text(this.keyName(this.ctrlKeyByUid(sp.ctrlUid)))
+              .fontSize(10)
+              .fontColor(Color.White)
+              .fontWeight(FontWeight.Bold)
+              .maxLines(1)
+              .textAlign(TextAlign.Center)
+          }
         }
-        .width(EditorPage.SUB_POINT_VP)
-        .height(EditorPage.SUB_POINT_VP)
+        .width(EditorPage.KEY_SIZE_VP)
+        .height(EditorPage.KEY_SIZE_VP)
         .position({
-          x: this.toVpX(sp.x) - EditorPage.SUB_POINT_VP / 2,
-          y: this.toVpY(sp.y) - EditorPage.SUB_POINT_VP / 2
+          x: this.toVpX(sp.x) - EditorPage.KEY_SIZE_VP / 2,
+          y: this.toVpY(sp.y) - EditorPage.KEY_SIZE_VP / 2
         })
         .gesture(
           PanGesture({ fingers: 1 })
             .onActionStart(() => {
+              this.dragInProgress = true;
               this.dragUid = sp.uid;
               this.dragBaseX = sp.x;
               this.dragBaseY = sp.y;
@@ -1164,13 +1187,31 @@ export struct EditorPage {
               this.writeSubPoint(sp, nx, ny);
               this.touch();
             })
+            .onActionCancel(() => {
+              this.dragInProgress = false;
+              this.dragUid = '';
+            })
+            .onActionEnd(() => {
+              this.dragInProgress = false;
+              // 拖到删除图标上删子点
+              if (this.dragUid !== sp.uid) {
+                return;
+              }
+              const nx: number = this.toVpX(sp.x);
+              const ny: number = this.toVpY(sp.y);
+              if (this.delW > 0 && nx >= this.delX && nx <= this.delX + this.delW &&
+                ny >= this.delY && ny <= this.delY + this.delH) {
+                this.removeSubPoint(sp);
+              }
+            })
         )
         .onClick(() => {
-          // 分身点：点击删除（DOC_OF_KEY_DIVIDE）；一键两击的松开点不可点删（拖回主键附近或拖出画面无效）
-          if (sp.blue) {
-            return;
-          }
-          this.removeSubPoint(sp);
+          // 点击分身 = 打开母键的设置面板（原版 Container.c():250-253 把 Divide 转成 parent 再开面板；
+          // DragViewKeyDivide 没有覆盖单击）。分身删除只有拖到删除图标一种方式。
+          // 面板文案「点击分身即可删除分身」描述的是游戏里的分身概念，不是编辑操作。
+          this.selectedUid = sp.ctrlUid;
+          this.panelTab = 1;
+          this.touch();
         })
       }, (sp: SubPoint) => `${sp.uid}-${sp.x}-${sp.y}-${this.renderTick}`)
 
@@ -1280,8 +1321,11 @@ export struct EditorPage {
           x: this.toVpX(ctrl.x) - EditorPage.KEY_SIZE_VP / 2,
           y: this.toVpY(ctrl.y) - EditorPage.KEY_SIZE_VP / 2
         })
-        // 面板打开期间该按键「飞」到了面板徽标位：原画布位置不再显示（安卓是同一个视图被移动）
-        .visibility(this.selectedUid === ctrl.uid && this.panelTab === 1 ? Visibility.None : Visibility.Visible)
+        // 面板打开期间该按键「飞」到了面板徽标位：原画布位置不再显示（安卓是同一个视图被移动）；
+        // 分身模式下母键隐藏，画面上只有分身（原版 DragViewContainer.java:1525 setVisibility(8)，
+        // 数据保留在母键里，切回其它类型即恢复）
+        .visibility(this.selectedUid === ctrl.uid && this.panelTab === 1 ? Visibility.None :
+          (ctrl.type === 8 ? Visibility.None : Visibility.Visible))
         .onClick(() => {
           // 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角）
           this.openKeyConfig(ctrl);
