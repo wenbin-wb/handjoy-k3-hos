@@ -18,6 +18,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { AppConst } from '../common/AppConst';
 import { AppLog } from '../common/AppLog';
 import { SettingsStore } from '../common/SettingsStore';
+import { HjSession } from '../ble/HjSession';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
 
@@ -28,13 +29,19 @@ const TAP_REQUIRED: number = 5;
 @Component
 export struct AboutPage {
   @State tier: number = ScreenTier.COMPACT;
-  /** 版本号连击计数与首次点击时间 */
+  /**
+   * 专业模式（响应式）。不能直接用 SettingsStore.getDeveloperMode() 渲染：
+   * 那是非响应式 getter，连点翻转后本页不会刷新（ArkUI 常见陷阱）。
+   */
+  @State devMode: boolean = false;
+  /** 版本号连击计数与「上一次点击」时间（滑动窗口，对齐安卓 AboutActivity:77-97） */
   private tapCount: number = 0;
-  private tapFirstAt: number = 0;
+  private tapLastAt: number = 0;
   private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    this.devMode = SettingsStore.getDeveloperMode();
   }
 
   build() {
@@ -165,7 +172,7 @@ export struct AboutPage {
           .fontSize(12)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
-        if (SettingsStore.getDeveloperMode()) {
+        if (this.devMode) {
           InfoRow({ label: '系统 API', value: `${deviceInfo.sdkApiVersion}` })
           InfoRow({ label: '手机型号', value: deviceInfo.productModel })
           InfoRow({ label: '应用包名', value: AppConst.BUNDLE })
@@ -187,29 +194,40 @@ export struct AboutPage {
    */
   private onVersionTap(): void {
     const now: number = Date.now();
-    if (now - this.tapFirstAt > TAP_WINDOW_MS) {
+    // 滑动窗口：每次成功点击都把「上一次点击时间」刷新为 now，对齐安卓
+    // `if (now - mVerStartClickMillis < 600) { mVerStartClickMillis = now; count++ }`
+    // （AboutActivity:77-97）。用固定首击起点的写法要求 5 次点击全在 600ms 内，实际不可触发。
+    if (now - this.tapLastAt > TAP_WINDOW_MS) {
       this.tapCount = 0;
-      this.tapFirstAt = now;
     }
+    this.tapLastAt = now;
     this.tapCount++;
     if (this.tapCount < TAP_REQUIRED) {
       return;
     }
     this.tapCount = 0;
-    this.tapFirstAt = 0;
-    // 翻转「专业模式」：相当于原版 firmware_debug 的可见性切换
-    const next: boolean = !SettingsStore.getDeveloperMode();
-    SettingsStore.setDeveloperMode(next);
+    this.tapLastAt = 0;
+    // 翻转「专业模式」：等价于原版 firmware_debug 可见性切换。
+    // 必须走 HjSession.setDeveloperMode：它同时更新 HjSession.state.developerMode（其它页面
+    // 读的是快照），并负责落盘（HjSession.ets:308-312 的契约）。
+    const next: boolean = !this.devMode;
+    HjSession.get().setDeveloperMode(next);
+    this.devMode = next;
     this.toast(next ? '已开启专业模式' : '已关闭专业模式');
     AppLog.info('ui', `关于页版本号连击：专业模式=${next}`);
   }
 
   private openUrl(url: string): void {
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    // openLink 返回 Promise：入参非法才同步抛，启动失败通过 promise 返回错误。
+    // 必须挂 catch，否则运行期失败会变成未处理的 promise rejection 且用户没有任何提示。
     try {
-      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      ctx.openLink(url, { appLinkingOnly: false });
+      ctx.openLink(url, { appLinkingOnly: false }).catch((e: BusinessError) => {
+        AppLog.warn('ui', `打开链接失败（${e.code}），改为复制`);
+        this.copyText(url);
+      });
     } catch (e) {
-      AppLog.warn('ui', `打开链接失败：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `打开链接参数非法：${(e as BusinessError).code}`);
       this.copyText(url);
     }
   }

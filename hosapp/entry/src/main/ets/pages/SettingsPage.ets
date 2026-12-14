@@ -33,7 +33,9 @@ export struct SettingsPage {
 
   aboutToAppear(): void {
     this.modelOverride = SettingsStore.getDeviceTypeOverride();
-    this.modelOverrideName = this.modelLabel(this.modelOverride);
+    // 名字从偏好读回：只凭 type 反查会在 KING1/K3（同为 6）时错成先命中的那个
+    const savedName: string = SettingsStore.getDeviceTypeOverrideName();
+    this.modelOverrideName = savedName.length > 0 ? savedName : this.modelLabel(this.modelOverride);
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.colorMode = SettingsStore.getColorMode();
     this.autoReconnect = SettingsStore.getAutoReconnect();
@@ -175,6 +177,7 @@ export struct SettingsPage {
     this.modelOverride = type;
     this.modelOverrideName = type < 0 ? '自动识别' : label;
     SettingsStore.setDeviceTypeOverride(type);
+    SettingsStore.setDeviceTypeOverrideName(type < 0 ? '' : label);
     this.toastMsg(type < 0 ? '已改为自动识别设备型号' : `已指定型号：${label}（重新连接后生效）`);
   }
 
@@ -508,6 +511,11 @@ export struct SettingsPage {
   }
 
   private doReset(): void {
+    // 手动型号也属于偏好，重置时必须一并清除（否则「已恢复全部设置」与实际不符）
+    SettingsStore.setDeviceTypeOverride(-1);
+    SettingsStore.setDeviceTypeOverrideName('');
+    this.modelOverride = -1;
+    this.modelOverrideName = '自动识别';
     SettingsStore.setPrivacyAgreed(false);
     SettingsStore.setAutoReconnect(true);
     SettingsStore.setKeepAlive(true);

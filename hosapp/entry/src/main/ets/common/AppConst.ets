@@ -42,6 +42,8 @@ export class StoreKey {
    * 用于设备广播名识别不出型号时手动纠正能力判定。
    */
   static readonly DEVICE_TYPE_OVERRIDE: string = 'device_type_override';
+  /** 手动型号的展示名（KING1 与 K3 同为 type 6，只存 type 无法还原用户选的是哪个） */
+  static readonly DEVICE_TYPE_OVERRIDE_NAME: string = 'device_type_override_name';
   /**
    * gameId → 游戏名 的本地映射（形如 `0:通用|5:和平精英`）。
    * 对应安卓「A/M 配置名」：设备里只存 gameId（包头第 5 字节），原版用本地游戏库反查名字，

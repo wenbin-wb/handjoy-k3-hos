@@ -12,9 +12,13 @@ import { BreakpointUtil } from '../common/BreakpointUtil';
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppLog.info('ui', `应用启动 v${AppConst.APP_VERSION}`);
+    // 顺序要求：SettingsStore 必须先初始化——HjSession.init() 会读 developerMode
+    // （HjSession.ets 里 `state.developerMode = SettingsStore.getDeveloperMode()`），
+    // store 未就绪时 getBool 返回默认 false，会让每次启动的专业模式恒为 false，
+    // 与设置页读到的落盘值相反（复核发现的既有缺陷）。
+    SettingsStore.init(this.context);
     HjSession.get().init();
     KeepAlive.init(this.context);
-    SettingsStore.init(this.context);
     EditStore.init(this.context.filesDir);
     // 颜色模式跟随系统（用户可在设置页强制浅色/深色）
     const mode: number = SettingsStore.getColorMode();

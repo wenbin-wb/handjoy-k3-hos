@@ -29,12 +29,16 @@ class KeyRow {
   keys: Array<KeyDef> = [];
 }
 
-/** 轨迹点（画布内坐标，vp） */
+/** 轨迹点（画布内坐标，vp）。id 单调递增，用作 ForEach 的稳定键：
+ *  历史点是 slice()+shift() 滚动窗口，若键里带坐标/index，每次采样都会让全部键变化、
+ *  整片 Circle 被销毁重建（复核 D14）。 */
 class TrailPt {
+  id: number = 0;
   x: number = 0;
   y: number = 0;
 
-  constructor(x: number, y: number) {
+  constructor(id: number, x: number, y: number) {
+    this.id = id;
     this.x = x;
     this.y = y;
   }
@@ -78,10 +82,10 @@ export struct InputPage {
   @State joyText: string = '0, 0';
   @State padText: string = '-';
   /** 鼠标轨迹（对应原版 MouseTestFragment 的 TrajectoryRelativeLayout）：光标位置 + 历史点 */
-  @State mouseCursor: TrailPt = new TrailPt(0, 0);
+  @State mouseCursor: TrailPt = new TrailPt(0, 0, 0);
   @State mouseTrail: Array<TrailPt> = [];
   /** 摇杆轨迹（对应原版 RockerAndTouchTestFragment 的 StickTraceView） */
-  @State joyCursor: TrailPt = new TrailPt(0, 0);
+  @State joyCursor: TrailPt = new TrailPt(0, 0, 0);
   @State joyTrail: Array<TrailPt> = [];
   @State rows: Array<InputRow> = [];
   @State rawVisible: boolean = false;
@@ -95,16 +99,27 @@ export struct InputPage {
   /** 轨迹采样节流时间戳 */
   private mouseTrailAt: number = 0;
   private joyTrailAt: number = 0;
+  /** 轨迹点自增 id（ForEach 稳定键） */
+  private trailSeq: number = 0;
   private static readonly LAYOUT: Array<KeyRow> = InputPage.buildLayout();
   /** 轨迹最多保留的点数（原版轨迹层同样是有限的短期历史） */
   private static readonly TRAIL_MAX: number = 80;
-  /** 鼠标测试区尺寸（vp）：矩形轨迹区 */
-  private static readonly MOUSE_W: number = 300;
+  /**
+   * 鼠标测试区尺寸（vp）：矩形轨迹区。
+   * 宽度取 280 而非 300：紧凑屏（360vp）下卡片内容宽 = 360 − 16×2 页边距 − 16×2 卡片内边距
+   * = 296vp，300 会溢出卡片（复核 D11）；280 在 320vp 机型上也不溢出。
+   */
+  private static readonly MOUSE_W: number = 280;
   private static readonly MOUSE_H: number = 140;
   /** 摇杆测试区半径（vp）：圆形轨迹区 */
   private static readonly JOY_R: number = 70;
-  /** 摇杆输入量程（协议里摇杆是 ±100） */
-  private static readonly JOY_RANGE: number = 100;
+  /**
+   * 摇杆输入量程：±127。原注释写 ±100 与两侧事实都不符：
+   * 解析侧 V2 是 s8（±128）、HY 是 (u16-512)/4（≈±128）；安卓 StickTraceView 的满量程
+   * `o = HjKeyEvent.KMC_LIFT_ANGLE_BRACKES = 127`（StickTraceView.java:70、HjKeyEvent.java:137）。
+   * 用 100 做分母会把 100~127 段全部钉在外圈、丢失满量程区分度（复核 D12）。
+   */
+  private static readonly JOY_RANGE: number = 127;
   /**
    * 轨迹采样间隔（毫秒）。鼠标/摇杆事件可达 100Hz+，逐事件重建 ForEach 会明显掉帧；
    * 按 50ms（20Hz）采样足够看清轨迹走向，又不卡。末点位置每次都更新，不受采样限制。
@@ -188,20 +203,33 @@ export struct InputPage {
     }
   }
 
+  /** 是否鼠标轨迹的最后一个点（按 id 比较，避免依赖 index） */
+  private isLastMouse(pt: TrailPt): boolean {
+    const n: number = this.mouseTrail.length;
+    return n > 0 && this.mouseTrail[n - 1].id === pt.id;
+  }
+
+  /** 是否摇杆轨迹的最后一个点 */
+  private isLastJoy(pt: TrailPt): boolean {
+    const n: number = this.joyTrail.length;
+    return n > 0 && this.joyTrail[n - 1].id === pt.id;
+  }
+
   /** 鼠标轨迹：把相对位移累积成区域内的绝对光标位置（对应原版 MouseTestFragment 的光标移动） */
   private pushMouseTrail(dx: number, dy: number): void {
-    const halfW: number = InputPage.MOUSE_W / 2;
-    const halfH: number = InputPage.MOUSE_H / 2;
+    // 收到「半宽 − 半径」以内：否则满量程时高亮点（8vp）会被 .clip 裁掉一半（复核 D11）
+    const halfW: number = InputPage.MOUSE_W / 2 - 4;
+    const halfH: number = InputPage.MOUSE_H / 2 - 4;
     const nx: number = Math.max(-halfW, Math.min(halfW, this.mouseCursor.x + dx));
     const ny: number = Math.max(-halfH, Math.min(halfH, this.mouseCursor.y + dy));
-    this.mouseCursor = new TrailPt(nx, ny);
+    this.mouseCursor = new TrailPt(++this.trailSeq, nx, ny);
     const now: number = Date.now();
     if (now - this.mouseTrailAt < InputPage.TRAIL_SAMPLE_MS) {
       return;
     }
     this.mouseTrailAt = now;
     const next: Array<TrailPt> = this.mouseTrail.slice();
-    next.push(new TrailPt(nx, ny));
+    next.push(new TrailPt(++this.trailSeq, nx, ny));
     while (next.length > InputPage.TRAIL_MAX) {
       next.shift();
     }
@@ -213,14 +241,14 @@ export struct InputPage {
     const scale: number = InputPage.JOY_R / InputPage.JOY_RANGE;
     const nx: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, x * scale));
     const ny: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, y * scale));
-    this.joyCursor = new TrailPt(nx, ny);
+    this.joyCursor = new TrailPt(++this.trailSeq, nx, ny);
     const now: number = Date.now();
     if (now - this.joyTrailAt < InputPage.TRAIL_SAMPLE_MS) {
       return;
     }
     this.joyTrailAt = now;
     const next: Array<TrailPt> = this.joyTrail.slice();
-    next.push(new TrailPt(nx, ny));
+    next.push(new TrailPt(++this.trailSeq, nx, ny));
     while (next.length > InputPage.TRAIL_MAX) {
       next.shift();
     }
@@ -358,7 +386,7 @@ export struct InputPage {
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
                 this.mouseTrail = [];
-                this.mouseCursor = new TrailPt(0, 0);
+                this.mouseCursor = new TrailPt(++this.trailSeq, 0, 0);
                 this.mouseTrailAt = 0;
               })
               .accessibilityText('清除鼠标轨迹')
@@ -367,17 +395,17 @@ export struct InputPage {
 
           // 轨迹层：ForEach 画历史点（读 @State 数组，变化即重绘）
           Stack({ alignContent: Alignment.Center }) {
-            ForEach(this.mouseTrail, (pt: TrailPt, idx: number) => {
+            ForEach(this.mouseTrail, (pt: TrailPt) => {
               Circle()
-                .width(idx === this.mouseTrail.length - 1 ? 8 : 4)
-                .height(idx === this.mouseTrail.length - 1 ? 8 : 4)
-                .fill(idx === this.mouseTrail.length - 1 ? $r('app.color.brand') : $r('app.color.text_tertiary'))
-                .opacity(idx === this.mouseTrail.length - 1 ? 1 : 0.35)
+                .width(this.isLastMouse(pt) ? 8 : 4)
+                .height(this.isLastMouse(pt) ? 8 : 4)
+                .fill(this.isLastMouse(pt) ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(this.isLastMouse(pt) ? 1 : 0.35)
                 .position({
-                  x: InputPage.MOUSE_W / 2 + pt.x - (idx === this.mouseTrail.length - 1 ? 4 : 2),
-                  y: InputPage.MOUSE_H / 2 + pt.y - (idx === this.mouseTrail.length - 1 ? 4 : 2)
+                  x: InputPage.MOUSE_W / 2 + pt.x - (this.isLastMouse(pt) ? 4 : 2),
+                  y: InputPage.MOUSE_H / 2 + pt.y - (this.isLastMouse(pt) ? 4 : 2)
                 })
-            }, (pt: TrailPt, idx: number) => `m-${idx}-${pt.x}-${pt.y}`)
+            }, (pt: TrailPt) => `m-${pt.id}`)
             // 十字准线（便于判断方向）
             Column()
               .width(1)
@@ -412,7 +440,7 @@ export struct InputPage {
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
                 this.joyTrail = [];
-                this.joyCursor = new TrailPt(0, 0);
+                this.joyCursor = new TrailPt(++this.trailSeq, 0, 0);
                 this.joyTrailAt = 0;
               })
               .accessibilityText('清除摇杆轨迹')
@@ -436,17 +464,17 @@ export struct InputPage {
               .width(InputPage.JOY_R * 2)
               .backgroundColor($r('app.color.divider'))
             // 轨迹点
-            ForEach(this.joyTrail, (pt: TrailPt, idx: number) => {
+            ForEach(this.joyTrail, (pt: TrailPt) => {
               Circle()
-                .width(idx === this.joyTrail.length - 1 ? 12 : 4)
-                .height(idx === this.joyTrail.length - 1 ? 12 : 4)
-                .fill(idx === this.joyTrail.length - 1 ? $r('app.color.brand') : $r('app.color.text_tertiary'))
-                .opacity(idx === this.joyTrail.length - 1 ? 1 : 0.35)
+                .width(this.isLastJoy(pt) ? 12 : 4)
+                .height(this.isLastJoy(pt) ? 12 : 4)
+                .fill(this.isLastJoy(pt) ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(this.isLastJoy(pt) ? 1 : 0.35)
                 .position({
-                  x: InputPage.JOY_R + pt.x - (idx === this.joyTrail.length - 1 ? 6 : 2),
-                  y: InputPage.JOY_R + pt.y - (idx === this.joyTrail.length - 1 ? 6 : 2)
+                  x: InputPage.JOY_R + pt.x - (this.isLastJoy(pt) ? 6 : 2),
+                  y: InputPage.JOY_R + pt.y - (this.isLastJoy(pt) ? 6 : 2)
                 })
-            }, (pt: TrailPt, idx: number) => `j-${idx}-${pt.x}-${pt.y}`)
+            }, (pt: TrailPt) => `j-${pt.id}`)
           }
           .width(InputPage.JOY_R * 2)
           .height(InputPage.JOY_R * 2)

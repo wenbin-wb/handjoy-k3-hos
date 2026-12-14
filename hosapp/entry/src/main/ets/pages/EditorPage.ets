@@ -1936,26 +1936,15 @@ export struct EditorPage {
               }
               .width('100%')
             }
-            // ---- 吃鸡视角（DragViewConfigKeyLocalMUtman + key_strafe_view.xml）----
-            // 该面板可见的附加控件是「无边框 / 全屏」两个子按钮
-            // （LocalMUtman:129-130 只把 child_stv_one/two 放进高亮列表；
-            //   child_stv_three「显示边框」在 w() 里被 setVisibility(8) 隐掉，
-            //   所以它的 onClick(半径滑块显示) 实际不可达）：
-            //   无边框 → setR(-2) 且 setEndX(-2)   （LocalMUtman:195-196）
-            //   全屏   → setR(-3) 且 setEndX(-2)   （:203-204）
-            // 压枪力度 / 鼠标保护容器在该面板 XML 里是 gone 且从不设 0，故不显示。
+            // 吃鸡视角（type13）：安卓面板里可见的是「无边框 / 全屏」两个按钮，但它们的作用是
+            // 把 KeyBean.r 置为 -2 / -3 并 setEndX(-101)，只影响**编辑器画布上控件的外观**
+            // （本地渲染用）；type13 的编码分支（acd.java:174-179 / XiaoyaoCodec）只写
+            // ALT+keycode+CTRL+x+y，不读 r、不读 endX。
+            // 本仓视角控件尺寸不随 r 变化，设 -2/-3 无任何视觉效果，反而会被
+            // EditCodec.validate 的「r 必须 ≥ 0」判为非法、直接堵死「保存到键盘」，
+            // 故不实现这两个按钮（复核 D1/D2）。保留说明文字。
             else if (this.currentType() === 13) {
-              Text('视角范围：').fontSize(12).fontColor(Color.White).width('100%')
-              Row({ space: 6 }) {
-                SegBtn({ label: '无边框', on: this.currentR() === -2, onTap: (): void => {
-                  this.setViewRange(-2);
-                }})
-                SegBtn({ label: '全屏', on: this.currentR() === -3, onTap: (): void => {
-                  this.setViewRange(-3);
-                }})
-              }
-              .width('100%')
-              Text('无边框：视角只在手指移动范围内生效；全屏：视角按整屏范围生效。')
+              Text('适用于吃鸡类游戏小眼睛自由查看视角功能。')
                 .fontSize(10)
                 .fontColor('#CCCCCC')
                 .width('100%')
@@ -2105,15 +2094,17 @@ export struct EditorPage {
   private cfgItems(): Array<CfgItem> {
     const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
     // 左栏功能项按控件种类取（DragViewConfigContainer.java:379-544 的 instanceof 分支（Key 379 / Motion 492 / Mouse 512 / Dor 536））：
-    //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]，项名 acj.b(ctx,200) = 「弹窗模式」
+    //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]，项名 acj.b(ctx,200) = 「普通点击」
     //   DragViewMouse  视角 → acj.g()   逍遥模式 = [102]，项名 acj.b(ctx,102) = 「普通点击」
     //   DragViewDor    方向盘 → acj.i() 逍遥模式 = [502]，项名 acj.b(ctx,502) = 「基本设置」
-    // 注意：摇杆项在安卓原版里就叫「弹窗模式」（acj.b(Context,200) →
-    // drag_view_config_one_key_two_clicking_mode_tag），看起来是原版文案错配
-    // （摇杆自己的说明文案 acj.a(ctx,200) 是 DOC_OF_MOTION_NORMAL「摇杆普通设置。」）；
-    // 按「1:1 复刻」原则照抄原版文案，不自行改写。
+    // 名称出处（acj.b 的嵌套 if 按括号深度实算，z1/acj.java:331-431）：
+    //   i==200 → :431 TIP_OF_KEY_NORMAL「普通点击」；i==700 → :429 同上；
+    //   i==800 → :427 drag_view_config_one_key_two_clicking_mode_tag「弹窗模式」；
+    //   switch 内 case 27 → break 落到 :425 TIP_KEY_RECORD_MACRO_UTMAN「按键宏」。
+    // 即摇杆项的原版名称就是「普通点击」（其说明文案 acj.a(ctx,200)=DOC_OF_MOTION_NORMAL
+    // 「摇杆普通设置。」能把两者区分开），按 1:1 复刻照抄。
     if (this.isMotionSelected()) {
-      const ml: Array<CfgItem> = [new CfgItem('200', '弹窗模式', '')];
+      const ml: Array<CfgItem> = [new CfgItem('200', '普通点击', '')];
       return ml;
     }
     if (this.isMouseSelected()) {
@@ -2519,23 +2510,6 @@ export struct EditorPage {
     const tick: number = this.renderTick;
     const c: EditControl | null = this.current();
     return c === null ? 0 : c.r;
-  }
-
-  /**
-   * 设置视角范围（原版 LocalMUtman:195-204）：
-   * 无边框 → r=-2、endX=-2；全屏 → r=-3、endX=-2。endX=-2 表示「无第二点」
-   * （与 acd.java 里 MOBA 用 -100 的语义不同，这里是 -2 = PackageHelper.INSTALL_PARSE_FAILED_BAD_MANIFEST）。
-   */
-  private setViewRange(kind: number): void {
-    const c: EditControl | null = this.current();
-    if (c === null) {
-      return;
-    }
-    c.r = kind;
-    c.endX = -2;
-    c.endY = -2;
-    this.touch();
-    this.status = kind === -2 ? '视角范围：无边框' : '视角范围：全屏';
   }
 
   private setUpmouse(v: number): void {

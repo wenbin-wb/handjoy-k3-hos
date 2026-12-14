@@ -127,6 +127,15 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.DEVICE_TYPE_OVERRIDE, v);
   }
 
+  /** 手动型号的展示名（与 type 一起存：KING1 与 K3 同为 type 6，只凭 type 无法还原选择） */
+  static getDeviceTypeOverrideName(): string {
+    return SettingsStore.getStr(StoreKey.DEVICE_TYPE_OVERRIDE_NAME, '');
+  }
+
+  static setDeviceTypeOverrideName(name: string): void {
+    SettingsStore.put(StoreKey.DEVICE_TYPE_OVERRIDE_NAME, name);
+  }
+
   /**
    * gameId → 游戏名（对应安卓「A/M 配置名」：原版用本地游戏库 getGameNameById 反查，
    * 空则显示 game_other「其他」；鸿蒙端无游戏库，改为用户自行登记）。
