@@ -2043,12 +2043,15 @@ export struct EditorPage {
   private cfgItems(): Array<CfgItem> {
     const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
     // 左栏功能项按控件种类取（DragViewConfigContainer.java:379-544 的 instanceof 分支（Key 379 / Motion 492 / Mouse 512 / Dor 536））：
-    //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]「普通模式」
-    //   DragViewMouse  视角 → acj.g()   逍遥模式 = [102]「普通点击」
-    //   DragViewDor    方向盘 → acj.i() 逍遥模式 = [502]「基本设置」
-    // （此前把三者对错位，已按源码改正）
+    //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]，项名 acj.b(ctx,200) = 「弹窗模式」
+    //   DragViewMouse  视角 → acj.g()   逍遥模式 = [102]，项名 acj.b(ctx,102) = 「普通点击」
+    //   DragViewDor    方向盘 → acj.i() 逍遥模式 = [502]，项名 acj.b(ctx,502) = 「基本设置」
+    // 注意：摇杆项在安卓原版里就叫「弹窗模式」（acj.b(Context,200) →
+    // drag_view_config_one_key_two_clicking_mode_tag），看起来是原版文案错配
+    // （摇杆自己的说明文案 acj.a(ctx,200) 是 DOC_OF_MOTION_NORMAL「摇杆普通设置。」）；
+    // 按「1:1 复刻」原则照抄原版文案，不自行改写。
     if (this.isMotionSelected()) {
-      const ml: Array<CfgItem> = [new CfgItem('200', '普通模式', '')];
+      const ml: Array<CfgItem> = [new CfgItem('200', '弹窗模式', '')];
       return ml;
     }
     if (this.isMouseSelected()) {
@@ -2165,6 +2168,17 @@ export struct EditorPage {
     if (c === null) {
       return;
     }
+    // UI 面板项索引（逍遥模式 acj.b(type) = 19/16/21/23/24/20/27）与写入设备的 KeyBean.type
+    // 是**两套值**：点击面板项后要按下面这张表转成设备认识的 type（各 *Utman 配置类的 setType 实测）：
+    //   19 普通点击 → 1      （DragViewConfigKeyNormalUtman:221 setType(1)）
+    //   16 按下点击 → 17     （DragViewConfigKeyPressClick setType(17)）
+    //   21 按下抬起点击 → 10 （DragViewConfigKeyDoubleClickUtman setType(10)）
+    //   23 连续点击 → 7      （DragViewConfigKeyRepeatUtman setType(7)）
+    //   24 分身模式 → 8      （DragViewConfigKeyDivideUtman:57 setType(8)）
+    //   20 吃鸡视角 → 13     （DragViewConfigKeyLocalMUtman setType(13)）
+    //   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)）
+    // acd.java 的主循环直接用 next.getType() 判断（case 1/10/17/20/…），没有归一化步骤，
+    // 所以写进设备的必须是右列那套值。
     const types: Array<number> = [1, 17, 10, 7, 8, 13, 23];
     let idx: number = -1;
     const items: Array<CfgItem> = this.cfgItems();
