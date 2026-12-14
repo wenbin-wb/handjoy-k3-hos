@@ -165,7 +165,6 @@
 ---
 
 ## 5. 已知实现差异（有意为之，非缺陷）
-
 | 项 | 安卓 | 鸿蒙 | 原因 |
 |---|---|---|---|
 | 飞行动画 | 同一个 View 物理移动 | 浮层 + 原位置隐藏近似 | ArkUI 无「视图跨容器移动」能力 |
@@ -198,3 +197,65 @@ Get-ChildItem re\jadx\sources -Recurse -Filter *.java |
 ```
 
 **门禁**：`devecocli build clean` 0 告警、`devecocli check lint` 0 error、协议自检 42 条断言。
+
+---
+
+## 7. 本轮独立复核与修复（2026-12-15）
+
+按 AGENTS 第 2 节 R6（L2 需独立验收）派出两个只读复核子代理，各自独立取证、不继承作者结论。
+合计发现 **28 项缺陷**（3 高危 / 9 中危 / 16 低危），**全部处理完毕**。
+
+### 7.1 协议与连接层（10 项）
+
+| 严重度 | 问题 | 修复 |
+|---|---|---|
+| 高 | 「没有搜索到设备」空态是死代码：`scanCard()` 守卫要求 `scanItems.length>0`，而空态条件为 `===0`，互斥永不成立 | 守卫改为 `!connected && (len>0 \|\| scanHit===0)` |
+| 高 | 压枪写入假成功：`writeStrict` 内部 catch 后返回 false（不抛异常），调用处丢弃返回值直接 `return 0` | 检查返回值，失败 `return -1` + `emitError` |
+| 中 | 自动重连计数被 `connect()` 无条件归零 → 上限提示永不触发 | `connect(resetAttempts)`，自动重连传 false |
+| 中 | 蓝牙未开就点扫描 → `session.scanning` 卡死（BLE 提前 return 不走 `onScanFinished`） | `startScan()` 返回 boolean，session 成功后再置标志、失败回滚 |
+| 中 | `scanHit` 用 `scanMap.size`，把耳机等非 HJ 设备与已配对合并项都算进来 | 改 `airHjHit` 只计「本轮空中首次发现的 HJ 设备」 |
+| 中 | 压枪未读到基线时显示 `0 0 0 0` 且可编辑，整包写回会**清零设备其余 3 组** | `recoilReady()` 守卫（未读到显示 `--`、禁止编辑/写入）+ 进页自动读 |
+| 低 | 手动停止扫描不给结论 | `stopScan(reportResult)` 按命中数回传 |
+| 低 | `discover()` 无连接代际守卫，旧续体可能清掉新一轮 initTimer | 新增 `connSeq`，每个 await 后比对 |
+| 低 | 服务发现阶段无超时（`getServices()` 挂起则永久卡住） | 以 `servicesReady` 判定，超时文案区分两类 |
+| 低 | `clearAllTimers` 无人调用、`HjListener.onScanFinished` 空转 | cleanup 改调 `clearAllTimers`；删空转回调 |
+
+### 7.2 UI 与编辑器（18 项）
+
+| 严重度 | 问题 | 修复 |
+|---|---|---|
+| **高** | 吃鸡视角「无边框/全屏」把 `r` 写成 -2/-3，被 `EditCodec.validate` 的「r≥0」判非法 → **直接堵死「保存到键盘」**；且 type13 编码根本不读 r/endX，本仓控件尺寸也不随 r 变化 → 功能无效果却破坏保存 | **整体删除**，改为说明文字 |
+| 中 | `endX=-2` 依据错误（`INSTALL_PARSE_FAILED_BAD_MANIFEST` 实为 -101，且安卓只 setEndX 不碰 endY） | 随上条一并移除 |
+| 中 | 版本号连点用固定首击起点（要求 5 次全在 600ms 内，几乎不可触发） | 改滑动窗口，对齐 `AboutActivity:77-97` |
+| 中 | 连点只写 `SettingsStore`、未走 `HjSession.setDeveloperMode` → 其它页面快照不更新；且本页读非响应式 getter 不刷新 | 走 `HjSession` 契约 + `@State devMode` |
+| 中 | 手动型号只存 type，KING1/K3 同为 6 → 返回设置页显示成另一个名字 | 新增 `DEVICE_TYPE_OVERRIDE_NAME` 一起存 |
+| 中 | 摇杆面板项名「弹窗模式」依据错误：按括号深度实算 `i==200` 返回「普通点击」，`i==800` 才是「弹窗模式」 | 改回「普通点击」 |
+| 低 | `openLink` 返回 Promise 无 catch → 运行期失败变未处理 rejection | 补 `.catch` |
+| 低 | 「重置本地设置」未清 `DEVICE_TYPE_OVERRIDE` | 补清理 |
+| 低 | 鼠标轨迹区 300vp 在 360vp 机型溢出（可用 296vp）；满量程高亮点被裁一半 | 改 280vp + clamp 收到「半宽−半径」 |
+| 低 | 摇杆量程 100 与两侧事实不符（V2 s8 ±128 / HY ≈±128 / 安卓满量程 127） | 改 127 |
+| 低 | 轨迹 `ForEach` 键含坐标 → 每次采样全量重建 | `TrailPt` 加自增 id，键改用 id |
+| 低 | `mouseCursor/joyCursor` 只写不读，「末点不受节流」不成立 | 真正渲染成跟手当前点 |
+| 低 | 鼠标保护开关在安卓是有条件可见（`!acj.k() \|\| !a.b()`），对 type 4/8 设备不显示 | 新增 `supportsMouseProtect()` |
+| 低 | 触摸板只有数值无轨迹（安卓有第二个 `StickTraceView`） | 新增触摸板独立轨迹圈 |
+| 低 | KMAX2 的 `type=3` 无源码依据 | 标注「按 Kmax 同族推定、未核实」 |
+| 低 | 设置教程硬编码 K3 的 tid=976（安卓按型号查表） | 按 type 查表，未命中提示「暂无教程」 |
+| 低 | 手动型号覆盖后 `label` 仍按真名推断，用户无从核对 | 设备页型号显示「自动识别（手动指定：X）」 |
+| 低 | `yaqiang/downupDelay/resetMotion` 三个新字段从未读写 | 删除（`b5c226e`） |
+
+### 7.3 复核顺带发现的既有缺陷（已修）
+
+`EntryAbility.onCreate` 先调 `HjSession.init()`（内部读 `developerMode`）后调 `SettingsStore.init()`，
+此时 store 未就绪、`getBool` 返回默认 false → **每次启动专业模式恒为 false**，与设置页落盘值相反。
+已把 `SettingsStore.init` 提前。
+
+### 7.4 方法论教训（供后续参考）
+
+1. **反编译嵌套 `if` 必须按括号深度实算**：`acj.b()` 的三个 `if (i != N)` 是「排除法」结构，
+   线性阅读会把 `return` 归到错误的层级（本轮据此写错了摇杆项名，被复核纠正）。
+2. **「提交说明宣称已交付」≠「代码可达」**：空态、上限提示、压枪失败处理三处都是
+   「写进去了但永远不执行」，只有对着调用链做可达性验证才能发现。
+3. **新增字段必须同时接上读、写、序列化、校验四端**，否则既是死代码又会让 `validate`
+   产生意外的拒绝（本轮 `r=-2` 堵死保存即此类）。
+4. **验证「功能是否真的有视觉效果」再决定是否实现**：type13 的 `r=-2/-3` 在原版只影响
+   画布外观，本仓控件尺寸固定 → 移植过来只有害处。
