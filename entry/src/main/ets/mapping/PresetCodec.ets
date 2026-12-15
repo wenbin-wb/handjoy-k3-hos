@@ -35,10 +35,28 @@ class F {
   static readonly META: Array<string> = ['game', 'device', 'ratio', 'title'];
 }
 
+/** `.d` 行前缀的切分结果（内部用） */
+class RowSplit {
+  ok: boolean = false;
+  error: string = '';
+  device: number = 3;
+  ratio: string = '';
+  title: string = '';
+  json: string = '';
+  hasRatio: boolean = true;
+}
+
 export class PresetCodec {
   // ---------------------------------------------------------------- 解析
 
-  /** 解析 `device/ratio/title/{json}` 形式的整行文本（default.d 的一行；行尾 \r\n 或 \n 均可） */
+  /**
+   * 解析 `.d` 的整行文本（取首个非空行；行尾 \r\n 或 \n 均可）。按段数自动判别两种格式：
+   * - 4 段 `device/ratio/title/{json}`：default.d 的一行（`ParamsFileBean.fromFileString z=false`，`split("/", 4)`）；
+   * - 3 段 `device/title/{json}`：custom.d 的一行（`z=true`，`split("/", 3)`；没有比例段 → `ratio=''`、
+   *   `hasRatio=false`，回写时仍输出 3 段）。
+   * 判别规则见 `splitRow`：4 段要求第 2 段是合法比例且第 4 段以 `{` 开头；否则试 3 段要求第 3 段以 `{` 开头。
+   * （避免「custom 标题恰好形如 16:9 且 JSON 含 `/`」被误判成 4 段。）
+   */
   static parseFileText(text: string): PresetParseResult {
     const r: PresetParseResult = new PresetParseResult();
     const line: string = PresetCodec.firstNonEmptyLine(text);
@@ -46,54 +64,106 @@ export class PresetCodec {
       r.error = '预设文本为空';
       return r;
     }
-    // 源实现 ParamsFileBean.java:76-79 用 split("/", 4)：只切前 3 个分隔符，第 4 段允许含 "/"
-    // 注意：JS/ArkTS 的 split(sep, limit) 会**丢弃**超出 limit 的尾部，
-    // 而 Java 的 split(regex, limit) 会把余下内容留在最后一段。
-    // .d 前缀是 "型号/比例/标题/{JSON}"，JSON 里可能含 '/'（URL 等），必须保留尾部。
-    const parts: Array<string> = [];
-    let rest: string = line;
-    for (let i = 0; i < 3; i++) {
-      const pos: number = rest.indexOf('/');
-      if (pos < 0) {
-        break;
-      }
-      parts.push(rest.substring(0, pos));
-      rest = rest.substring(pos + 1);
-    }
-    parts.push(rest);
-    if (parts.length < 4) {
-      r.error = `预设行格式非法：应为 device/ratio/title/{JSON}，实际 ${parts.length} 段`;
+    const row: RowSplit = PresetCodec.splitRow(line);
+    if (!row.ok) {
+      r.error = row.error;
       return r;
     }
-    if (!/^\d+$/.test(parts[0])) {
-      r.error = `设备型号非法：${parts[0]}`;
-      return r;
-    }
-    const device: number = Number.parseInt(parts[0], 10);
-    if (device < MappingConst.DEVICE_MIN || device > MappingConst.DEVICE_MAX) {
-      r.error = `设备型号越界：${device}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`;
-      return r;
-    }
-    const ratio: string = parts[1];
-    if (MappingConst.RATIOS.indexOf(ratio) < 0) {
-      r.error = `宽高比非法：${ratio}（合法 ${MappingConst.RATIOS.join(' / ')}）`;
-      return r;
-    }
-    const inner: PresetParseResult = PresetCodec.parseJsonString('', parts[3]);
+    const inner: PresetParseResult = PresetCodec.parseJsonString('', row.json);
     if (!inner.ok) {
       r.error = inner.error;
       return r;
     }
-    // 行首三段是权威值，覆盖 JSON 内的同名字段
-    inner.preset.device = device;
-    inner.preset.ratio = ratio;
-    inner.preset.title = parts[2];
-    inner.preset.rawJson = parts[3];
+    // 行首前缀是权威值，覆盖 JSON 内的同名字段
+    inner.preset.device = row.device;
+    inner.preset.hasRatio = row.hasRatio;
+    inner.preset.ratio = row.hasRatio ? row.ratio : '';
+    inner.preset.title = row.title;
+    inner.preset.rawJson = row.json;
     r.ok = true;
     r.error = '';
     r.preset = inner.preset;
     r.warnings = inner.warnings;
     return r;
+  }
+
+  /**
+   * 按段数判别并切分 `.d` 行前缀（3 段 custom.d / 4 段 default.d）。
+   * 手写 `String.split(sep, limit)` 语义（Java 保留最后一段余下全部内容；JS 的 split 会截断丢弃）。
+   * 失败文案与 `XyPresetBridge.parseRow` 保持一致。
+   */
+  private static splitRow(line: string): RowSplit {
+    const out: RowSplit = new RowSplit();
+    const p4: Array<string> = PresetCodec.splitMax(line, 4);
+    if (p4.length === 4) {
+      const ratio4: string = p4[1].trim();
+      const json4: string = p4[3].trim();
+      if (MappingConst.RATIOS.indexOf(ratio4) >= 0 && json4.charAt(0) === '{') {
+        const devText: string = p4[0].trim();
+        if (!/^\d+$/.test(devText)) {
+          out.error = `设备型号非法：${devText}`;
+          return out;
+        }
+        const dev: number = Number.parseInt(devText, 10);
+        if (dev < MappingConst.DEVICE_MIN || dev > MappingConst.DEVICE_MAX) {
+          out.error = `设备型号越界：${dev}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`;
+          return out;
+        }
+        out.ok = true;
+        out.device = dev;
+        out.ratio = ratio4;
+        out.title = p4[2];
+        out.json = p4[3];
+        out.hasRatio = true;
+        return out;
+      }
+    }
+    const p3: Array<string> = PresetCodec.splitMax(line, 3);
+    if (p3.length === 3 && p3[2].trim().charAt(0) === '{') {
+      const devText: string = p3[0].trim();
+      if (!/^\d+$/.test(devText)) {
+        out.error = `设备型号非法：${devText}`;
+        return out;
+      }
+      const dev: number = Number.parseInt(devText, 10);
+      if (dev < MappingConst.DEVICE_MIN || dev > MappingConst.DEVICE_MAX) {
+        out.error = `设备型号越界：${dev}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`;
+        return out;
+      }
+      out.ok = true;
+      out.device = dev;
+      out.ratio = '';
+      out.title = p3[1];
+      out.json = p3[2];
+      out.hasRatio = false;
+      return out;
+    }
+    if (p4.length === 4) {
+      const ratio4: string = p4[1].trim();
+      if (MappingConst.RATIOS.indexOf(ratio4) < 0) {
+        out.error = `宽高比非法：${ratio4}（合法 ${MappingConst.RATIOS.join(' / ')}）`;
+        return out;
+      }
+    }
+    const segCount: number = p4.length >= 4 ? p4.length : p3.length;
+    out.error = `预设行格式非法：应为 device/ratio/title/{JSON} 或 device/title/{JSON}，实际 ${segCount} 段`;
+    return out;
+  }
+
+  /** Java `String.split("/", maxParts)` 等价：最多切 maxParts-1 次，最后一段保留余下内容 */
+  private static splitMax(line: string, maxParts: number): Array<string> {
+    const out: Array<string> = [];
+    let rest: string = line;
+    for (let i = 0; i < maxParts - 1; i++) {
+      const pos: number = rest.indexOf('/');
+      if (pos < 0) {
+        return out;
+      }
+      out.push(rest.substring(0, pos));
+      rest = rest.substring(pos + 1);
+    }
+    out.push(rest);
+    return out;
   }
 
   /**
@@ -174,10 +244,16 @@ export class PresetCodec {
 
   // ---------------------------------------------------------------- 序列化
 
-  /** 回写为 `.d` 文本行：`device/ratio/title/{JSON}`（不含行尾换行符） */
+  /**
+   * 回写为 `.d` 文本行（不含行尾换行符）：
+   * `hasRatio=false`（3 段 custom.d 来源）→ `device/title/{JSON}`；否则 `device/ratio/title/{JSON}`。
+   */
   static serialize(preset: MappingPreset): string {
     const jsonText: string = PresetCodec.buildJsonText(preset);
     const device: string = PresetCodec.writeNumber(preset.device);
+    if (!preset.hasRatio) {
+      return `${device}/${preset.title}/${jsonText}`;
+    }
     const ratio: string = preset.ratio.length > 0 ? preset.ratio : MappingConst.DEFAULT_RATIO;
     return `${device}/${ratio}/${preset.title}/${jsonText}`;
   }
@@ -252,9 +328,10 @@ export class PresetCodec {
       r.warnings.push(`keys[${index}] 坐标溢出虚拟屏：(${xN},${yN})，已按原值保留`);
     }
 
-    // 4) 第二点 endX/endY（-101 / -100 为哨兵）
+    // 4) 第二点 endX/endY：缺省按 Gson 语义 = 0（EventAttribute 的 int 默认值），不是编辑器哨兵 -101
+    //    （-101 / -100 只作为显式值原样保留；与 XyPresetBridge.EVENT_END_DEFAULT 一致）
     const endXIn: number | null = PresetCodec.readNumber(src, F.END_X);
-    const endX: number = endXIn === null ? MappingConst.END_X_SINGLE_POINT : endXIn;
+    const endX: number = endXIn === null ? MappingConst.END_X_DEFAULT : endXIn;
     if (endX !== MappingConst.END_X_SINGLE_POINT && endX !== MappingConst.END_X_FIRE_CIRCLE) {
       if (endX < 0 || endX > maxX) {
         r.error = `keys[${index}] 第二点 endX 越界：${endX}`;
@@ -418,7 +495,8 @@ export class PresetCodec {
     downOut[F.X] = key.x;
     downOut[F.Y] = key.y;
     if (PresetCodec.getField(downOut, F.END_X) === null) {
-      downOut[F.END_X] = MappingConst.END_X_SINGLE_POINT;
+      // 缺省按 Gson 语义 0（不再写编辑器哨兵 -101）
+      downOut[F.END_X] = MappingConst.END_X_DEFAULT;
     }
     if (PresetCodec.getField(downOut, F.END_Y) === null) {
       downOut[F.END_Y] = MappingConst.END_Y_DEFAULT;

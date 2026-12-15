@@ -112,6 +112,34 @@ function statusChipColor(kind: number): ResourceColor {
   return $r('app.color.text_secondary');
 }
 
+/**
+ * 数值小块（鼠标/滚轮/摇杆/触摸板），输入测试页使用。
+ * 必须是 @Component + @Prop：@Builder 的参数按值传递，数值变化后不会刷新（同 SegBtn 的坑）。
+ */
+@Component
+export struct AxisItem {
+  @Prop label: string = '';
+  @Prop value: string = '';
+
+  build() {
+    Column({ space: 3 }) {
+      Text(this.label)
+        .fontSize(10)
+        .fontColor($r('app.color.text_tertiary'))
+      Text(this.value)
+        .fontSize(15)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .layoutWeight(1)
+    .padding(10)
+    .backgroundColor($r('app.color.bg_card_alt'))
+    .borderRadius($r('app.float.radius_chip'))
+  }
+}
+
 /** 键帽（纯展示，用 Builder） */
 @Builder
 export function KeyCap(label: string, pressed: boolean, wide: boolean) {
@@ -146,9 +174,11 @@ export struct ActionTile {
         .fontColor(this.primary && this.isEnabled ? Color.White : $r('app.color.text_primary'))
         .fontWeight(FontWeight.Medium)
       if (this.desc.length > 0) {
+        // 主色块上的说明文字色（#17）：原 #DCE9FF 收归 `action_primary_desc` 令牌（base/dark 同值），
+        // 不再在代码里保留裸十六进制色值。
         Text(this.desc)
           .fontSize(10)
-          .fontColor(this.primary && this.isEnabled ? '#DCE9FF' : $r('app.color.text_tertiary'))
+          .fontColor(this.primary && this.isEnabled ? $r('app.color.action_primary_desc') : $r('app.color.text_tertiary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }

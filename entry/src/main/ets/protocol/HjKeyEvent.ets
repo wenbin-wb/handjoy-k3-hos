@@ -532,19 +532,30 @@ export class HjKeyCode {
 
 /**
  * CJCZ（刺激战场）键位槽的 page/code 编解码。
- * 逆向依据：com/handjoy/utman/hjdevice/i.java:556-657。
+ * 逆向依据：com/handjoy/utman/hjdevice/i.java:502-554, 556-644。
  * - K3（deviceType=6）与「King 系」使用表 a（`i.java#c()` + `a()`）
  * - Kmax（deviceType=3）使用表 b（`i.java#d()` + `a()`）
+ * - 合成键回退（#7）：两套表都适用——
+ *   - 内部键 -> (page,code)：表未命中且 10000<=code<10100 → [6, code-10000]，否则 [255,255]（i.java:502-533）；
+ *   - (page,code) -> 内部键：表未命中且 page===6 → 10000+code，否则 -999（i.java:625-643）。
  */
 export class HjCjzcCode {
-  /** 内部键码 -> [page, code]；两套表都查，找不到返回 [255,255] */
+  /** 内部键码 -> [page, code]；两套表都查，未命中且 10000<=code<10100 → [6, code-10000]，否则 [255,255] */
   static toPageCode(code: number, kingFamily: boolean): Array<number> {
     const table: Map<number, Array<number>> = kingFamily ? HjCjzcCode.TABLE_KING : HjCjzcCode.TABLE_KMAX;
     const hit: Array<number> | undefined = table.get(code);
-    return hit === undefined ? [255, 255] : hit;
+    if (hit !== undefined) {
+      // 表内命中优先（如 10020 → [7,0]，不会再走 page 6 回退）
+      return hit;
+    }
+    // i.java:511-521（表 b）/ 523-533（表 a）：未命中时 10000..10099 → page 6
+    if (code >= 10000 && code < 10100) {
+      return [6, code - 10000];
+    }
+    return [255, 255];
   }
 
-  /** [page, code] -> 内部键码；找不到返回 -999 */
+  /** [page, code] -> 内部键码；表未命中且 page===6 → 10000+code，否则 -999 */
   static fromPageCode(page: number, code: number, kingFamily: boolean): number {
     const table: Map<number, Array<number>> = kingFamily ? HjCjzcCode.TABLE_KING : HjCjzcCode.TABLE_KMAX;
     let found: number = -999;
@@ -553,7 +564,14 @@ export class HjCjzcCode {
         found = k;
       }
     });
-    return found;
+    if (found !== -999) {
+      return found;
+    }
+    // i.java:625-633（表 a）/ 635-643（表 b）：page 6 的 code 即合成键 10000+code
+    if (page === 6) {
+      return 10000 + code;
+    }
+    return -999;
   }
 
   /** 表 a：`i.java#c()` 的显式条目 + `a()` 的补充条目 */

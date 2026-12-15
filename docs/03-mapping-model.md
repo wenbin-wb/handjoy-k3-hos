@@ -119,6 +119,11 @@ attribute: KeyAttribute
 * `endX = -101`（= `PackageHelper.INSTALL_PARSE_FAILED_BAD_MANIFEST`）→「单点控件，没有第二点」。编辑器保存非两点类控件时写死此值（`drag/views/DragViewKey.java:363-365`）。
 * `endX = -100` →「type 11（扫射键）按 `r` 画圆、可缩放」（`drag/views/DragViewKey.java:386-391`；该分支只在 `type==11` 时进入）。
 
+> **缺省值（2026-12-15 对齐）**：Gson 反序列化缺字段时 int 为 **0**（`EventAttribute` 缺省），不是哨兵 -101。
+> `PresetCodec` 与 `XyPresetBridge` 统一把缺失 `endX/endY` 当 **0**（`MappingConst.END_X_DEFAULT/END_Y_DEFAULT`）；
+> 只有显式写了 -101/-100 才保留为哨兵。`type`/`x`/`y` 缺失则两解析器都直接拒收（错误文案一致：
+> `keys[i] 缺少字段 type|x|y`），不把未校验的 0 坐标静默写进设备。
+
 ### 2.4 `DirectionBean`（方向盘/十字键）
 
 | 字段 | 类型 | 含义 | 证据 |
@@ -246,6 +251,12 @@ attribute: KeyAttribute
 | 23 | `TYPE_MACRO_UTMAN` | 按键宏（27） | `KeyRecordMacroUtman(2)`(27) | `z1/aio`（`macro_touch.d`） | ✅ |
 
 证据：面板→type 由 `re/jadx/sources/com/handjoy/utman/drag/views/config/*.java` 的 `setType(...)` 穷举；菜单 id→面板由 `DragViewConfigContainer.java:644-780`；动作类由 `a.smali:1994-2019` 跳转表（§5.2）。
+
+> **`EditCodec.typeName(type)` 权威名称（2026-12-15 修正）**：按 `acj.b(ctx, acj.c(menuOf(type)))`（Utman 策略 `acj.k()==true`）推导，
+> 其中 `menuOf(type)` 来自 `DragViewConfigContainer.f()`（type→菜单 id），`acj.c` 再做策略映射（1→19、3→24、6→23、8→21、12→20），
+> `acj.b` 取字符串资源。与本表一致的 Utman 名称：**type8→分身模式**（不是「分身触点」）、**type10→按下抬起点击**（不是「一键两击」）、
+> type4→MOBA模式、type19→分身连续连击、type9（死常量、无面板）→按 `f()` default 归「普通点击」、1001..1003→组合键、1004..1006/未知→「未知控件」占位。
+> `EditSelfTest` 的 typeName 断言已改为上述 Java 字面期望值，不再拿 `typeName()` 自身输出当期望。
 **菜单 id 24/25/26/27（DivideUtman / MobaUtman / ShotAssistTouch / RecordMacroUtman2）落盘仍是基础类型 8 / 3-6 / 21-22 / 23**，不存在 `type=24..27` 的持久值。
 
 > 关于常量名的可信度：**常量名不可作为行为依据**。例如 `TYPE_KEEP_MOUSE=13` 实际是「吃鸡视角」，`TYPE_MOUSE_CTRL=15` 实际是「鼠标总开关」，`TYPE_CLICK=17` 实际是「按下点击（20ms 后自动抬起）」，`TYPE_MACRO=16` 实际是「手势录制宏」。以 `acj` 中文名 + ActionBuilder 实际动作类为准。

@@ -16,9 +16,16 @@
  *    `fromXy` 只在 **解码回读**（`hasRDevice=true`，半径已是设备单位、短边=3240）时做一次逆向归一化
  *    `r_px = rDevice*screenMin/3240`，把模型统一回 px 域（否则 UI 画不出正确半径、再编码会丢值）。
  * 2. **坐标是 5760×3240 设计坐标原值**（`XY_WIDTH_PRECISION`/`XY_HEIGHT_PRECISION`），不做像素换算。
- * 3. **往返不改语义**：`fromXy(toXy(m))` 保持控件数量/类型/坐标/keyRaw/endX/endY/r/freq/upmouse/points 不变
- *    （uid 允许按序号重新生成；`title`/`ratio`/`game`/`screenMin`/`updatedAt` 是纯编辑器字段，
- *    `XyConfig` 里没有对应字段，天然不会跟着往返）。
+ * 3. **往返不改语义**：`fromXy(toXy(m))` 保持控件数量/类型/坐标/keyRaw/endX/endY/r/freq/upmouse/points 不变，
+ *    并保留 #3 的设备回显字段（`forceNoRepeat/periodRaw/macroIndex/macroValid/switchKeyDevice/
+ *    switchKeyMouseForm/hasRDevice/rDevice`，以及 direction/motion 的 `hasRDevice/rDevice` 与
+ *    type20 的 `support1..4`）；`uid` 允许按序号重新生成；`title`/`ratio`/`game`/`screenMin`/`updatedAt`
+ *    是纯编辑器字段（`XyConfig` 里没有对应字段，不会跟着往返）。
+ *    `screenMin` 参数会被用来同步 `m.screenMin`（唯一副作用，见 `toXy` 注释）；设备画像四字段
+ *    （`deviceType/firmwareMajor/firmwareMinor/firmwareGit/strategyCode`）经 `cfg.device` 往返。
+ * 4. **support 推导**：`XyKey.support1..4` 是权威来源；`toXy` 与 `XiaoyaoCodec.encode` 都按
+ *    `abw.e():105-114` 从「第一个 type==20 按键」推导 `cfg.support`，不信任调用方直接塞给
+ *    `EditMapping.support` 的值（该字段只作回显/旧存档迁移）。
  */
 import { MappingConst } from '../mapping/MappingTypes';
 import {
@@ -32,7 +39,7 @@ import {
   XyMouse,
   XyPoint
 } from './XiaoyaoModel';
-import { XyOp } from './XiaoyaoCodec';
+import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
 import { XyBridgeResult, XyPresetBridge } from './XyPresetBridge';
 import { EditControl, EditMapping } from './EditModel';
 
@@ -125,8 +132,13 @@ export class EditCodec {
   static clone(m: EditMapping): EditMapping {
     const out: EditMapping = EditCodec.blank();
     out.title = m.title;
+    out.desc = m.desc;
     out.game = m.game;
     out.deviceType = m.deviceType;
+    out.firmwareMajor = m.firmwareMajor;
+    out.firmwareMinor = m.firmwareMinor;
+    out.firmwareGit = m.firmwareGit;
+    out.strategyCode = m.strategyCode;
     out.ratio = m.ratio;
     out.gameId = m.gameId;
     out.slot = m.slot;
@@ -165,6 +177,11 @@ export class EditCodec {
     m.repeatSwitch = cfg.repeatSwitch;
     m.support = EditCodec.supportCopy(cfg.support);
     m.deviceType = cfg.device.deviceType;
+    // #5：设备画像（型号/固件/策略）从 cfg.device 回填，供 toXy 原样还原（编辑期间不丢真实设备档位）
+    m.firmwareMajor = cfg.device.versionMajor;
+    m.firmwareMinor = cfg.device.versionMinor;
+    m.firmwareGit = cfg.device.versionGit;
+    m.strategyCode = cfg.device.strategyCode;
     // 回读的设备单位半径需要按**真实短边**逆向归一化，否则换机后 r 会二次缩放
     m.screenMin = screenMin > 0 ? screenMin : EditConst.SCREEN_MIN_DEFAULT;
     m.updatedAt = Date.now();
@@ -186,24 +203,33 @@ export class EditCodec {
   /**
    * 编辑器模型 → 设备写入模型（可直接交给 `XiaoyaoCodec.encode(cfg, screenMin)`）。
    *
-   * `screenMin`：编码目标屏幕短边像素。**不参与 r 的换算**（r 仍是 px，缩放由编码器做），
-   * 只用于把模型里的 `screenMin` 同步成真实编码档位，避免"保存的档位"与"实际编码档位"不一致。
+   * `screenMin`：编码目标屏幕短边像素。**不参与 r 的换算**（r 仍是 px，缩放由编码器做）；
+   * 唯一副作用：当 `screenMin > 0` 且与 `m.screenMin` 不同时，把 `m.screenMin` 同步成该档位，
+   * 避免「保存的档位」与「实际编码/UI 半径绘制档位」不一致（原实现只算了 `eff` 却没用，属死代码）。
    * 传 0 或不传有效值时沿用 `m.screenMin`。
    *
-   * 注意：`XyKey` 的 `periodRaw/macroIndex/hasRDevice/rDevice/switchKeyDevice/switchKeyMouseForm/forceNoRepeat`
-   * 这些「解码回显」字段一律取类默认值（-1/-1/false/0/false），因为编辑器模型统一在 px + 语义值域里表达；
-   * 这不是遗漏：编码器只在这些回显字段 >=0 时才优先用它们，默认值即"按语义重新算"。
+   * 回显字段（#3）全部透传：`XyKey` 的 `periodRaw/macroIndex/macroValid/hasRDevice/rDevice/
+   * switchKeyDevice/switchKeyMouseForm/forceNoRepeat`、`XyKey.support1..4`、direction/motion 的
+   * `hasRDevice/rDevice`；编码器优先使用这些回显值以保证「读回→编辑→写回」逐字节一致。
+   * 注意：UI 改动半径时必须在调用方清掉 `hasRDevice/rDevice`（EditorPage 负责），本层不猜。
+   *
+   * 设备画像（#5）：用 `XyPresetBridge.defaultProfile()` 作底，再覆盖 `m` 的
+   * `deviceType/firmwareMajor/firmwareMinor/firmwareGit/strategyCode`。
    */
   static toXy(m: EditMapping, screenMin: number): XyConfig {
-    // 纯函数：不修改入参（调用方如需同步短边请自行赋值）
-    const eff: number = screenMin > 0 ? screenMin : m.screenMin;
+    if (screenMin > 0) {
+      m.screenMin = screenMin;
+    }
     const cfg: XyConfig = new XyConfig();
     cfg.slot = m.slot;
     cfg.gameId = m.gameId;
     cfg.repeatSwitch = m.repeatSwitch;
-    cfg.support = EditCodec.supportCopy(m.support);
     const profile: XyDeviceProfile = XyPresetBridge.defaultProfile();
     profile.deviceType = m.deviceType;
+    profile.versionMajor = m.firmwareMajor;
+    profile.versionMinor = m.firmwareMinor;
+    profile.versionGit = m.firmwareGit;
+    profile.strategyCode = m.strategyCode;
     cfg.device = profile;
     if (m.direction !== null) {
       cfg.direction = EditCodec.directionToXy(m.direction);
@@ -217,35 +243,59 @@ export class EditCodec {
     for (let i = 0; i < m.controls.length; i++) {
       cfg.keys.push(EditCodec.controlToKey(m.controls[i]));
     }
+    // #8：support 由 keys 推导（第一个 type20 的 support1..4），与 abw.e() 一致；不信任 m.support 的旧值
+    cfg.support = XiaoyaoCodec.deriveSupport(cfg.keys);
     return cfg;
   }
 
   // ══════════════════════════════════════════════════════ 预设 → 编辑器模型
 
   /**
-   * 原版预设（`.d` 行 `型号/比例/标题/{JSON}`，或纯 `ParamsBean` JSON）→ 编辑器模型。
+   * 原版预设（`.d` 行 `型号/比例/标题/{JSON}` 或 custom.d 的 `型号/标题/{JSON}`，可多行；也支持
+   * 纯 `ParamsBean` JSON）→ 编辑器模型。
    *
-   * 解析交给 `XyPresetBridge.fromDotText`（它负责字段映射/容错/warnings）；本方法额外把 `.d` 行前缀里的
-   * **标题**与**宽高比**回填到 `title`/`ratio`（桥接层只做校验不回填，见其文件头「不确定项 3」）。
-   * 前缀里的**型号**故意**不**覆盖 `deviceType`：那是"预设适用机型"，而 `deviceType` 是"当前设备实测能力"，
-   * 两者语义不同（`hjdevice/a.java:146-149`、`HJDevice.java:120-133` 读的是后者），故沿用桥接层决定。
+   * 行选择（#9，对齐 `aky.java:106-153`）：当传入了 `deviceType`（≥0）或合法 `ratio` 时，交给
+   * `XyPresetBridge.fromDotTextAt` 按「custom 行优先 + 比例过滤后的 default 行」再按 device 选行；
+   * 两者都没传（旧调用 `fromPresetText(text, gameId, slot)`）时保持兼容，取首个非空行（`fromDotText`）。
+   * `deviceType` 同时作为编码目标机型写进 `m.deviceType`（合法范围 1..8 时；与 `XyPresetBridge` 的
+   * 「预设适用机型不覆盖 profile」不同：这里传入的已是 UI 实测的当前设备类型）；`ratio` 与选中行的
+   * 前缀比例回填到 `m.ratio`（3 段 custom 行没有比例，回落到调用方传入的 ratio / 默认值）。
+   * 标题回填选中行的标题。
    *
    * 失败时返回 `blank()`（带 `slot`/`gameId` 头部信息），原因见 `EditCodec.lastPresetError`。
    */
-  static fromPresetText(dotText: string, gameId: number, slot: number): EditMapping {
+  static fromPresetText(dotText: string, gameId: number, slot: number,
+    deviceType: number = -1, ratio: string = ''): EditMapping {
     EditCodec.lastPresetError = '';
     EditCodec.lastPresetWarnings = [];
     const m: EditMapping = EditCodec.blank();
     m.slot = slot;
     m.gameId = gameId;
-    const res: XyBridgeResult = XyPresetBridge.fromDotText(dotText, gameId, slot);
+    const wantRatio: boolean = MappingConst.RATIOS.indexOf(ratio) >= 0;
+    let res: XyBridgeResult;
+    if (deviceType < 0 && !wantRatio) {
+      res = XyPresetBridge.fromDotText(dotText, gameId, slot);
+    } else {
+      res = XyPresetBridge.fromDotTextAt(dotText, deviceType, ratio, gameId, slot);
+    }
     if (!res.ok) {
       EditCodec.lastPresetError = res.error.length > 0 ? res.error : '预设解析失败（桥接层未给出原因）';
       EditCodec.lastPresetWarnings = res.warnings.slice(0);
       return m;
     }
     const built: EditMapping = EditCodec.fromXy(res.cfg);
-    EditCodec.applyPresetPrefix(built, dotText);
+    // 选中行的标题/比例回填（3 段 custom 行 res.presetRatio 为空 → 用调用方 ratio / 保持默认）
+    if (res.presetTitle.length > 0) {
+      built.title = res.presetTitle;
+    }
+    if (MappingConst.RATIOS.indexOf(res.presetRatio) >= 0) {
+      built.ratio = res.presetRatio;
+    } else if (wantRatio) {
+      built.ratio = ratio;
+    }
+    if (deviceType >= MappingConst.DEVICE_MIN && deviceType <= MappingConst.DEVICE_MAX) {
+      built.deviceType = deviceType;
+    }
     EditCodec.lastPresetWarnings = res.warnings.slice(0);
     return built;
   }
@@ -339,9 +389,10 @@ export class EditCodec {
 
   /**
    * 返回人类可读的问题列表（空数组 = 没有发现问题）。
-   * 覆盖：坐标越界（0..5760 / 0..3240）、r<0、type 非法、freq 越界、type8 无 points、type23 无 macroId、
-   *       type 不产生字节、未绑定按键、uid 缺失/重复、槽位/gameId/设备型号/screenMin/support 非法、
-   *       type13 缺 mouse、空映射。
+   * 覆盖：坐标越界（0..5760 / 0..3240）、r<0、type 非法、freq 越界、type8 无 points、
+   *       type23 空壳（macroId<=0 且无宏数据、无回读 macroIndex）、type 不产生字节、未绑定按键、
+   *       uid 缺失/重复、槽位/gameId/设备型号/screenMin/support 非法、type13 缺 mouse、空映射。
+   * 不阻塞但值得提示的（无宏库的 preset type23、非首个 type20 的 support）见 `EditCodec.notes`。
    * 说明：出厂预设（type 1/10/13 + direction + mouse）过校验是**零问题**的 —— 比如单点控件的
    *       `endX=-101` 哨兵不会被误报（`endX/endY` 只对拖拽类 type10/type2 校验）。
    */
@@ -443,8 +494,16 @@ export class EditCodec {
           }
         }
       }
-      if (c.type === XyOp.TYPE_MACRO_UTMAN && (!Number.isFinite(c.macroId) || c.macroId <= 0)) {
-        issues.push(`${who}：按键宏控件（type23）缺 macroId（当前 ${c.macroId}），编码器不产生任何字节`);
+      // type23 的可编码性判定（与编码器 `macroSlot` 同序）：
+      //  1) macroIndex>=0（读回回显）→ 编码器直接写该槽位，**不要求** macroId/macroValid（#3 回读可保存）；
+      //  2) macroValid=true（宏库已证实存在）→ 编码器按 macroId 查表，可写；
+      //  3) 其余（无宏库、无回显）：不产生 136 记录。只有 macroId 也缺失（<=0）时才是「从未绑定过的
+      //     空壳宏控件」→ 视为阻塞问题；macroId>0 来自预设但本仓无宏库的，不阻塞保存（只列入 notes）。
+      if (c.type === XyOp.TYPE_MACRO_UTMAN) {
+        if (c.macroIndex < 0 && !c.macroValid && (!Number.isFinite(c.macroId) || c.macroId <= 0)) {
+          issues.push(`${who}：按键宏控件（type23）缺 macroId（当前 ${c.macroId}），且无宏数据` +
+            '（macroValid=false、无回读 macroIndex）：编码器不产生任何字节');
+        }
       }
       if (EditConst.BOUND_TYPES.indexOf(c.type) >= 0 &&
         (!Number.isFinite(c.keyRaw) || c.keyRaw === MappingConst.KEY_RAW_UNBOUND)) {
@@ -458,6 +517,37 @@ export class EditCodec {
       issues.push('映射为空：没有任何可写入设备的控件');
     }
     return issues;
+  }
+
+  /**
+   * 非阻塞提示（不参与 `validate` 的阻塞判定，供 UI 在保存前/状态栏提示用）。
+   * 与 `validate` 的区别：这些情况**可以保存**（不会写坏设备），但写入结果与用户的直觉可能有偏差：
+   * - type23 有 macroId 但无宏数据（macroValid=false 且无回读 macroIndex）：本仓无宏库，
+   *   编码器不写 `[136][key][idx]`（`acv.java:259-265`），记录数仍 +1；保存后该宏绑定不会下发。
+   * - 非第一个 type20 控件带 support1..4：`abw.e():105-114` 只取第一个 type20 的 4 字节，其余被忽略。
+   */
+  static notes(m: EditMapping): Array<string> {
+    const out: Array<string> = [];
+    let firstType20: number = -1;
+    for (let i = 0; i < m.controls.length; i++) {
+      if (m.controls[i].type === XyOp.TYPE_FIREKEY_SUPPORT) {
+        firstType20 = i;
+        break;
+      }
+    }
+    for (let i = 0; i < m.controls.length; i++) {
+      const c: EditControl = m.controls[i];
+      const who: string = c.uid.length > 0 ? c.uid : `controls[${i}]`;
+      if (c.type === XyOp.TYPE_MACRO_UTMAN && c.macroIndex < 0 && !c.macroValid &&
+        Number.isFinite(c.macroId) && c.macroId > 0) {
+        out.push(`${who}：type23 按键宏（macroId=${c.macroId}）本仓无宏库，不写 136 记录（记录数仍 +1），保存后宏绑定不会下发`);
+      }
+      if (c.type === XyOp.TYPE_FIREKEY_SUPPORT && firstType20 >= 0 && i !== firstType20 &&
+        (c.support1 !== 0 || c.support2 !== 0 || c.support3 !== 0 || c.support4 !== 0)) {
+        out.push(`${who}：不是第一个 type20 控件，support1..4 不会写进 0x2011 尾包（abw.e 只取第一个 type20）`);
+      }
+    }
+    return out;
   }
 
   /**
@@ -480,19 +570,34 @@ export class EditCodec {
     return parts.join(' / ');
   }
 
-  /** 控件类型的官方中文名（docs/03 §3.1 的「官方中文名」列，去掉菜单 id） */
+  /**
+   * 控件类型的权威中文名：`acj.b(ctx, acj.c(menuOf(type)))`（Utman 策略 `acj.k()==true`）。
+   *
+   * 两级映射（均为 Java 一手依据，不是 docs 反推）：
+   * 1. `DragViewConfigContainer.f()`（`:382-490`）把 `KeyBean.type` 映射到**面板菜单 id**；
+   *    例如 type 8 → 菜单 3、type 10 → 菜单 8、type 7 → 菜单 6、type 3/4/5/6 → 菜单 25（Utman）。
+   * 2. `acj.c(menuId)`（`:443-486`）在 Utman 下把旧菜单 id 映射成当前策略菜单 id
+   *    （1→19、3→24、6→23、8→21、12→20）；`acj.b(ctx, id)`（smali 还原，`:410-520`）给出字符串资源：
+   *    - 19→普通点击、24→分身模式、21→按下抬起点击、23→连续点击、25→MOBA模式、20→吃鸡视角、27→按键宏…
+   *    由此得到与旧版 `typeName` 不同的两处：**type8 → 分身模式**（不是「分身触点」）、
+   *    **type10 → 按下抬起点击**（不是「一键两击」）；type4 → MOBA模式（Utman 下 type4 走菜单 25）；
+   *    type 19 → 分身连续连击；type 9 无面板写入（死常量），按 `f()` default → 菜单 1 → 普通点击。
+   * 3. 1001/1002/1003 → 菜单 4 → 组合键；1004/1005/1006 在 `f()` 里不选中任何面板 (i=0)，
+   *    `b(0)` 返回空串（保持「未知控件」占位，避免 UI 展示空标签）。
+   * 未识别的 type 返回「未知控件」（Java `b` 的 default 返回空串，这里给可读占位）。
+   */
   static typeName(type: number): string {
     switch (type) {
       case 1: return '普通点击';
       case 2: return '移动模式';
       case 3: return 'MOBA模式';
-      case 4: return '组合键';
+      case 4: return 'MOBA模式';
       case 5: return 'MOBA模式';
       case 6: return 'MOBA模式';
       case 7: return '连续点击';
-      case 8: return '分身触点';
-      case 9: return '功能模式';
-      case 10: return '一键两击';
+      case 8: return '分身模式';
+      case 9: return '普通点击';
+      case 10: return '按下抬起点击';
       case 11: return '扫射模式';
       case 12: return '视觉模式';
       case 13: return '吃鸡视角';
@@ -501,18 +606,22 @@ export class EditCodec {
       case 16: return '手势模拟';
       case 17: return '按下点击';
       case 18: return '模式切换';
-      case 19: return '分身连击';
+      case 19: return '分身连续连击';
       case 20: return '辅助射击';
       case 21: return '辅助射击';
       case 22: return '辅助射击';
       case 23: return '按键宏';
+      case 1001:
+      case 1002:
+      case 1003:
+        return '组合键';
       default: return '未知控件';
     }
   }
 
   // ══════════════════════════════════════════════════════ 内部：单控件/单段转换
 
-  /** 内部键码 → 编辑控件（`index` 只用于稳定 uid） */
+  /** 内部键码 → 编辑控件（`index` 只用于稳定 uid；#3 回显字段全部透传） */
   private static keyToControl(k: XyKey, index: number, screenMin: number): EditControl {
     const c: EditControl = new EditControl();
     c.uid = `${EditConst.UID_KEY}${index + 1}`;
@@ -522,6 +631,7 @@ export class EditCodec {
     c.y = k.y;
     c.endX = k.endX;
     c.endY = k.endY;
+    // r 归一化成 px 供 UI 绘制；hasRDevice/rDevice 原样保留，编码优先用 rDevice（防双侧 trunc 漂移）
     c.r = EditCodec.radiusToPx(k.hasRDevice, k.rDevice, k.r, screenMin);
     c.freq = k.freq;
     c.upmouse = k.upmouse;
@@ -530,10 +640,23 @@ export class EditCodec {
     c.macroId = k.macroId;
     c.points = EditCodec.pointsCopy(k.points);
     c.label = EditCodec.typeName(k.type);
+    // #3 回显字段
+    c.forceNoRepeat = k.forceNoRepeat;
+    c.periodRaw = k.periodRaw;
+    c.macroIndex = k.macroIndex;
+    c.macroValid = k.macroValid;
+    c.switchKeyDevice = k.switchKeyDevice;
+    c.switchKeyMouseForm = k.switchKeyMouseForm;
+    c.hasRDevice = k.hasRDevice;
+    c.rDevice = k.rDevice;
+    c.support1 = k.support1;
+    c.support2 = k.support2;
+    c.support3 = k.support3;
+    c.support4 = k.support4;
     return c;
   }
 
-  /** 编辑控件 → 内部键（r 保持 px，`hasRDevice=false` 交给编码器缩放） */
+  /** 编辑控件 → 内部键（r 保持 px；hasRDevice/rDevice 等回显字段原样透传，编码器优先用回显） */
   private static controlToKey(c: EditControl): XyKey {
     const k: XyKey = new XyKey();
     k.type = c.type;
@@ -549,8 +672,19 @@ export class EditCodec {
     k.switchKey = c.switchKey;
     k.macroId = c.macroId;
     k.points = EditCodec.pointsCopy(c.points);
-    k.hasRDevice = false;
-    k.rDevice = 0;
+    // #3 回显字段
+    k.forceNoRepeat = c.forceNoRepeat;
+    k.periodRaw = c.periodRaw;
+    k.macroIndex = c.macroIndex;
+    k.macroValid = c.macroValid;
+    k.switchKeyDevice = c.switchKeyDevice;
+    k.switchKeyMouseForm = c.switchKeyMouseForm;
+    k.hasRDevice = c.hasRDevice;
+    k.rDevice = c.rDevice;
+    k.support1 = c.support1;
+    k.support2 = c.support2;
+    k.support3 = c.support3;
+    k.support4 = c.support4;
     return k;
   }
 
@@ -565,8 +699,9 @@ export class EditCodec {
     d.r = EditCodec.radiusToPx(src.hasRDevice, src.rDevice, src.r, screenMin);
     d.walkOn = src.walkOn;
     d.walkKey = src.walkKey;
-    d.hasRDevice = false;
-    d.rDevice = 0;
+    // #3：hasRDevice/rDevice 原样保留（不再重置），供 encode 直接写设备单位半径
+    d.hasRDevice = src.hasRDevice;
+    d.rDevice = src.rDevice;
     return d;
   }
 
@@ -581,8 +716,9 @@ export class EditCodec {
     d.r = src.r;
     d.walkOn = src.walkOn;
     d.walkKey = src.walkKey;
-    d.hasRDevice = false;
-    d.rDevice = 0;
+    // #3：原样透传回显字段
+    d.hasRDevice = src.hasRDevice;
+    d.rDevice = src.rDevice;
     return d;
   }
 
@@ -605,8 +741,9 @@ export class EditCodec {
     m.centerY = src.centerY;
     m.r = EditCodec.radiusToPx(src.hasRDevice, src.rDevice, src.r, screenMin);
     m.lockRun = src.lockRun;
-    m.hasRDevice = false;
-    m.rDevice = 0;
+    // #3：hasRDevice/rDevice 原样保留（不再重置）
+    m.hasRDevice = src.hasRDevice;
+    m.rDevice = src.rDevice;
     return m;
   }
 
@@ -617,8 +754,9 @@ export class EditCodec {
     m.centerY = src.centerY;
     m.r = src.r;
     m.lockRun = src.lockRun;
-    m.hasRDevice = false;
-    m.rDevice = 0;
+    // #3：原样透传回显字段
+    m.hasRDevice = src.hasRDevice;
+    m.rDevice = src.rDevice;
     return m;
   }
 
@@ -639,6 +777,19 @@ export class EditCodec {
     c.macroId = src.macroId;
     c.points = EditCodec.pointsCopy(src.points);
     c.label = src.label;
+    // #3 回显字段
+    c.forceNoRepeat = src.forceNoRepeat;
+    c.periodRaw = src.periodRaw;
+    c.macroIndex = src.macroIndex;
+    c.macroValid = src.macroValid;
+    c.switchKeyDevice = src.switchKeyDevice;
+    c.switchKeyMouseForm = src.switchKeyMouseForm;
+    c.hasRDevice = src.hasRDevice;
+    c.rDevice = src.rDevice;
+    c.support1 = src.support1;
+    c.support2 = src.support2;
+    c.support3 = src.support3;
+    c.support4 = src.support4;
     return c;
   }
 
@@ -687,71 +838,5 @@ export class EditCodec {
     if (!Number.isFinite(y) || y < 0 || y > maxY) {
       issues.push(`${who}：y=${y} 超出 0..${maxY}`);
     }
-  }
-
-  // ══════════════════════════════════════════════════════ 内部：`.d` 行前缀
-
-  /**
-   * 把 `.d` 行前缀 `型号/比例/标题/{JSON}` 里的标题与比例回填到模型。
-   * 型号默认不覆盖 `deviceType`（理由见 `fromPresetText` 注释）。
-   */
-  private static applyPresetPrefix(m: EditMapping, text: string): void {
-    const lines: Array<string> = EditCodec.nonEmptyLines(text);
-    if (lines.length === 0) {
-      return;
-    }
-    const first: string = lines[0];
-    if (first.charAt(0) === '{') {
-      return; // 纯 JSON 文本：没有前缀段
-    }
-    const parts: Array<string> = EditCodec.splitPrefix(first);
-    if (parts.length < 4) {
-      return;
-    }
-    const title: string = parts[2].trim();
-    if (title.length > 0) {
-      m.title = title;
-    }
-    const ratio: string = parts[1].trim();
-    if (MappingConst.RATIOS.indexOf(ratio) >= 0) {
-      m.ratio = ratio;
-    }
-  }
-
-  /** 首个非空行（对齐 `XyPresetBridge.fromDotText` 的取行语义） */
-  private static nonEmptyLines(text: string): Array<string> {
-    const out: Array<string> = [];
-    if (text === undefined || text === null || text.length === 0) {
-      return out;
-    }
-    const normalized: string = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const all: Array<string> = normalized.split('\n');
-    for (let i = 0; i < all.length; i++) {
-      const line: string = all[i].trim();
-      if (line.length > 0) {
-        out.push(line);
-      }
-    }
-    return out;
-  }
-
-  /**
-   * Java `String.split("/", 4)` 等价：按 `/` **最多切 3 次**，第 4 段保留余下内容（JSON 里可能含 `/`）。
-   * 与 `XyPresetBridge` 内部实现同语义（那边是 private，故此处重复一份；两边都由同一 Java 行
-   * `ParamsFileBean.fromFileString` 约束）。
-   */
-  private static splitPrefix(line: string): Array<string> {
-    const out: Array<string> = [];
-    let rest: string = line;
-    for (let i = 0; i < 3; i++) {
-      const idx: number = rest.indexOf('/');
-      if (idx < 0) {
-        return out;
-      }
-      out.push(rest.substring(0, idx));
-      rest = rest.substring(idx + 1);
-    }
-    out.push(rest);
-    return out;
   }
 }

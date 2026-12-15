@@ -25,6 +25,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppLog } from './AppLog';
 import { XyDirection, XyMotion, XyMouse, XyPoint } from '../protocol/XiaoyaoModel';
 import { EditControl, EditMapping } from '../protocol/EditModel';
+import { XyOp } from '../protocol/XiaoyaoCodec';
 
 /** 已保存映射的列表项（`list()` 用，不含全部控件数据，避免列表页把每份映射都完整解析） */
 export class EditedMappingMeta {
@@ -86,6 +87,19 @@ class EditControlDto {
   macroId: number = 0;
   points: Array<EditPointDto> = [];
   label: string = '';
+  // #3 设备回显字段（旧存档缺这些键时，fromJson 用类默认值），以及 type20 的 support1..4
+  forceNoRepeat: boolean = false;
+  periodRaw: number = -1;
+  macroIndex: number = -1;
+  macroValid: boolean = false;
+  switchKeyDevice: number = -1;
+  switchKeyMouseForm: boolean = false;
+  hasRDevice: boolean = false;
+  rDevice: number = 0;
+  support1: number = 0;
+  support2: number = 0;
+  support3: number = 0;
+  support4: number = 0;
 }
 
 class EditDirectionDto {
@@ -98,6 +112,9 @@ class EditDirectionDto {
   r: number = 0;
   walkOn: number = 0;
   walkKey: number = 0;
+  /** #3 设备回显（旧存档缺省 false/0） */
+  hasRDevice: boolean = false;
+  rDevice: number = 0;
 }
 
 class EditMouseDto {
@@ -112,6 +129,9 @@ class EditMotionDto {
   centerY: number = 0;
   r: number = 0;
   lockRun: number = 0;
+  /** #3 设备回显（旧存档缺省 false/0） */
+  hasRDevice: boolean = false;
+  rDevice: number = 0;
 }
 
 class EditMappingDto {
@@ -119,6 +139,11 @@ class EditMappingDto {
   desc: string = '';
   game: string = '';
   deviceType: number = 6;
+  // #5 设备画像（旧存档缺省 8/5/884/0，与 EditMapping 默认一致）
+  firmwareMajor: number = 8;
+  firmwareMinor: number = 5;
+  firmwareGit: number = 884;
+  strategyCode: number = 0;
   ratio: string = '16:9';
   gameId: number = 0;
   slot: number = 1;
@@ -162,6 +187,18 @@ interface EditControlJson {
   macroId?: number | null;
   points?: Array<EditPointJson> | null;
   label?: string | null;
+  forceNoRepeat?: boolean | null;
+  periodRaw?: number | null;
+  macroIndex?: number | null;
+  macroValid?: boolean | null;
+  switchKeyDevice?: number | null;
+  switchKeyMouseForm?: boolean | null;
+  hasRDevice?: boolean | null;
+  rDevice?: number | null;
+  support1?: number | null;
+  support2?: number | null;
+  support3?: number | null;
+  support4?: number | null;
 }
 
 interface EditDirectionJson {
@@ -174,6 +211,8 @@ interface EditDirectionJson {
   r?: number | null;
   walkOn?: number | null;
   walkKey?: number | null;
+  hasRDevice?: boolean | null;
+  rDevice?: number | null;
 }
 
 interface EditMouseJson {
@@ -188,6 +227,8 @@ interface EditMotionJson {
   centerY?: number | null;
   r?: number | null;
   lockRun?: number | null;
+  hasRDevice?: boolean | null;
+  rDevice?: number | null;
 }
 
 interface EditMappingJson {
@@ -195,6 +236,10 @@ interface EditMappingJson {
   desc?: string | null;
   game?: string | null;
   deviceType?: number | null;
+  firmwareMajor?: number | null;
+  firmwareMinor?: number | null;
+  firmwareGit?: number | null;
+  strategyCode?: number | null;
   ratio?: string | null;
   gameId?: number | null;
   slot?: number | null;
@@ -468,6 +513,10 @@ export class EditStore {
     dto.desc = m.desc;
     dto.game = m.game;
     dto.deviceType = m.deviceType;
+    dto.firmwareMajor = m.firmwareMajor;
+    dto.firmwareMinor = m.firmwareMinor;
+    dto.firmwareGit = m.firmwareGit;
+    dto.strategyCode = m.strategyCode;
     dto.ratio = m.ratio;
     dto.gameId = m.gameId;
     dto.slot = m.slot;
@@ -486,6 +535,8 @@ export class EditStore {
       d.r = m.direction.r;
       d.walkOn = m.direction.walkOn;
       d.walkKey = m.direction.walkKey;
+      d.hasRDevice = m.direction.hasRDevice;
+      d.rDevice = m.direction.rDevice;
       dto.direction = d;
     }
     if (m.mouse !== null) {
@@ -503,6 +554,8 @@ export class EditStore {
       e.centerY = src.centerY;
       e.r = src.r;
       e.lockRun = src.lockRun;
+      e.hasRDevice = src.hasRDevice;
+      e.rDevice = src.rDevice;
       dto.motions.push(e);
     }
     for (let i = 0; i < m.controls.length; i++) {
@@ -527,6 +580,18 @@ export class EditStore {
     dto.switchKey = c.switchKey;
     dto.macroId = c.macroId;
     dto.label = c.label;
+    dto.forceNoRepeat = c.forceNoRepeat;
+    dto.periodRaw = c.periodRaw;
+    dto.macroIndex = c.macroIndex;
+    dto.macroValid = c.macroValid;
+    dto.switchKeyDevice = c.switchKeyDevice;
+    dto.switchKeyMouseForm = c.switchKeyMouseForm;
+    dto.hasRDevice = c.hasRDevice;
+    dto.rDevice = c.rDevice;
+    dto.support1 = c.support1;
+    dto.support2 = c.support2;
+    dto.support3 = c.support3;
+    dto.support4 = c.support4;
     for (let i = 0; i < c.points.length; i++) {
       const p: EditPointDto = new EditPointDto();
       p.x = c.points[i].x;
@@ -543,6 +608,10 @@ export class EditStore {
     m.desc = EditStore.readStr(mj.desc, m.desc);
     m.game = EditStore.readStr(mj.game, m.game);
     m.deviceType = EditStore.readInt(mj.deviceType, m.deviceType);
+    m.firmwareMajor = EditStore.readInt(mj.firmwareMajor, m.firmwareMajor);
+    m.firmwareMinor = EditStore.readInt(mj.firmwareMinor, m.firmwareMinor);
+    m.firmwareGit = EditStore.readInt(mj.firmwareGit, m.firmwareGit);
+    m.strategyCode = EditStore.readInt(mj.strategyCode, m.strategyCode);
     m.ratio = EditStore.readStr(mj.ratio, m.ratio);
     m.gameId = EditStore.readInt(mj.gameId, m.gameId);
     m.slot = EditStore.readInt(mj.slot, m.slot);
@@ -578,20 +647,30 @@ export class EditStore {
         AppLog.warn(EditStoreConst.TAG, 'controls 字段不是数组，已忽略');
       } else {
         const arr: Array<EditControlJson> = mj.controls;
+        // 旧存档（v1 早期版本）：EditControl 没有 support1..4，只有 mapping.support 保存了 0x2011 尾包。
+        // 若映射有非零 support 且尚未迁移过（首个 type20 控件缺 support1 键），把 mapping.support 迁到该控件。
+        let legacySupport: Array<number> | null = null;
+        let legacyDone: boolean = false;
         for (let i = 0; i < arr.length; i++) {
           const one: EditControlJson | null = EditStore.asControl(arr[i]);
           if (one === null) {
             AppLog.warn(EditStoreConst.TAG, `controls[${i}] 不是对象，已跳过`);
             continue;
           }
-          m.controls.push(EditStore.controlFromJson(one, i));
+          if (!legacyDone && legacySupport === null && one.type === XyOp.TYPE_FIREKEY_SUPPORT &&
+            one.support1 === undefined && EditStore.supportNonZero(m.support)) {
+            legacySupport = EditStore.supportToArray(m.support);
+            legacyDone = true;
+          }
+          m.controls.push(EditStore.controlFromJson(one, i, legacySupport));
         }
       }
     }
     return m;
   }
 
-  private static controlFromJson(cj: EditControlJson, index: number): EditControl {
+  private static controlFromJson(cj: EditControlJson, index: number,
+    legacySupport: Array<number> | null = null): EditControl {
     const c: EditControl = new EditControl();
     // uid 缺失时按序号兜底，保证 UI 的 ForEach key 不会重复/为空
     c.uid = EditStore.readStr(cj.uid, `k${index + 1}`);
@@ -608,6 +687,19 @@ export class EditStore {
     c.switchKey = EditStore.readInt(cj.switchKey, c.switchKey);
     c.macroId = EditStore.readInt(cj.macroId, c.macroId);
     c.label = EditStore.readStr(cj.label, c.label);
+    // #3 回显字段（旧存档缺字段 → 类默认值 -1/-1/false/0/false/0）
+    c.forceNoRepeat = EditStore.readBool(cj.forceNoRepeat, c.forceNoRepeat);
+    c.periodRaw = EditStore.readInt(cj.periodRaw, c.periodRaw);
+    c.macroIndex = EditStore.readInt(cj.macroIndex, c.macroIndex);
+    c.macroValid = EditStore.readBool(cj.macroValid, c.macroValid);
+    c.switchKeyDevice = EditStore.readInt(cj.switchKeyDevice, c.switchKeyDevice);
+    c.switchKeyMouseForm = EditStore.readBool(cj.switchKeyMouseForm, c.switchKeyMouseForm);
+    c.hasRDevice = EditStore.readBool(cj.hasRDevice, c.hasRDevice);
+    c.rDevice = EditStore.readInt(cj.rDevice, c.rDevice);
+    c.support1 = EditStore.readInt(cj.support1, legacySupport === null ? 0 : EditStore.arrAt(legacySupport, 0));
+    c.support2 = EditStore.readInt(cj.support2, legacySupport === null ? 0 : EditStore.arrAt(legacySupport, 1));
+    c.support3 = EditStore.readInt(cj.support3, legacySupport === null ? 0 : EditStore.arrAt(legacySupport, 2));
+    c.support4 = EditStore.readInt(cj.support4, legacySupport === null ? 0 : EditStore.arrAt(legacySupport, 3));
     if (cj.points !== undefined && cj.points !== null) {
       if (!Array.isArray(cj.points)) {
         AppLog.warn(EditStoreConst.TAG, `controls[${index}].points 不是数组，已忽略`);
@@ -640,8 +732,9 @@ export class EditStore {
     d.r = EditStore.readInt(dj.r, d.r);
     d.walkOn = EditStore.readInt(dj.walkOn, d.walkOn);
     d.walkKey = EditStore.readInt(dj.walkKey, d.walkKey);
-    d.hasRDevice = false;
-    d.rDevice = 0;
+    // #3：回显字段持久化（旧存档缺字段 → false/0）
+    d.hasRDevice = EditStore.readBool(dj.hasRDevice, d.hasRDevice);
+    d.rDevice = EditStore.readInt(dj.rDevice, d.rDevice);
     return d;
   }
 
@@ -660,9 +753,39 @@ export class EditStore {
     m.centerY = EditStore.readInt(moj.centerY, m.centerY);
     m.r = EditStore.readInt(moj.r, m.r);
     m.lockRun = EditStore.readInt(moj.lockRun, m.lockRun);
-    m.hasRDevice = false;
-    m.rDevice = 0;
+    // #3：回显字段持久化（旧存档缺字段 → false/0）
+    m.hasRDevice = EditStore.readBool(moj.hasRDevice, m.hasRDevice);
+    m.rDevice = EditStore.readInt(moj.rDevice, m.rDevice);
     return m;
+  }
+
+  /** 读布尔：缺省/null/非 boolean 一律给默认（旧存档缺字段用默认值） */
+  private static readBool(v: boolean | null | undefined, def: boolean): boolean {
+    if (v === undefined || v === null) {
+      return def;
+    }
+    if (typeof v !== 'boolean') {
+      return def;
+    }
+    return v as boolean;
+  }
+
+  /** 数组取值：越界/缺省返回 0 */
+  private static arrAt(arr: Array<number>, index: number): number {
+    if (index < 0 || index >= arr.length) {
+      return 0;
+    }
+    return EditStore.readInt(arr[index], 0);
+  }
+
+  /** support 是否含非零字节（旧存档迁移判定用） */
+  private static supportNonZero(src: Uint8Array): boolean {
+    for (let i = 0; i < src.length && i < EditStoreConst.SUPPORT_LEN; i++) {
+      if ((src[i] & 0xFF) !== 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static supportToArray(src: Uint8Array): Array<number> {

@@ -16,9 +16,13 @@
  *
  * 容量语义（原版是定长缓冲，必须照抄）：
  *   - 外层 `aej(300)`（`abw.java:50`）、指令流 `aej(300)`（`:52`）、各段 `aej(280)`（`acd.java:64` 等）、
- *     包头 `aej(100)`（`acc.java:17`）。`aej#a(int)/b(int)` 越界**静默丢弃**（`aej.java:23-43`），
- *     `aej#a(byte...)` 越界在 Java 侧会抛 ArrayIndexOutOfBoundsException（`aej.java:45-48`）。
- *     本移植统一「丢弃 + 置 `lastEncodeTruncated`」，不抛异常（见 `XyByteWriter` 注释）。
+ *     包头 `aej(100)`（`acc.java:17`）。
+ *   - `aej#a(int)/b(int)`（写 u8/u16）越界**静默丢弃**（`aej.java:23-43`）→ 本移植 `u8/u16` 同语义，只置 truncated 标记。
+ *   - `aej#a(byte...)`（整段追加）越界时 `System.arraycopy` 抛 `ArrayIndexOutOfBoundsException`（`aej.java:45-48`）
+ *     → 本移植 `raw()` 抛 `Error`，`encode()` 捕获后置 `lastEncodeTruncated=true` 再原样抛出。
+ *     由于 38 字节包头 + 3 字节计数/长度固定，整包上限 300 ⇒ 指令流上限 259 字节；一旦段/指令流越界，
+ *     `abw.d()` 在 Java 侧必然在 `aejVar2.a(part)` 或 `aejVar.a(stream)` 处抛异常，**不会返回截断包**。
+ *     故本移植同样抛错，不会返回长度字段自洽但内容缺半截的「损坏包」；`lastEncodeTruncated` 仍保留给 UI 拦截提示。
  *   - 传输层另有整包 ≤ 291 的拒绝条件（`adl.java:171-174`），由 BLE 层负责，本文件不重复拦截。
  *
  * ══════════════════════ 指令流 opcode 全表 ══════════════════════
@@ -112,8 +116,8 @@ const HEADER_DESCRIPTION: Uint8Array = new Uint8Array([
 
 /**
  * 定长顺序写缓冲，语义对齐 `z1/aej.java`（由 `z1/aeh.java` 提供定长 byte[]，初值 0xFF）。
- * 与 Java 的唯一差异（已由调用方持有标志位暴露，不静默）：
- *   `aej#a(byte...)` 在 Java 里越界会抛 ArrayIndexOutOfBoundsException；本移植改为「不写入 + 置 truncated」。
+ * - `u8/u16` 对应 `aej.a(int)/b(int)`：越界静默丢弃（并置 `truncated` 供诊断）。
+ * - `raw` 对应 `aej.a(byte...)`：越界抛 `Error`（Java `System.arraycopy` 抛 ArrayIndexOutOfBoundsException）。
  */
 class XyByteWriter {
   private readonly cap: number;
@@ -150,11 +154,15 @@ class XyByteWriter {
     this.w += 2;
   }
 
-  /** `aej#a(byte...)`：整段追加（越界丢弃 + 置标记，Java 侧会抛异常） */
+  /**
+   * `aej#a(byte...)`：整段追加。越界时 Java `System.arraycopy` 抛 ArrayIndexOutOfBoundsException；
+   * 本移植抛 `Error`（由 `encode` 捕获后置 `lastEncodeTruncated` 并继续抛出），不返回截断包。
+   */
   raw(src: Uint8Array): void {
     if (this.w + src.length > this.cap) {
       this.truncated = true;
-      return;
+      throw new Error(`逍遥配置缓冲区溢出：已写 ${this.w} 字节，追加 ${src.length} 字节，容量 ${this.cap}` +
+        '（对应 Java aej.a(byte[]) 抛 ArrayIndexOutOfBoundsException）');
     }
     for (let i = 0; i < src.length; i++) {
       this.buf[this.w + i] = src[i];
@@ -452,14 +460,20 @@ export class XiaoyaoCodec {
   static readonly HEADER_CAP: number = 100;
   /** 各段缓冲 `aej(280)`（`acd.java:64`、`aca.java:20`、`acf.java:19`、`ace.java:22`） */
   static readonly PART_CAP: number = 280;
-  /** 包头长度：38（`acc`） */
+  /** 包头长度：38（`acc.java#a()`：2+1+1+1+1+32 字节） */
   static readonly HEADER_LEN: number = 38;
-  /** 固定前缀长度：38 + 记录数(1) + 总长(2) */
+  /** 固定前缀长度：38（包头）+ 1（记录数）+ 2（总长）= 41（`abw.java:99-100`） */
   static readonly FIXED_LEN: number = 41;
-  /** 记录数字节下标（`abw.java:99`） */
+  /** 记录数字节下标（`abw.java:99`，紧接 38 字节包头） */
   static readonly RECORD_COUNT_INDEX: number = 38;
-  /** 总长低字节下标（`abw.java:100`） */
+  /** 总长低字节下标（`abw.java:100`，记录数之后） */
   static readonly STREAM_LEN_INDEX: number = 39;
+  /**
+   * 包头偏移 3：`abw.a()` 的调用方传值（acv 写 1、abu 写 0；**不是槽位号**，docs/11 §3 更正）。
+   * 真机写入后回读该字节恒为 0（2026-12-15 真机复测：写 1 → 回读 0，其余内容一致），
+   * 因此写后逐字节校验必须忽略该字节，否则会误报「差异 1 字节」（真机验证发现）。
+   */
+  static readonly HEADER_CALLER_OFFSET: number = 3;
   /** `GlobalConfigBean.getRepeatClickSwitch()` 的默认返回值（`GlobalConfigBean.java:12-17`） */
   static readonly REPEAT_SWITCH_DEFAULT: number = 171;
   /** `MouseBean.getMoveSpeed()` 的默认返回值（`MouseBean.java:166-171`） */
@@ -556,17 +570,60 @@ export class XiaoyaoCodec {
     }
   }
 
+  /**
+   * `abw.e():105-114`：取**第一个 `type==20`** 按键的 `support1..4`；没有 type20 按键则全 0。
+   * 用 `& 0xFF` 模拟 Java `(byte)` 截断（`aej` 写的是字节）。
+   */
+  static deriveSupport(keys: Array<XyKey>): Uint8Array {
+    const out: Uint8Array = new Uint8Array(4);
+    for (let i = 0; i < keys.length; i++) {
+      const k: XyKey = keys[i];
+      if (k.type === XyOp.TYPE_FIREKEY_SUPPORT) {
+        out[0] = k.support1 & 0xFF;
+        out[1] = k.support2 & 0xFF;
+        out[2] = k.support3 & 0xFF;
+        out[3] = k.support4 & 0xFF;
+        return out;
+      }
+    }
+    return out;
+  }
+
   // ────────────────────────────────────────────────────────────── encode
 
   /**
    * 生成完整字节包（`abw.java#d()`）。
+   *
+   * 副作用/失败语义（对齐 Java）：
+   * - 按 `abw.e():105-114` 用 `keys` 推导 `cfg.support` 并覆盖（见 `deriveSupport`）。
+   * - 指令流超过 259 字节（整包 300 − 41 固定前缀）或任一 `aej.a(byte[])` 越界时**抛 Error**，
+   *   同时置 `lastEncodeTruncated=true`；不会返回截断/自相矛盾的包（Java 在该处抛 AIOOBE）。
+   * - 正常返回时 `lastEncodeTruncated=false`。
    * @param cfg 映射配置
    * @param screenMin 屏幕短边像素（`BaseBean.setScreenSize` 里的 min(W,H)，`BaseBean.java:12-18`）
    */
   static encode(cfg: XyConfig, screenMin: number): Uint8Array {
     XiaoyaoCodec.lastEncodeTruncated = false;
+    // abw.e()：support 的唯一权威来源是 keys（第一个 type==20 的 support1..4），调用方预填值被覆盖
+    cfg.support = XiaoyaoCodec.deriveSupport(cfg.keys);
+    try {
+      return XiaoyaoCodec.encodeUnchecked(cfg, screenMin);
+    } catch (e) {
+      XiaoyaoCodec.lastEncodeTruncated = true;
+      const err: Error = e as Error;
+      throw err;
+    }
+  }
+
+  /** `encode` 主体（不含失败标记；越界时由 `XyByteWriter.raw` 抛错） */
+  private static encodeUnchecked(cfg: XyConfig, screenMin: number): Uint8Array {
     const out: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PACKET_CAP); // abw.java:50
-    out.raw(XiaoyaoCodec.header(cfg.slot, cfg.gameId)); // abw.java:51
+    // abw.java:51：包头必须恰为 38 字节（acc.java 固定 38；FIXED_LEN=HEADER_LEN+3 的前提）
+    const headerBytes: Uint8Array = XiaoyaoCodec.header(cfg.slot, cfg.gameId);
+    if (headerBytes.length !== XiaoyaoCodec.HEADER_LEN) {
+      throw new Error(`包头长度异常：${headerBytes.length} ≠ ${XiaoyaoCodec.HEADER_LEN}（acc.java 固定 38 字节）`);
+    }
+    out.raw(headerBytes);
     const ins: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PACKET_CAP); // abw.java:52
     let records: number = 0;
 
@@ -897,14 +954,28 @@ export class XiaoyaoCodec {
     return v === undefined ? -1 : v;
   }
 
-  /** 宏槽位表（`acv.java:257-269`）：遍历 keys，type==23 且宏有效者依次编号，最多 5 个 */
+  /**
+   * 宏槽位表（`acv.java:257-269`）：遍历 keys，`type==23` 且宏有效（`macroValid`）者依次编号。
+   * 复刻细节（逐条对应 Java）：
+   * - `acd.a` 是 `HashMap<Integer,Integer>`：`put(macroId, arrayList2.size())` **先于** 5 槽上限判断
+   *   （`acv.java:260-263`），所以第 6 个及以后的有效宏槽位号停在 5（仍在 map 里 → `acd` 会写
+   *   `[136][key][5]`），只是不会再有 `abx` 宏数据；本实现同样「先 put 后判上限」。
+   * - 同一 `macroId` 出现多次：后一次 `put` 覆盖前一次，所有同 id 的 type23 都写最后那个槽位号。
+   * - `acd.a` 在 Java 里是**静态 map**，`acv` 每次写包只 `put` 不清空：若上一次写包有某 macroId、
+   *   这次该宏被删掉（或 `actions` 为空 → `macroValid=false`），静态 map 里会残留旧槽位，`acd` 的
+   *   `containsKey` 分支仍会写 `[136][key][旧idx]`（跨写包的状态泄漏）。本移植无进程级静态表，
+   *   每次都从当前 keys 重算 → 等价于「全新进程/无残留」的 Java 行为，不会写出指向不存在宏的残留槽位；
+   *   这是有意为之的差异（状态更干净），已在汇报中说明。
+   * - 本仓无宏库（`macro/macro_touch.d` 未接入），`macroValid` 默认 false → 无宏的 type23 不占槽、
+   *   不写 `[136][key][idx]`，但记录数仍按 `acd.java:225` 恒 +1。
+   */
   private static macroIndexMap(keys: Array<XyKey>): Map<number, number> {
     const map: Map<number, number> = new Map<number, number>();
     const order: Array<number> = [];
     for (let i = 0; i < keys.length; i++) {
       const k: XyKey = keys[i];
       if (k.type === XyOp.TYPE_MACRO_UTMAN && k.macroValid) {
-        map.set(k.macroId, order.length); // acv.java:260 put(macroId, arrayList2.size())
+        map.set(k.macroId, order.length); // acv.java:260 put(macroId, arrayList2.size())，先 put 后判上限
         if (order.length < XiaoyaoCodec.MACRO_SLOT_MAX) {
           order.push(k.macroId); // acv.java:262
         }
@@ -973,7 +1044,8 @@ export class XiaoyaoCodec {
    *  2) `[81 01 b 03 p …]` 里 `p` 若是已知周期值 → type7，否则按 type20 的 `(10-freq)*2` 反解。
    *  3) `[81 01 b 10 …]` → type20 且 `forceNoRepeat=true`（保证往返不因设备能力默认值而变）。
    *  4) 半径字段在流里是**设备单位**，解码回填 `hasRDevice/rDevice`，encode 原样写回。
-   *  5) 宏槽位无法反推 macroId，解码只回填 `macroIndex`（encode 会优先用它）。
+   *  5) 宏槽位无法反推 macroId，解码只回填 `macroIndex`（encode 的 `macroSlot` 优先用显式
+   *     `macroIndex>=0`，所以即使 `macroValid` 默认 false 也能原样写回 `[136][key][idx]`）。
    *  6) 反查设备码时，同一 usage 可能对应多个内部键码（如 usage 9 既是 F(110) 也是 START(14)，
    *     见 `k.java:39-57` 与 `i.java:309`），解码取**内部码较小者**（原版没有反向解码，
    *     不存在「正确」答案；两条路重编码字节相同）。

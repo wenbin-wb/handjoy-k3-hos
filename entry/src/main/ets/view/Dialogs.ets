@@ -1,0 +1,202 @@
+/**
+ * 跨页共用的自定义弹窗组件（@CustomDialog）。
+ * 说明：@CustomDialog 保持不变，弹窗状态由调用方的 CustomDialogController 管理；
+ *       从页面文件收归到 view/ 后经 export 导出，避免复制样板。
+ */
+import { SettingsStore } from '../common/SettingsStore';
+
+/**
+ * 压枪力度编辑弹窗（原版 dialog_gunconfig_setting.xml：数值文本 + seekbar 0..100，
+ * 确定写入 4 组参数整包）。
+ */
+@CustomDialog
+export struct RecoilEditDialog {
+  controller?: CustomDialogController;
+  /** 第几组（1 起） */
+  slot: number = 1;
+  /** 当前力度值 */
+  @Prop value: number = 0;
+  min: number = 0;
+  max: number = 100;
+  onSave: (slot: number, value: number) => void = (s: number, v: number): void => {
+  };
+
+  build() {
+    Column({ space: 14 }) {
+      Text(`第 ${this.slot} 组压枪力度`)
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+      Text(`${this.value}`)
+        .fontSize(30)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.brand'))
+      Slider({
+        value: this.value,
+        min: this.min,
+        max: this.max,
+        step: 1,
+        style: SliderStyle.OutSet
+      })
+        .width('100%')
+        .onChange((v: number) => {
+          this.value = Math.round(v);
+        })
+      Row({ space: 12 }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.btn_secondary_bg'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button('确定')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.brand'))
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.onSave(this.slot, this.value);
+            this.controller?.close();
+          })
+      }
+      .width('100%')
+    }
+    .width('86%')
+    .padding(20)
+    .borderRadius($r('app.float.radius_card'))
+    .backgroundColor($r('app.color.bg_card'))
+  }
+}
+
+/**
+ * 「设置游戏名称」弹窗：登记 gameId → 游戏名。
+ * 对应安卓 A/M 配置名的来源（设备只存 gameId 第 5 字节，原版用本地游戏库反查，
+ * 查不到显示 game_other「其他」，见 abt.java:180-198）。鸿蒙无游戏库，改为手动登记。
+ */
+@CustomDialog
+export struct GameNameDialog {
+  controller?: CustomDialogController;
+  gameId: number = 0;
+  @Prop name: string = '';
+  onSave: (gameId: number, name: string) => void = (id: number, n: string): void => {
+  };
+
+  build() {
+    Column({ space: 14 }) {
+      Text(`游戏名称（编号 ${this.gameId}）`)
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+      TextInput({ text: this.name, placeholder: '例如：和平精英' })
+        .width('100%')
+        .height(40)
+        .fontSize(14)
+        .onChange((v: string) => {
+          this.name = v;
+        })
+      Text('留空并保存 = 清除名称（读取时显示「其他」）')
+        .fontSize(10)
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+      Row({ space: 12 }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.btn_secondary_bg'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button('保存')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.brand'))
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.onSave(this.gameId, this.name.trim());
+            this.controller?.close();
+          })
+      }
+      .width('100%')
+    }
+    .width('86%')
+    .padding(20)
+    .borderRadius($r('app.float.radius_card'))
+    .backgroundColor($r('app.color.bg_card'))
+  }
+}
+
+/**
+ * 「保存到外设成功」引导弹窗（#4 / #16）：
+ * 对应安卓 DragViewContainer.java:624-640 的 SimpleDialogFragment（标题 + 原版说明 + 关闭 + checkbox「不再提醒」），
+ * 并补充两处鸿蒙侧引导：
+ * - 「确认系统蓝牙已配对键盘 HID」提示（脱离本应用时键盘走系统 HID）；
+ * - 「去设备测试」入口（RouteName.INPUT，返回后由 EditorPage.onShown 恢复配置模式）。
+ * 勾选「不再提醒」立即写 key_show_save_guide=false（原版 onChecked 语义，与关窗方式无关）。
+ */
+@CustomDialog
+export struct SaveGuideDialog {
+  controller?: CustomDialogController;
+  onGoTest: () => void = (): void => {
+  };
+  @State noMore: boolean = false;
+
+  build() {
+    Column({ space: 12 }) {
+      Text('保存到外设成功')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.editor_text_primary'))
+      Text('映射配置已成功保存到外设中，下次使用外设玩该游戏时，可以脱离大厅使用' +
+        '（打开外设电源，等待系统蓝牙自动连接，桌面启动游戏）。')
+        .fontSize(13)
+        .fontColor($r('app.color.editor_text_soft'))
+        .width('100%')
+      Text('使用前请确认系统蓝牙已配对键盘 HID：在系统「设置 → 蓝牙」的已配对设备里确认键盘已配对；' +
+        '若未配对，请先在系统蓝牙中完成配对，否则无法脱离本应用直接键鼠操作手机。')
+        .fontSize(12)
+        .fontColor($r('app.color.editor_text_warning'))
+        .width('100%')
+      Row({ space: 8 }) {
+        Toggle({ type: ToggleType.Checkbox, isOn: this.noMore })
+          .onChange((on: boolean) => {
+            this.noMore = on;
+            SettingsStore.setShowSaveGuide(!on);
+          })
+        Text('不再提醒')
+          .fontSize(12)
+          .fontColor($r('app.color.editor_text_soft'))
+      }
+      .width('100%')
+
+      Row({ space: 12 }) {
+        Button('关闭')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .fontSize(13)
+          .backgroundColor($r('app.color.editor_button_bg'))
+          .fontColor($r('app.color.editor_text_primary'))
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button('去设备测试')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .fontSize(13)
+          .backgroundColor($r('app.color.editor_accent'))
+          .fontColor(Color.White)
+          .onClick(() => {
+            this.controller?.close();
+            this.onGoTest();
+          })
+      }
+      .width('100%')
+    }
+    .width('88%')
+    .padding(20)
+    .borderRadius($r('app.float.radius_card'))
+    .backgroundColor($r('app.color.editor_surface'))
+  }
+}

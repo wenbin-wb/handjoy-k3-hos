@@ -8,9 +8,11 @@ import { HjSession, ConnSnapshot, HjListener, InputRow } from '../ble/HjSession'
 import { HjConnectType } from '../common/HjConst';
 import { AppLog } from '../common/AppLog';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
-import { HjKeyCode, K } from '../protocol/HjKeyEvent';
+import { K } from '../protocol/HjKeyEvent';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, KeyCap, StatusChip, EmptyTip } from '../view/Widgets';
+import { SectionCard, KeyCap, StatusChip, EmptyTip, AxisItem } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
 
 /** 键位定义 */
 class KeyDef {
@@ -44,34 +46,6 @@ class TrailPt {
   }
 }
 
-/**
- * 数值小块（鼠标/滚轮/摇杆/触摸板）。
- * 必须是 @Component + @Prop：@Builder 的参数按值传递，数值变化后不会刷新（同 SegBtn 的坑）。
- */
-@Component
-struct AxisItem {
-  @Prop label: string = '';
-  @Prop value: string = '';
-
-  build() {
-    Column({ space: 3 }) {
-      Text(this.label)
-        .fontSize(10)
-        .fontColor($r('app.color.text_tertiary'))
-      Text(this.value)
-        .fontSize(15)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .alignItems(HorizontalAlign.Start)
-    .layoutWeight(1)
-    .padding(10)
-    .backgroundColor($r('app.color.bg_card_alt'))
-    .borderRadius($r('app.float.radius_chip'))
-  }
-}
-
 @Component
 export struct InputPage {
   @State tier: number = ScreenTier.COMPACT;
@@ -79,19 +53,26 @@ export struct InputPage {
   @State pressed: Array<number> = [];
   @State mouseText: string = '无';
   @State wheelText: string = '0';
-  @State joyText: string = '0, 0';
+  /** 摇杆数值按 motionId 区分左右（#6/#16）：L(x, y) / R(x, y) */
+  @State joyLeftText: string = 'L(0, 0)';
+  @State joyRightText: string = 'R(0, 0)';
   @State padText: string = '-';
   /** 鼠标轨迹（对应原版 MouseTestFragment 的 TrajectoryRelativeLayout）：光标位置 + 历史点 */
   @State mouseCursor: TrailPt = new TrailPt(0, 0, 0);
   @State mouseTrail: Array<TrailPt> = [];
-  /** 摇杆轨迹（对应原版 RockerAndTouchTestFragment 的 rocker_test_layout） */
-  @State joyCursor: TrailPt = new TrailPt(0, 0, 0);
-  @State joyTrail: Array<TrailPt> = [];
+  /** 左摇杆轨迹（motionId=1；V2/HY 摇杆帧也归左摇杆） */
+  @State joyLeftCursor: TrailPt = new TrailPt(0, 0, 0);
+  @State joyLeftTrail: Array<TrailPt> = [];
+  /** 右摇杆轨迹（motionId=2，新版 130 帧左右各一路） */
+  @State joyRightCursor: TrailPt = new TrailPt(0, 0, 0);
+  @State joyRightTrail: Array<TrailPt> = [];
   /** 触摸板轨迹（原版同 Fragment 的第二个 StickTraceView：rocker_or_touch_layout） */
   @State padTrail: Array<TrailPt> = [];
   @State rows: Array<InputRow> = [];
   @State rawVisible: boolean = false;
   @State eventCount: number = 0;
+  /** #16 信息分层：操作记录/事件流/原始帧默认收起，按需展开（专业模式自动展开） */
+  @State eventOpen: boolean = false;
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
@@ -100,11 +81,16 @@ export struct InputPage {
   private pressedCodes: Set<number> = new Set<number>();
   /** 轨迹采样节流时间戳 */
   private mouseTrailAt: number = 0;
-  private joyTrailAt: number = 0;
+  private joyLeftTrailAt: number = 0;
+  private joyRightTrailAt: number = 0;
   /** 轨迹点自增 id（ForEach 稳定键） */
   private trailSeq: number = 0;
   /** 触摸板轨迹采样节流时间戳 */
   private padTrailAt: number = 0;
+  /** 右摇杆事件是否已出现过（首次出现时写一条日志，便于从 hilog 确认右摇杆链路） */
+  private rightJoySeen: boolean = false;
+  /** 专业模式是否已自动展开过（避免每次状态回调都强行展开、覆盖用户手动收起） */
+  private devAutoExpanded: boolean = false;
   private static readonly LAYOUT: Array<KeyRow> = InputPage.buildLayout();
   /** 轨迹最多保留的点数（原版轨迹层同样是有限的短期历史） */
   private static readonly TRAIL_MAX: number = 80;
@@ -140,8 +126,11 @@ export struct InputPage {
       this.session.setConnectType(HjConnectType.CONFIG);
       AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)');
     }
+    // #14：置「需要配置模式」标记（退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG）
+    this.session.setConfigModeRequired(true);
     this.listener.onState = (s: ConnSnapshot): void => {
       this.snap = s;
+      this.applyDeveloperMode(s);
     };
     this.listener.onEvent = (ev: HjInputEvent): void => {
       this.onInputEvent(ev);
@@ -157,6 +146,7 @@ export struct InputPage {
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
+    this.applyDeveloperMode(this.snap);
   }
 
   aboutToDisappear(): void {
@@ -165,10 +155,27 @@ export struct InputPage {
       clearTimeout(this.flushTimer);
       this.flushTimer = -1;
     }
-    // 退出测试：设备恢复 HID（HjDevTestActivity.onStop：f.a().a(f.a().f(), 0)）
+    // #14：清除配置模式标记并恢复 HID（HjDevTestActivity.onStop：f.a().a(f.a().f(), 0)）
+    this.session.setConfigModeRequired(false);
     if (this.session.snapshot().connected) {
       this.session.setConnectType(HjConnectType.HID);
       AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)');
+    }
+  }
+
+  /**
+   * 专业模式（#16）：开启后自动展开「操作记录/事件流/原始帧」并显示原始帧；
+   * 普通模式保持默认收起（用户手动展开后即使切回普通模式也不再强行收起）。
+   */
+  private applyDeveloperMode(s: ConnSnapshot): void {
+    if (s.developerMode) {
+      if (!this.devAutoExpanded) {
+        this.devAutoExpanded = true;
+        this.eventOpen = true;
+        this.rawVisible = true;
+      }
+    } else {
+      this.devAutoExpanded = false;
     }
   }
 
@@ -200,8 +207,19 @@ export struct InputPage {
     } else if (ev.kind === HjEventKind.MOUSE_WHEEL) {
       this.wheelText = `${ev.wheel}`;
     } else if (ev.kind === HjEventKind.JOYSTICK) {
-      this.joyText = `${ev.x}, ${ev.y}`;
-      this.pushJoyTrail(ev.x, ev.y);
+      // #6：新版固件 130 帧左右摇杆各发一路（motionId 1=左 2=右）；V2/HY 摇杆帧恒为左（motionId=1）。
+      // 旧事件缺字段（motionId=0）按左处理，保持兼容。
+      if (ev.motionId === 2) {
+        this.joyRightText = `R(${ev.x}, ${ev.y})`;
+        this.pushJoyTrail(ev.x, ev.y, true);
+        if (!this.rightJoySeen) {
+          this.rightJoySeen = true;
+          AppLog.info('input', `收到右摇杆事件（motionId=2）：R(${ev.x}, ${ev.y})`);
+        }
+      } else {
+        this.joyLeftText = `L(${ev.x}, ${ev.y})`;
+        this.pushJoyTrail(ev.x, ev.y, false);
+      }
     } else if (ev.kind === HjEventKind.PAD_ABS) {
       this.padText = `${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
       // 触摸板是归一化坐标（约 -1..1），映射到与摇杆同样的圆内
@@ -233,10 +251,16 @@ export struct InputPage {
     return n > 0 && this.mouseTrail[n - 1].id === pt.id;
   }
 
-  /** 是否摇杆轨迹的最后一个点 */
-  private isLastJoy(pt: TrailPt): boolean {
-    const n: number = this.joyTrail.length;
-    return n > 0 && this.joyTrail[n - 1].id === pt.id;
+  /** 是否左摇杆轨迹的最后一个点 */
+  private isLastJoyLeft(pt: TrailPt): boolean {
+    const n: number = this.joyLeftTrail.length;
+    return n > 0 && this.joyLeftTrail[n - 1].id === pt.id;
+  }
+
+  /** 是否右摇杆轨迹的最后一个点 */
+  private isLastJoyRight(pt: TrailPt): boolean {
+    const n: number = this.joyRightTrail.length;
+    return n > 0 && this.joyRightTrail[n - 1].id === pt.id;
   }
 
   /** 鼠标轨迹：把相对位移累积成区域内的绝对光标位置（对应原版 MouseTestFragment 的光标移动） */
@@ -260,23 +284,40 @@ export struct InputPage {
     this.mouseTrail = next;
   }
 
-  /** 摇杆轨迹：把 ±JOY_RANGE 的轴值映射到圆形区域内（对应原版 StickTraceView） */
-  private pushJoyTrail(x: number, y: number): void {
+  /**
+   * 摇杆轨迹：把 ±JOY_RANGE 的轴值映射到圆形区域内（对应原版 StickTraceView）。
+   * @param right true=右摇杆（motionId=2），false=左摇杆（motionId=1 / 缺省）
+   */
+  private pushJoyTrail(x: number, y: number, right: boolean): void {
     const scale: number = InputPage.JOY_R / InputPage.JOY_RANGE;
     const nx: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, x * scale));
     const ny: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, y * scale));
-    this.joyCursor = new TrailPt(++this.trailSeq, nx, ny);
     const now: number = Date.now();
-    if (now - this.joyTrailAt < InputPage.TRAIL_SAMPLE_MS) {
+    if (right) {
+      this.joyRightCursor = new TrailPt(++this.trailSeq, nx, ny);
+      if (now - this.joyRightTrailAt < InputPage.TRAIL_SAMPLE_MS) {
+        return;
+      }
+      this.joyRightTrailAt = now;
+      const nextRight: Array<TrailPt> = this.joyRightTrail.slice();
+      nextRight.push(new TrailPt(++this.trailSeq, nx, ny));
+      while (nextRight.length > InputPage.TRAIL_MAX) {
+        nextRight.shift();
+      }
+      this.joyRightTrail = nextRight;
       return;
     }
-    this.joyTrailAt = now;
-    const next: Array<TrailPt> = this.joyTrail.slice();
-    next.push(new TrailPt(++this.trailSeq, nx, ny));
-    while (next.length > InputPage.TRAIL_MAX) {
-      next.shift();
+    this.joyLeftCursor = new TrailPt(++this.trailSeq, nx, ny);
+    if (now - this.joyLeftTrailAt < InputPage.TRAIL_SAMPLE_MS) {
+      return;
     }
-    this.joyTrail = next;
+    this.joyLeftTrailAt = now;
+    const nextLeft: Array<TrailPt> = this.joyLeftTrail.slice();
+    nextLeft.push(new TrailPt(++this.trailSeq, nx, ny));
+    while (nextLeft.length > InputPage.TRAIL_MAX) {
+      nextLeft.shift();
+    }
+    this.joyLeftTrail = nextLeft;
   }
 
   private mouseSummary(): string {
@@ -295,32 +336,21 @@ export struct InputPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.statusBar()
-          this.keyboardCard()
-          this.axisCard()
-          this.trailCard()
-          this.eventCard()
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
+      PageContainer({ tier: this.tier }) {
+        this.statusBar()
+        this.keyboardCard()
+        this.axisCard()
+        this.trailCard()
+        this.eventCard()
       }
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
     }
     .title($r('app.string.nav_input'))
     .backgroundColor($r('app.color.bg_page'))
     .onShown(() => {
       this.snap = this.session.snapshot();
+      this.applyDeveloperMode(this.snap);
+      // #14：每次显示都置配置模式标记（返回本页/回前台时由 HjSession 按标记恢复 CONFIG）
+      this.session.setConfigModeRequired(true);
     })
   }
 
@@ -376,10 +406,19 @@ export struct InputPage {
         }
         .width('100%')
         Row({ space: 8 }) {
-          AxisItem({ label: '摇杆', value: this.joyText })
+          AxisItem({ label: '左摇杆（L）', value: this.joyLeftText })
+          AxisItem({ label: '右摇杆（R）', value: this.joyRightText })
+        }
+        .width('100%')
+        Row({ space: 8 }) {
           AxisItem({ label: '触摸板', value: this.padText })
         }
         .width('100%')
+        // 页面说明：右摇杆事件按 motionId=2 显示为 R(x, y)；V2/HY 摇杆帧只有左摇杆
+        Text('摇杆按事件 motionId 区分左右（1=左 2=右）：新版 130 帧左右各发一路，V2/HY 摇杆帧固定为左摇杆。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
       }
       .width('100%')
     }
@@ -460,10 +499,10 @@ export struct InputPage {
         .width('100%')
         .alignItems(HorizontalAlign.Start)
 
-        // ---- 摇杆轨迹区 ----
+        // ---- 左摇杆轨迹区（motionId=1；V2/HY 摇杆帧也归左摇杆）----
         Column({ space: 4 }) {
           Row() {
-            Text('摇杆 / 触摸板')
+            Text('左摇杆（L）')
               .fontSize(11)
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
@@ -474,11 +513,11 @@ export struct InputPage {
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
-                this.joyTrail = [];
-                this.joyCursor = new TrailPt(++this.trailSeq, 0, 0);
-                this.joyTrailAt = 0;
+                this.joyLeftTrail = [];
+                this.joyLeftCursor = new TrailPt(++this.trailSeq, 0, 0);
+                this.joyLeftTrailAt = 0;
               })
-              .accessibilityText('清除摇杆轨迹')
+              .accessibilityText('清除左摇杆轨迹')
           }
           .width('100%')
 
@@ -505,21 +544,86 @@ export struct InputPage {
               .fill($r('app.color.brand'))
               .opacity(0.9)
               .position({
-                x: InputPage.JOY_R + this.joyCursor.x - 6,
-                y: InputPage.JOY_R + this.joyCursor.y - 6
+                x: InputPage.JOY_R + this.joyLeftCursor.x - 6,
+                y: InputPage.JOY_R + this.joyLeftCursor.y - 6
               })
             // 轨迹点
-            ForEach(this.joyTrail, (pt: TrailPt) => {
+            ForEach(this.joyLeftTrail, (pt: TrailPt) => {
               Circle()
-                .width(this.isLastJoy(pt) ? 12 : 4)
-                .height(this.isLastJoy(pt) ? 12 : 4)
-                .fill(this.isLastJoy(pt) ? $r('app.color.brand') : $r('app.color.text_tertiary'))
-                .opacity(this.isLastJoy(pt) ? 1 : 0.35)
+                .width(this.isLastJoyLeft(pt) ? 12 : 4)
+                .height(this.isLastJoyLeft(pt) ? 12 : 4)
+                .fill(this.isLastJoyLeft(pt) ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(this.isLastJoyLeft(pt) ? 1 : 0.35)
                 .position({
-                  x: InputPage.JOY_R + pt.x - (this.isLastJoy(pt) ? 6 : 2),
-                  y: InputPage.JOY_R + pt.y - (this.isLastJoy(pt) ? 6 : 2)
+                  x: InputPage.JOY_R + pt.x - (this.isLastJoyLeft(pt) ? 6 : 2),
+                  y: InputPage.JOY_R + pt.y - (this.isLastJoyLeft(pt) ? 6 : 2)
                 })
-            }, (pt: TrailPt) => `j-${pt.id}`)
+            }, (pt: TrailPt) => `jl-${pt.id}`)
+          }
+          .width(InputPage.JOY_R * 2)
+          .height(InputPage.JOY_R * 2)
+          .clip(true)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        // ---- 右摇杆轨迹区（motionId=2，新版 130 帧右摇杆一路）----
+        Column({ space: 4 }) {
+          Row() {
+            Text('右摇杆（R）')
+              .fontSize(11)
+              .fontColor($r('app.color.text_secondary'))
+              .layoutWeight(1)
+            Text('清除')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+              .onClick(() => {
+                this.joyRightTrail = [];
+                this.joyRightCursor = new TrailPt(++this.trailSeq, 0, 0);
+                this.joyRightTrailAt = 0;
+              })
+              .accessibilityText('清除右摇杆轨迹')
+          }
+          .width('100%')
+
+          Stack({ alignContent: Alignment.Center }) {
+            Circle()
+              .width(InputPage.JOY_R * 2)
+              .height(InputPage.JOY_R * 2)
+              .fill($r('app.color.bg_card_alt'))
+              .stroke($r('app.color.divider'))
+              .strokeWidth(1)
+            Column()
+              .width(1)
+              .height(InputPage.JOY_R * 2)
+              .backgroundColor($r('app.color.divider'))
+            Row()
+              .height(1)
+              .width(InputPage.JOY_R * 2)
+              .backgroundColor($r('app.color.divider'))
+            Circle()
+              .width(12)
+              .height(12)
+              .fill($r('app.color.brand'))
+              .opacity(0.9)
+              .position({
+                x: InputPage.JOY_R + this.joyRightCursor.x - 6,
+                y: InputPage.JOY_R + this.joyRightCursor.y - 6
+              })
+            ForEach(this.joyRightTrail, (pt: TrailPt) => {
+              Circle()
+                .width(this.isLastJoyRight(pt) ? 12 : 4)
+                .height(this.isLastJoyRight(pt) ? 12 : 4)
+                .fill(this.isLastJoyRight(pt) ? $r('app.color.brand') : $r('app.color.text_tertiary'))
+                .opacity(this.isLastJoyRight(pt) ? 1 : 0.35)
+                .position({
+                  x: InputPage.JOY_R + pt.x - (this.isLastJoyRight(pt) ? 6 : 2),
+                  y: InputPage.JOY_R + pt.y - (this.isLastJoyRight(pt) ? 6 : 2)
+                })
+            }, (pt: TrailPt) => `jr-${pt.id}`)
           }
           .width(InputPage.JOY_R * 2)
           .height(InputPage.JOY_R * 2)
@@ -593,79 +697,105 @@ export struct InputPage {
     return n > 0 && this.padTrail[n - 1].id === pt.id;
   }
 
+  /**
+   * 信息分层（#16）：默认只展示键盘高亮 + 鼠标/摇杆/触摸板数值与轨迹；
+   * 「操作记录 / 事件流 / 原始帧」收进折叠区（默认收起）。
+   * 展开后「显示原始数据 / 复制 / 演示数据 / 清空」全部可用；专业模式首次进入自动展开并显示原始帧。
+   */
   @Builder
   eventCard(): void {
-    SectionCard({ title: '操作记录', subtitle: '最近 200 条' }) {
+    SectionCard({ title: '操作记录 / 事件流 / 原始帧', subtitle: `${this.eventCount} 条` }) {
       Column({ space: 8 }) {
-        Row({ space: 10 }) {
-          Text(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
-            .fontSize(11)
+        Row({ space: 8 }) {
+          Text(this.eventOpen ? '收起' : '展开')
+            .fontSize(12)
             .fontColor($r('app.color.brand'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .accessibilityText(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
+            .accessibilityText(this.eventOpen ? '收起操作记录与原始帧' : '展开操作记录与原始帧')
             .onClick(() => {
-              this.rawVisible = !this.rawVisible;
+              this.eventOpen = !this.eventOpen;
             })
-          Blank()
-          Text('复制')
-            .fontSize(11)
-            .fontColor($r('app.color.brand'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .accessibilityText('复制事件流到剪贴板')
-            .onClick(() => {
-              this.copyEvents();
-            })
-          Text('演示数据')
-            .fontSize(11)
-            .fontColor($r('app.color.brand'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              const n: number = this.session.runDemo();
-              this.toast(`已回放 ${n} 个演示帧（无需硬件）`);
-            })
-            .accessibilityText('回放演示数据')
-          Text('清空')
-            .fontSize(11)
-            .fontColor($r('app.color.text_secondary'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.rows = [];
-              this.pending = [];
-              this.eventCount = 0;
-              this.session.clearInputs();
-            })
+          Text(this.eventOpen
+            ? (this.snap.developerMode ? '专业模式：原始帧已自动展开' : '最近 200 条；原始帧可按需显示')
+            : '默认收起；排查按键/摇杆/原始帧时再展开')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .layoutWeight(1)
         }
         .width('100%')
 
-        if (this.rows.length === 0) {
-          EmptyTip('还没有记录；连上键盘后按一下就会出现在这里')
-        } else {
-          List({ space: 2 }) {
-            ForEach(this.visibleRows(), (row: InputRow) => {
-              ListItem() {
-                Row({ space: 8 }) {
-                  Text(InputPage.timeText(row.ts))
-                    .fontSize(10)
-                    .fontColor($r('app.color.text_tertiary'))
-                    .fontFamily('monospace')
-                  Text(row.text)
-                    .fontSize(11)
-                    .fontColor(this.rowColor(row.kind))
-                    .layoutWeight(1)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .width('100%')
-                .padding({ top: 3, bottom: 3 })
-              }
-            }, (row: InputRow, idx: number) => `${idx}-${row.ts}-${row.text}`)
+        if (this.eventOpen) {
+          Row({ space: 10 }) {
+            Text(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 8, right: 8 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .accessibilityText(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
+              .onClick(() => {
+                this.rawVisible = !this.rawVisible;
+              })
+            Blank()
+            Text('复制')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 8, right: 8 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .accessibilityText('复制事件流到剪贴板')
+              .onClick(() => {
+                this.copyEvents();
+              })
+            Text('演示数据')
+              .fontSize(11)
+              .fontColor($r('app.color.brand'))
+              .padding({ left: 8, right: 8 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .onClick(() => {
+                const n: number = this.session.runDemo();
+                showToast(this.getUIContext(), `已回放 ${n} 个演示帧（无需硬件）`);
+              })
+              .accessibilityText('回放演示数据')
+            Text('清空')
+              .fontSize(11)
+              .fontColor($r('app.color.text_secondary'))
+              .padding({ left: 8, right: 8 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .onClick(() => {
+                this.rows = [];
+                this.pending = [];
+                this.eventCount = 0;
+                this.session.clearInputs();
+              })
           }
-          .height(260)
-          .scrollBar(BarState.Auto)
+          .width('100%')
+
+          if (this.rows.length === 0) {
+            EmptyTip('还没有记录；连上键盘后按一下就会出现在这里')
+          } else {
+            List({ space: 2 }) {
+              ForEach(this.visibleRows(), (row: InputRow) => {
+                ListItem() {
+                  Row({ space: 8 }) {
+                    Text(InputPage.timeText(row.ts))
+                      .fontSize(10)
+                      .fontColor($r('app.color.text_tertiary'))
+                      .fontFamily('monospace')
+                    Text(row.text)
+                      .fontSize(11)
+                      .fontColor(this.rowColor(row.kind))
+                      .layoutWeight(1)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .width('100%')
+                  .padding({ top: 3, bottom: 3 })
+                }
+              }, (row: InputRow, idx: number) => `${idx}-${row.ts}-${row.text}`)
+            }
+            .height(260)
+            .scrollBar(BarState.Auto)
+          }
         }
       }
       .width('100%')
@@ -713,18 +843,10 @@ export struct InputPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, lines.join('\n'));
       await pasteboard.getSystemPasteboard().setData(data);
-      this.toast('已复制到剪贴板');
+      showToast(this.getUIContext(), '已复制到剪贴板');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      this.toast(`复制失败：${err.code}`);
-    }
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
-    } catch (e) {
-      // 忽略
+      showToast(this.getUIContext(), `复制失败：${err.code}`);
     }
   }
 

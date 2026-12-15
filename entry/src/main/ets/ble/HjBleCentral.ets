@@ -3,7 +3,14 @@
  * 对应 Android 侧 HJDeviceConnection（hjdevice/d.java）与策略层（z1/ade.java、z1/adi.java）。
  *
  * 关键约定：
+ * - 通道语义严格对齐安卓策略层（Issue #1）：
+ *   V1：写通道 **0xFF02**（ade.java:38/147-149）；通知 **0xFF01 + 0xFF04**（ade.java:36-37/48-57/84-94）；
+ *   V2：K3/D3 系（adh/adj，type 3/6）只订阅 **0xFFF3**（adi.java:60-64、adh.java:16-19）；
+ *       Tmax/Xmax 系（adk/adn，type 4/8）只订阅 **0xFFF2**（adn.java:48-51、adk.java:5）；
+ *       不订阅 0x2A19/0x20xx 及 V2 其他特征值。
  * - 命令帧用 **带响应写**（源实现 setWriteType(2)=WRITE_TYPE_DEFAULT），避免部分特征值拒绝 no-response；
+ * - 所有 GATT 读/写/通知订阅经串行队列（原版 hjdevice/d.java:88/734-760 的 GATT 请求队列），
+ *   每次操作 5s 超时（原版写应答 poll(5000ms)，adl.java:191/222）；
  * - 监听器成对注册/注销，断开时清理；
  * - V2 设备不发送 V1 命令帧（协议内无对应命令），相关设置项会明确报「V2 不支持」。
  */
@@ -94,6 +101,20 @@ export class HjBleCentral {
   static readonly CONNECT_TIMEOUT_MS: number = 15000;
   /** 服务发现 + 初始化超时（原版 ConnectingActivity 初始化阶段 25 秒，HjKeyEvent:11） */
   static readonly INIT_TIMEOUT_MS: number = 25000;
+  /** 单次 GATT 读/写/订阅超时（5s，对应 adl.java:191/222 的 poll(5000ms) 与 XyConst.ACK_TIMEOUT_MS） */
+  static readonly GATT_TIMEOUT_MS: number = XyConst.ACK_TIMEOUT_MS;
+  /** V1 开通知顺序间隔：先 FF01，400ms 后开 FF04（z1/ade.java:84-94 的 postDelayed(400L)） */
+  static readonly V1_NOTIFY_GAP_MS: number = 400;
+  /** RSSI 轮询间隔（原版无该轮询；保持 5s，按应用可见性启停，见 setRssiPollingEnabled） */
+  static readonly RSSI_POLL_MS: number = 5000;
+  /** 压枪参数（0x2011）允许写入的型号 type：6→adj、3→adh（z1/d.java:293-311，均在 adh→adl 继承链） */
+  private static readonly RECOIL_DEVICE_TYPES: Array<number> = [3, 6];
+  /**
+   * V2 里订阅 0xFFF2（而非 0xFFF3）的型号 type：4→adk、8→adn（d.java:261-266,282-289 策略选择）。
+   * adn.java:48-51 的 `c(gatt)` 只对 `this.c`（g.h=0xFFF2）开通知，adk.java:5 继承 adn；
+   * 其余 V2 型号（3→adh、6→adj）订阅 0xFFF3（adi.java:60-64、adh.java:16-19）。
+   */
+  private static readonly V2_KEYMOTION_NOTIFY_TYPES: Array<number> = [4, 8];
 
   static get(): HjBleCentral {
     if (HjBleCentral.instance === undefined) {
@@ -109,9 +130,12 @@ export class HjBleCentral {
   private gen: HjProtoGen = HjProtoGen.UNKNOWN;
 
   /** 发现的特征值 */
-  private dataChar: ble.BLECharacteristic | undefined = undefined;
-  private fastChar: ble.BLECharacteristic | undefined = undefined;
-  private cmdChar: ble.BLECharacteristic | undefined = undefined;
+  /** V1 0xFF01 数据通知（z1/ade.java:36 `this.d`） */
+  private v1DataChar: ble.BLECharacteristic | undefined = undefined;
+  /** V1 0xFF02 写通道（z1/ade.java:38 `this.f`；所有 V1 命令帧写这里，:147-149） */
+  private v1WriteChar: ble.BLECharacteristic | undefined = undefined;
+  /** V1 0xFF04 高速通知（z1/ade.java:37 `this.e`；:90-94 单独开通知） */
+  private v1SpeedChar: ble.BLECharacteristic | undefined = undefined;
   private v2KeyMotionChar: ble.BLECharacteristic | undefined = undefined;
   private v2DataChar: ble.BLECharacteristic | undefined = undefined;
   private v2ConnPrmChar: ble.BLECharacteristic | undefined = undefined;
@@ -120,6 +144,11 @@ export class HjBleCentral {
   private v2ConnTypeChar: ble.BLECharacteristic | undefined = undefined;
   private v2PhoneTypeChar: ble.BLECharacteristic | undefined = undefined;
   private batteryChar: ble.BLECharacteristic | undefined = undefined;
+  /**
+   * 当前连接型号 type（广播名识别或手动覆盖；connect 时写入）。
+   * 用于型号相关门禁：压枪 0x2011 仅 type∈{3,6} 可写（DeviceInfoActivity.java:577-584、d.java:293-311）。
+   */
+  private deviceType: number = -1;
 
   // ---- 逍遥模式（0x2000-e619 服务族）----
   private xyTrigger: ble.BLECharacteristic | undefined = undefined;
@@ -142,6 +171,15 @@ export class HjBleCentral {
 
   private rssiTimer: number = -1;
   private decoder: HjFrameDecoder = new HjFrameDecoder();
+  /**
+   * V1 0xFF04 独立帧缓冲：原版 FF01 与 FF04 各有一个 aei 环形缓冲（ade.java:39-40 的 g/h），
+   * 在 :48-57 分别喂给同一 packet.v1.d 解析器；两条通道的字节流不能混进同一个缓冲。
+   */
+  private cmdDecoder: HjFrameDecoder = new HjFrameDecoder();
+  /** GATT 操作串行队列尾部（Promise 链，单次失败不断链） */
+  private gattQueue: Promise<void> = Promise.resolve();
+  /** RSSI 轮询是否允许（应用前后台可见性；HjSession.onAppBackground/onAppForeground 设置） */
+  private rssiPollingEnabled: boolean = true;
   readonly parser: HjProtocolParser = new HjProtocolParser();
 
   private scanMap: Map<string, HjScanItem> = new Map<string, HjScanItem>();
@@ -479,8 +517,12 @@ export class HjBleCentral {
     this.servicesReady = false;
     this.gen = HjProtoGen.UNKNOWN;
     this.decoder.reset();
+    this.cmdDecoder.reset();
     this.parser.reset();
+    // 每次连接用全新的设备画像（含 firmwareGit 等），避免上一位设备的旧值在 onInfo 时被重新拷贝（#5）
+    this.parser.info = new HjDeviceInfo();
     const model: HjModelInfo = HjDeviceName.toModel(name, SettingsStore.getDeviceTypeOverride());
+    this.deviceType = model.type;
     this.parser.setDeviceType(model.type);
     try {
       const gatt: ble.GattClientDevice = ble.createGattClientDevice(deviceId);
@@ -528,6 +570,9 @@ export class HjBleCentral {
 
   /** 清理：注销监听 + close；full=false 时保留 gatt 引用（远端断开场景） */
   private cleanup(full: boolean): void {
+    // 连接代际 +1：让仍在 await 的旧 discover/初始化续体在下一处 seq 校验处退出。
+    // 断连/主动断开也走这里，否则旧续体会在新一轮或断开后继续回调 onConnected（独立验收中-2）。
+    this.connSeq++;
     // 清掉全部超时定时器（连接/初始化/扫描），避免上一轮的幽灵超时打断新一轮
     this.clearAllTimers();
     this.servicesReady = false;
@@ -561,9 +606,9 @@ export class HjBleCentral {
     this.connStateCb = undefined;
     this.charChangeCb = undefined;
     this.connected = false;
-    this.dataChar = undefined;
-    this.fastChar = undefined;
-    this.cmdChar = undefined;
+    this.v1DataChar = undefined;
+    this.v1WriteChar = undefined;
+    this.v1SpeedChar = undefined;
     this.v2KeyMotionChar = undefined;
     this.v2DataChar = undefined;
     this.v2ConnPrmChar = undefined;
@@ -572,7 +617,23 @@ export class HjBleCentral {
     this.v2ConnTypeChar = undefined;
     this.v2PhoneTypeChar = undefined;
     this.batteryChar = undefined;
+    // 逍遥模式特征值属于「当前连接」：不清会在换到不支持 0x2000 的机型时误判可用/拿旧 characteristic 操作新 gatt
+    // （独立验收低-6；Android 的 adl 是每设备连接策略实例，不会残留上一台设备的通道引用）。
+    this.xyTrigger = undefined;
+    this.xyQ = undefined;
+    this.xyR = undefined;
+    this.xyS = undefined;
+    this.xyT = undefined;
+    this.xySpaceChar = undefined;
+    this.xyRecoilCurChar = undefined;
+    this.xyRecoilParamChar = undefined;
+    this.xyRawChar = undefined;
+    this.xyCfgChar = undefined;
+    this.xyMap2Char = undefined;
+    this.xyStatus = new XyStatus();
+    this.deviceType = -1;
     this.decoder.reset();
+    this.cmdDecoder.reset();
   }
 
   private handleConnState(state: ble.BLEConnectionChangeState): void {
@@ -655,12 +716,13 @@ export class HjBleCentral {
   }
 
   private assignCharacteristic(uuid: string, ch: ble.BLECharacteristic): void {
+    // V1 通道语义：FF01 数据通知 / FF02 写通道 / FF04 高速通知（z1/ade.java:36-38）
     if (uuid === HjUuid.V1_DATA) {
-      this.dataChar = ch;
-    } else if (uuid === HjUuid.V1_FAST) {
-      this.fastChar = ch;
-    } else if (uuid === HjUuid.V1_CMD) {
-      this.cmdChar = ch;
+      this.v1DataChar = ch;
+    } else if (uuid === HjUuid.V1_WRITE) {
+      this.v1WriteChar = ch;
+    } else if (uuid === HjUuid.V1_NOTIFY_FAST) {
+      this.v1SpeedChar = ch;
     } else if (uuid === HjUuid.V2_KEYMOTION) {
       this.v2KeyMotionChar = ch;
     } else if (uuid === HjUuid.V2_DATA) {
@@ -702,57 +764,96 @@ export class HjBleCentral {
     }
   }
 
+  /**
+   * 订阅通知（只订阅原版真正用到的特征值，Issue #1/#11）：
+   * - V2（0xFFF0 服务）按型号策略区分（不做「全通道全开」）：
+   *   · K3/King1/D3/D4 系（type 3→adh、6→adj）：只订阅 0xFFF3（z1/adi.java:60-64、z1/adh.java:16-19）；
+   *   · Tmax/Xmax 系（type 4→adk、8→adn）：只订阅 0xFFF2（z1/adn.java:48-51；z1/adk.java:5 继承 adn，
+   *     解析器 afz 挂在 g.h=0xFFF2 上）；
+   *   · 其它 V2（无法识别型号）按基础 adi 订阅 0xFFF3；
+   *   原版不对 0xFFF9/0xFFF5/0xFFFC/0xFFF6/0xFFF7/0x2A19/0x2000 服务族开通知。
+   * - V1（0xFF00 服务）：FF01 先开，400ms 后开 FF04（z1/ade.java:84-94,110-112）；FF02 只写不收。
+   * 注：Issue 摘要里「V2 只通知 0xFFF3」对 K3/D3 成立；Tmax/Xmax V2 的 0xFFF2 订阅是 adn.java:48-51 的一手依据，
+   * 若一刀切去掉会丢失 Tmax/Xmax 的键鼠/摇杆输入，故按型号区分。
+   */
   private async enableNotifications(): Promise<void> {
-    const gatt: ble.GattClientDevice | undefined = this.gatt;
-    if (gatt === undefined) {
+    if (this.gatt === undefined) {
       return;
     }
-    const targets: Array<ble.BLECharacteristic> = [];
-    if (this.dataChar !== undefined) {
-      targets.push(this.dataChar);
-    }
-    if (this.fastChar !== undefined) {
-      targets.push(this.fastChar);
-    }
-    if (this.v2KeyMotionChar !== undefined) {
-      targets.push(this.v2KeyMotionChar);
-    }
-    if (this.v2DataChar !== undefined) {
-      targets.push(this.v2DataChar);
-    }
-    if (this.batteryChar !== undefined) {
-      targets.push(this.batteryChar);
-    }
-    // 逍遥通道也要开通知：原版对回读/应答通道逐个开通知并写 CCCD（z1/ade.java:77-80），
-    // 回读数据与分块应答都是设备经通知回传的。
-    if (this.xyCfgChar !== undefined) {
-      targets.push(this.xyCfgChar);
-    }
-    if (this.xyMap2Char !== undefined) {
-      targets.push(this.xyMap2Char);
-    }
-    if (this.xyRawChar !== undefined) {
-      targets.push(this.xyRawChar);
-    }
-    for (let i = 0; i < targets.length; i++) {
-      try {
-        await gatt.setCharacteristicChangeNotification(targets[i], true);
-      } catch (e) {
-        this.emitError(`订阅通知失败(${targets[i].characteristicUuid})`);
+    if (this.v2DataChar !== undefined || this.v2KeyMotionChar !== undefined) {
+      if (HjBleCentral.isKeyMotionNotifyType(this.deviceType)) {
+        if (this.v2KeyMotionChar !== undefined) {
+          await this.setNotify(this.v2KeyMotionChar, 'V2 0xFFF2');
+          return;
+        }
+        // 兜底：Tmax/Xmax 正常应挂 0xFFF2；若缺失则退回 0xFFF3，避免完全没有输入通知
+        AppLog.warn('ble', 'V2 0xFFF2 特征值缺失，回退订阅 0xFFF3');
       }
+      if (this.v2DataChar !== undefined) {
+        await this.setNotify(this.v2DataChar, 'V2 0xFFF3');
+      }
+      return;
+    }
+    if (this.v1DataChar !== undefined) {
+      await this.setNotify(this.v1DataChar, 'V1 0xFF01');
+    }
+    await this.delay(HjBleCentral.V1_NOTIFY_GAP_MS);
+    if (this.v1SpeedChar !== undefined) {
+      await this.setNotify(this.v1SpeedChar, 'V1 0xFF04');
+    }
+  }
+
+  /** 该型号的 V2 策略是否订阅 0xFFF2（type 4→adk、8→adn；adn.java:48-51、d.java:261-266,282-289） */
+  private static isKeyMotionNotifyType(type: number): boolean {
+    for (let i = 0; i < HjBleCentral.V2_KEYMOTION_NOTIFY_TYPES.length; i++) {
+      if (type === HjBleCentral.V2_KEYMOTION_NOTIFY_TYPES[i]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 订阅单个特征值通知（串行队列 + 5s 超时；失败 emitError，不静默） */
+  private async setNotify(char: ble.BLECharacteristic, label: string): Promise<boolean> {
+    const gatt: ble.GattClientDevice | undefined = this.gatt;
+    if (gatt === undefined) {
+      return false;
+    }
+    return await this.enqueueGatt((): Promise<boolean> => this.doSetNotify(gatt, char, label));
+  }
+
+  private async doSetNotify(gatt: ble.GattClientDevice, char: ble.BLECharacteristic, label: string): Promise<boolean> {
+    try {
+      const subscribed: Promise<boolean> =
+        gatt.setCharacteristicChangeNotification(char, true).then((): boolean => true);
+      const ok: boolean = await this.withTimeout<boolean>(subscribed, HjBleCentral.GATT_TIMEOUT_MS, false);
+      if (!ok) {
+        AppLog.warn('ble', `订阅通知超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）：${label}`);
+        this.emitError(`订阅通知超时(${label})`);
+      }
+      return ok;
+    } catch (e) {
+      AppLog.warn('ble', `订阅通知失败 ${label}：${(e as BusinessError).code}`);
+      this.emitError(`订阅通知失败(${label})`);
+      return false;
     }
   }
 
   /** 按 APK 的初始化序列下发查询命令 */
   private async runInitSequence(): Promise<void> {
     const hasV2: boolean = this.v2KeyMotionChar !== undefined || this.v2DataChar !== undefined;
-    const gen: HjProtoGen = hasV2 ? HjProtoGen.V2 : (this.dataChar !== undefined ? HjProtoGen.V1 : HjProtoGen.UNKNOWN);
+    const hasV1: boolean = this.v1WriteChar !== undefined || this.v1DataChar !== undefined;
+    const gen: HjProtoGen = hasV2 ? HjProtoGen.V2 : (hasV1 ? HjProtoGen.V1 : HjProtoGen.UNKNOWN);
     this.gen = gen;
     this.hooks.onConnected(gen);
     // 状态文案面向普通玩家，不出现协议代号；协议细节在「专业模式」与日志里
     this.hooks.onStateChange(gen === HjProtoGen.V2 ? '已连接' : '已连接');
 
+    // 初始化写入的连接方式用持久化值（默认 CONFIG=1）：安卓 HjAppDataBean.b 默认 1（app/b.java:7），
+    // 连接时 V1 写 cmd221 / V2 写 0xFFF6 均取当前值（ade.java:111、adi.java:114-119、adh.java:38）。
+    const connectType: number = SettingsStore.getConnectType();
     if (gen === HjProtoGen.V1) {
+      AppLog.info('ble', `V1 初始化：下发持久化连接方式 ${connectType}`);
       // 严格对齐 z1/ade.java#a()：e()->c()->b()->a(connectType)->d()->f()
       await this.writeFrame(HjFrameBuilder.requestConnParams());
       await this.delay(120);
@@ -760,7 +861,13 @@ export class HjBleCentral {
       await this.delay(120);
       await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(0));
       await this.delay(120);
-      await this.writeFrame(HjFrameBuilder.setConnectType(0));
+      if (await this.writeFrame(HjFrameBuilder.setConnectType(connectType))) {
+        // 初始化写入成功：记录到设备画像，供快照显示（对应 Android 侧写后记录当前连接方式）
+        this.parser.info.connectType = connectType & 0xFF;
+        this.emitInfo();
+      } else {
+        AppLog.warn('ble', 'V1 初始化写 cmd221（连接方式）失败');
+      }
       await this.delay(120);
       await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(2));
       await this.delay(120);
@@ -768,6 +875,7 @@ export class HjBleCentral {
       await this.delay(120);
       await this.writeFrame(HjFrameBuilder.closeMouse0());
     } else if (gen === HjProtoGen.V2) {
+      AppLog.info('ble', `V2 初始化：下发持久化连接方式 ${connectType}`);
       // 对齐 z1/adi.java 继承的 ade.a()：FFF9 写 -> FFFC 读 -> FFF5 读 -> FFF6 写
       const prm: Uint8Array = new Uint8Array([12, 0, 12, 0, 3, 0, 100, 0]);
       await this.writeRaw(this.v2ConnPrmChar, prm);
@@ -777,8 +885,14 @@ export class HjBleCentral {
       await this.readChar(this.v2FwInfoChar);
       await this.delay(150);
       const ct: Uint8Array = new Uint8Array(16);
-      ct[0] = 0;
-      await this.writeRaw(this.v2ConnTypeChar, ct);
+      ct[0] = connectType & 0xFF;
+      if (await this.writeRaw(this.v2ConnTypeChar, ct)) {
+        // 初始化写入成功：记录到设备画像，供快照显示（V2 0xFFF6 无回包；对应 Android d.java:513-515 在写回调记录）
+        this.parser.info.connectType = connectType & 0xFF;
+        this.emitInfo();
+      } else {
+        AppLog.warn('ble', 'V2 初始化写 0xFFF6（连接方式）失败');
+      }
       // Kmax/Tmax V2 策略还会读一次 FFF9 与 FFF7（手机类型）
       await this.delay(150);
       await this.readChar(this.v2ConnPrmChar);
@@ -804,12 +918,57 @@ export class HjBleCentral {
     return this.xyStatus;
   }
 
-  /** 写特征值并返回是否成功（带响应；超时/失败返回 false） */
-  private async writeStrict(char: ble.BLECharacteristic | undefined, bytes: Uint8Array): Promise<boolean> {
+  // ---------------- GATT 串行队列 / 超时 ----------------
+
+  /**
+   * 把所有 GATT 读/写/通知订阅排成一条串行链（Issue #10）：
+   * - 任一操作失败或超时后队列仍继续推进（不因单次失败断链，否则后续操作永久挂起）；
+   * - 对应原版 hjdevice/d.java:88/734-760 的 GATT 请求队列，避免并发触发 2900xxx / 2900011（operation busy）。
+   */
+  private enqueueGatt<T>(job: () => Promise<T>): Promise<T> {
+    const next: Promise<T> = this.gattQueue.then((): Promise<T> => job());
+    this.gattQueue = next.then((): void => {
+    }, (): void => {
+    });
+    return next;
+  }
+
+  /**
+   * 给单次 GATT 操作加超时（Promise.race + finally 清理定时器；超时返回 fallback）。
+   * work 若在超时后才 reject：Promise.race 已挂载拒绝处理，不会产生未处理的拒绝。
+   */
+  private async withTimeout<T>(work: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+    let timer: number = -1;
+    const timeout: Promise<T> = new Promise<T>((resolve: (value: T) => void) => {
+      timer = setTimeout((): void => {
+        timer = -1;
+        resolve(fallback);
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race<T>([work, timeout]);
+    } finally {
+      if (timer !== -1) {
+        clearTimeout(timer);
+        timer = -1;
+      }
+    }
+  }
+
+  /**
+   * 写特征值（带响应）并返回结果码：0 成功 / -2 超时 / -4 无通道 / -96 GATT 异常。
+   * 对应 adl.java:142-163/182-205 每块写后等待写响应 poll(5000ms)，超时返回 -2。
+   */
+  private async writeStrict(char: ble.BLECharacteristic | undefined, bytes: Uint8Array): Promise<number> {
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt === undefined || char === undefined) {
-      return false;
+      return XyConst.ERR_NO_CHANNEL;
     }
+    return await this.enqueueGatt((): Promise<number> => this.doWriteStrict(gatt, char, bytes));
+  }
+
+  private async doWriteStrict(gatt: ble.GattClientDevice, char: ble.BLECharacteristic,
+    bytes: Uint8Array): Promise<number> {
     try {
       const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       const target: ble.BLECharacteristic = {
@@ -818,21 +977,36 @@ export class HjBleCentral {
         characteristicValue: buffer,
         descriptors: char.descriptors
       };
-      await gatt.writeCharacteristicValue(target, ble.GattWriteType.WRITE);
-      return true;
+      const written: Promise<number> =
+        gatt.writeCharacteristicValue(target, ble.GattWriteType.WRITE).then((): number => XyConst.ERR_OK);
+      const rc: number = await this.withTimeout<number>(written, HjBleCentral.GATT_TIMEOUT_MS, XyConst.ERR_TIMEOUT);
+      if (rc === XyConst.ERR_TIMEOUT) {
+        AppLog.warn('xy', `写 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
+      }
+      return rc;
     } catch (e) {
-      AppLog.warn('xy', `写 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
-      return false;
+      AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${(e as BusinessError).code}`);
+      return XyConst.ERR_EXCEPTION;
     }
   }
 
+  /** 读特征值（串行队列 + 5s 超时；失败/超时返回空数组，调用方按原语义判定） */
   private async readBytes(char: ble.BLECharacteristic | undefined): Promise<Uint8Array> {
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt === undefined || char === undefined) {
       return new Uint8Array(0);
     }
+    return await this.enqueueGatt((): Promise<Uint8Array> => this.doReadBytes(gatt, char));
+  }
+
+  private async doReadBytes(gatt: ble.GattClientDevice, char: ble.BLECharacteristic): Promise<Uint8Array> {
     try {
-      const r: ble.BLECharacteristic = await gatt.readCharacteristicValue(char);
+      const r: ble.BLECharacteristic | undefined = await this.withTimeout<ble.BLECharacteristic | undefined>(
+        gatt.readCharacteristicValue(char), HjBleCentral.GATT_TIMEOUT_MS, undefined);
+      if (r === undefined) {
+        AppLog.warn('xy', `读 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
+        return new Uint8Array(0);
+      }
       return new Uint8Array(r.characteristicValue);
     } catch (e) {
       AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
@@ -864,12 +1038,21 @@ export class HjBleCentral {
   }
 
   /**
-   * 写入整份映射（对应 z1/adl.java#a(abw,boolean,long)）。
-   * 返回：0 成功；-2 写入失败/超时；-3 超长；-4 无可用通道。
+   * 写入整份映射（对应 z1/adl.java#a(abw,boolean,long) 与 z1/abt.java#a(abw)）。
+   * 返回 XyConst 结果码：0 成功；-2 超时；-3 超长；-4 无可用通道；-96 异常；-97 非 adl 策略/无写入通道。
+   * 说明：本层没有游戏包名，原版 -98（包名为空）不适用、不会返回；-99 由参数校验产生。
    */
   async writeXiaoyaoConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
+    if (blob.length === 0) {
+      return XyConst.ERR_PARAM_NULL;
+    }
     if (blob.length > XyConst.MAX_BLOB) {
-      return -3;
+      return XyConst.ERR_TOO_LONG;
+    }
+    if (!this.xiaoyaoAvailable()) {
+      // 原版 abt.a(abw) 在 b()==null（非 adl 策略/机型不支持）时返回 -97（abt.java:114）；
+      // 本层没有策略对象，以「0x2102 主通道与 0x2100 宏通道都不存在」作为等价判定。
+      return XyConst.ERR_NOT_ADL;
     }
     const primary: boolean = this.xyCfgChar !== undefined;
     const chunkSize: number = primary ? XyConst.CHUNK_PRIMARY : XyConst.CHUNK_LEGACY;
@@ -880,8 +1063,9 @@ export class HjBleCentral {
       head[0] = XyConst.HEAD_FF;
       head[1] = (chunks * chunkSize) & 0xFF;
       head[2] = chunks & 0xFF;
-      if (!await this.writeStrict(this.xyCfgChar, head)) {
-        return -2;
+      const headRc: number = await this.writeStrict(this.xyCfgChar, head);
+      if (headRc !== XyConst.ERR_OK) {
+        return headRc;
       }
       for (let i = 0; i < chunks; i++) {
         const buf: Uint8Array = new Uint8Array(chunkSize + 2);
@@ -892,29 +1076,34 @@ export class HjBleCentral {
         for (let k = from; k < to; k++) {
           buf[2 + k - from] = blob[k];
         }
-        if (!await this.writeStrict(this.xyCfgChar, buf)) {
-          return -2;
+        const rc: number = await this.writeStrict(this.xyCfgChar, buf);
+        if (rc !== XyConst.ERR_OK) {
+          return rc;
         }
         await this.delay(XyConst.WRITE_GAP_MS);
       }
-      // 尾包：4 字节 support（源：a(this.t, abwVar.e(), 2)）
+      // 尾包：4 字节 support（源：a(this.t, abwVar.e(), 2)，adl.java:206-209）
+      // 原版不检查尾包写入结果，这里仅记录日志
       if (this.xyRecoilParamChar !== undefined) {
         const tail: Uint8Array = new Uint8Array(4);
         for (let i = 0; i < 4 && i < support.length; i++) {
           tail[i] = support[i];
         }
-        await this.writeStrict(this.xyRecoilParamChar, tail);
+        const tailRc: number = await this.writeStrict(this.xyRecoilParamChar, tail);
+        if (tailRc !== XyConst.ERR_OK) {
+          AppLog.warn('xy', `写尾包 0x2011 失败：${XyConst.describeError(tailRc)}`);
+        }
       }
       AppLog.info('xy', '映射写入完成');
-      return 0;
+      return XyConst.ERR_OK;
     }
-    // 降级路径：逐块写到 B 列表特征值（源 adl.B）
+    // 降级路径：逐块写到 B 列表特征值（源 adl.B：adl.java:76-83/215-238）
     const targets: Array<ble.BLECharacteristic | undefined> =
       [this.xyQ, this.xyR, this.xyS, this.xyT, this.xyCfgChar, this.xyMap2Char, this.xyRawChar];
     for (let i = 0; i < chunks; i++) {
       const ch: ble.BLECharacteristic | undefined = i < targets.length ? targets[i] : undefined;
       if (ch === undefined) {
-        return -4;
+        return XyConst.ERR_NO_CHANNEL;
       }
       const from: number = chunkSize * i;
       const to: number = Math.min(chunkSize * (i + 1), blob.length);
@@ -922,12 +1111,13 @@ export class HjBleCentral {
       for (let k = from; k < to; k++) {
         buf[k - from] = blob[k];
       }
-      if (!await this.writeStrict(ch, buf)) {
-        return -2;
+      const rc: number = await this.writeStrict(ch, buf);
+      if (rc !== XyConst.ERR_OK) {
+        return rc;
       }
-      await this.delay(100);
+      await this.delay(XyConst.WRITE_GAP_LEGACY_MS);
     }
-    return 0;
+    return XyConst.ERR_OK;
   }
 
   /**
@@ -937,18 +1127,23 @@ export class HjBleCentral {
    *  否则才是不带块头的 70 字节块。
    */
   async writeXiaoyaoMacro(bytes: Uint8Array, index: number): Promise<number> {
-    if (this.xyRawChar === undefined) {
-      return -4;
+    // 原版 abx.a(aby)：无 adl 策略返回 -97（abx.java:32），adl.v(0x2100)==null 返回 -4（adl.java:131-132）
+    if (!this.xiaoyaoAvailable()) {
+      return XyConst.ERR_NOT_ADL;
     }
-    if (bytes.length > 250) {
-      return -3;
+    if (this.xyRawChar === undefined) {
+      return XyConst.ERR_NO_CHANNEL;
+    }
+    if (bytes.length > XyConst.MAX_MACRO) {
+      return XyConst.ERR_TOO_LONG;
     }
     const primary: boolean = this.xyCfgChar !== undefined;
     const chunkSize: number = primary ? XyConst.CHUNK_PRIMARY : XyConst.CHUNK_LEGACY;
     const chunks: number = Math.floor((bytes.length - 1) / chunkSize) + 1;
     const head: Uint8Array = new Uint8Array([XyConst.HEAD_FF, bytes.length & 0xFF, chunks & 0xFF, index & 0xFF]);
-    if (!await this.writeStrict(this.xyRawChar, head)) {
-      return -2;
+    const headRc: number = await this.writeStrict(this.xyRawChar, head);
+    if (headRc !== XyConst.ERR_OK) {
+      return headRc;
     }
     for (let i = 0; i < chunks; i++) {
       const from: number = chunkSize * i;
@@ -967,12 +1162,13 @@ export class HjBleCentral {
           buf[k - from] = bytes[k];
         }
       }
-      if (!await this.writeStrict(this.xyRawChar, buf)) {
-        return -2;
+      const rc: number = await this.writeStrict(this.xyRawChar, buf);
+      if (rc !== XyConst.ERR_OK) {
+        return rc;
       }
-      await this.delay(50);
+      await this.delay(XyConst.WRITE_GAP_MS);
     }
-    return 0;
+    return XyConst.ERR_OK;
   }
 
   /**
@@ -1000,13 +1196,18 @@ export class HjBleCentral {
     return bytes;
   }
 
-  /** 剩余空间（0x2006，uint32 小端；源 agh） */
+  /**
+   * 剩余空间（0x2006）。依据 z1/agh.java:15：
+   * `bluetoothGattCharacteristic.getIntValue(34, 0)` —— 类型 34 = Android BluetoothGattCharacteristic.FORMAT_SINT16，
+   * 即 **2 字节有符号小端**（不是 uint32）；不足 2 字节返回 -1（XyConst.SPACE_UNKNOWN）。
+   */
   async readXiaoyaoSpace(): Promise<number> {
     const b: Uint8Array = await this.readBytes(this.xySpaceChar);
-    if (b.length < 4) {
-      return -1;
+    if (b.length < 2) {
+      return XyConst.SPACE_UNKNOWN;
     }
-    return (b[0] & 0xFF) | ((b[1] & 0xFF) << 8) | ((b[2] & 0xFF) << 16) | ((b[3] & 0xFF) << 24);
+    // Java agh.a() 用 getIntValue(FORMAT_UINT16, 0) 读无符号 16 位（SpaceLengthReader），不做 SINT16 符号扩展。
+    return (b[0] & 0xFF) | ((b[1] & 0xFF) << 8);
   }
 
   /** 压枪参数（0x2011，4 字节；源 agc：value[0..3] 为 4 组压枪力度，各 & 0xFF） */
@@ -1015,40 +1216,69 @@ export class HjBleCentral {
   }
 
   /**
-   * 写入压枪参数（0x2011，4 字节）。源 DeviceInfoActivity.writeConfig():
-   * `((adh) a).a(new byte[]{a0, a1, a2, a3})` —— 4 组力度整包写。
+   * 写入压枪参数（0x2011，4 字节）。源 DeviceInfoActivity.writeConfig()（DeviceInfoActivity.java:571-584）：
+   * `((adh) a).a(new byte[]{a0, a1, a2, a3})` —— 4 组力度整包写；**仅当策略是 adh 才写**。
+   * d.java:293-311：type 6 → adj、type 3 → adh，均继承 adh→adl；其它 V2 策略（adk/adn，type 4/8）不继承 adh，
+   * 原版 DeviceInfoActivity 会隐藏压枪区块、不写 0x2011。因此门禁 = 当前代际 V2 且型号 type∈{3,6}。
+   * 不满足时保护性拒绝（按任务约定返回 -1 并 emitError 说明原因）。
    */
   async writeXiaoyaoRecoil(param: Uint8Array): Promise<number> {
+    if (!this.recoilWriteSupported()) {
+      const reason: string = this.gen !== HjProtoGen.V2
+        ? '压枪配置仅支持 V2 协议设备，当前设备不支持写入 0x2011'
+        : `当前型号（type ${this.deviceType}）不支持压枪配置写入（仅 V2 的 K3/King1、Kmax/D3/D4 系支持）`;
+      this.emitError(reason);
+      // 任务约定：门禁拒绝沿用 -1；真实原因由 emitError 承担（不要按 describeError(-1) 解读为空间不足）
+      return XyConst.ERR_NO_SPACE;
+    }
     if (this.xyRecoilParamChar === undefined) {
       this.emitError('设备没有压枪参数通道（0x2011）');
-      return -1;
+      return XyConst.ERR_NO_CHANNEL;
     }
     if (param.length < 4) {
       this.emitError('压枪参数必须是 4 字节');
-      return -1;
+      return XyConst.ERR_PARAM_NULL;
     }
     const payload: Uint8Array = new Uint8Array(4);
     for (let i = 0; i < 4; i++) {
       payload[i] = param[i] & 0xFF;
     }
-    // writeStrict 内部 catch 后返回 false（不抛异常），必须检查返回值；
-    // 对照同文件 writeXiaoyaoConfig 的 `if (!await this.writeStrict(...)) return -2;`
-    const ok: boolean = await this.writeStrict(this.xyRecoilParamChar, payload);
-    if (!ok) {
-      this.emitError('写入压枪参数失败（GATT 写入未成功）');
-      return -1;
+    const rc: number = await this.writeStrict(this.xyRecoilParamChar, payload);
+    if (rc !== XyConst.ERR_OK) {
+      this.emitError(`写入压枪参数失败：${XyConst.describeError(rc)}`);
+      return rc;
     }
-    return 0;
+    return XyConst.ERR_OK;
   }
 
-  /** 读取一次 RSSI（dBm） */
+  /** 压枪写入门禁：V2 且型号 type∈{3,6}（DeviceInfoActivity.java:571-584、d.java:293-311） */
+  private recoilWriteSupported(): boolean {
+    if (this.gen !== HjProtoGen.V2) {
+      return false;
+    }
+    for (let i = 0; i < HjBleCentral.RECOIL_DEVICE_TYPES.length; i++) {
+      if (this.deviceType === HjBleCentral.RECOIL_DEVICE_TYPES[i]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 读取一次 RSSI（dBm；入串行队列 + 5s 超时，失败返回 0 表示未知） */
   async readRssi(): Promise<number> {
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt === undefined || !this.connected) {
       return 0;
     }
+    return await this.enqueueGatt((): Promise<number> => this.doReadRssi(gatt));
+  }
+
+  private async doReadRssi(gatt: ble.GattClientDevice): Promise<number> {
     try {
-      const rssi: number = await gatt.getRssiValue();
+      const rssi: number = await this.withTimeout<number>(gatt.getRssiValue(), HjBleCentral.GATT_TIMEOUT_MS, 0);
+      if (rssi === 0) {
+        return 0;
+      }
       this.hooks.onRssi(rssi);
       return rssi;
     } catch (e) {
@@ -1059,15 +1289,35 @@ export class HjBleCentral {
 
   private startRssiPolling(): void {
     this.stopRssiPolling();
-    this.rssiTimer = setInterval(() => {
+    if (!this.rssiPollingEnabled) {
+      return;
+    }
+    this.rssiTimer = setInterval((): void => {
       this.readRssi();
-    }, 5000);
+    }, HjBleCentral.RSSI_POLL_MS);
   }
 
   private stopRssiPolling(): void {
     if (this.rssiTimer !== -1) {
       clearInterval(this.rssiTimer);
       this.rssiTimer = -1;
+    }
+  }
+
+  /**
+   * 按应用可见性启停 RSSI 轮询（原版无该轮询；保持 5s 间隔，仅应用在前台且已连接时才轮询）。
+   * 取舍：Navigation 根页 Index 被 NavDestination 覆盖时不会触发 aboutToDisappear，无法可靠按「页面」判定可见性，
+   * 因此用应用前后台近似（HjSession.onAppBackground/onAppForeground 调用）。后台停止避免多余 GATT 读与耗电；
+   * 回前台时若已连接立即恢复。
+   */
+  setRssiPollingEnabled(enabled: boolean): void {
+    this.rssiPollingEnabled = enabled;
+    if (!enabled) {
+      this.stopRssiPolling();
+      return;
+    }
+    if (this.connected && this.rssiTimer === -1) {
+      this.startRssiPolling();
     }
   }
 
@@ -1107,19 +1357,34 @@ export class HjBleCentral {
       this.emitInfo();
       return;
     }
-    if (uuid === HjUuid.V1_DATA || uuid === HjUuid.V1_FAST) {
-      const frames: Array<HjFrame> = this.decoder.feed(value);
-      for (let i = 0; i < frames.length; i++) {
-        const frame: HjFrame = frames[i];
-        this.hooks.onFrame(frame, `${frame.cmd.toString(16).toUpperCase()} | ${HjFrameBuilder.toHex(frame.payload)}`);
-        this.dispatchEvents(this.parser.parseFrame(frame));
-      }
-      this.emitInfo();
+    if (uuid === HjUuid.V1_DATA) {
+      // 0xFF01 数据通知（ade.java:36/48-50），独立缓冲 decoder
+      this.handleV1Frames(this.decoder, value);
+      return;
+    }
+    if (uuid === HjUuid.V1_NOTIFY_FAST) {
+      // 0xFF04 高速通知（ade.java:37/51-57），独立缓冲 cmdDecoder（原版 FF01/FF04 各一个 aei）
+      this.handleV1Frames(this.cmdDecoder, value);
+      return;
+    }
+    if (uuid === HjUuid.V1_WRITE) {
+      // 0xFF02 只写不收（原版不订阅，ade.java:38/147-149）；设备若误发通知直接忽略
       return;
     }
     const frames: Array<HjFrame> = this.decoder.feed(value);
     for (let i = 0; i < frames.length; i++) {
       this.dispatchEvents(this.parser.parseFrame(frames[i]));
+    }
+    this.emitInfo();
+  }
+
+  /** V1 帧解码：FF01 与 FF04 各自两个独立缓冲喂给同一解析器（ade.java:39-57 的 g/h 与 packet.v1.d） */
+  private handleV1Frames(source: HjFrameDecoder, value: Uint8Array): void {
+    const frames: Array<HjFrame> = source.feed(value);
+    for (let i = 0; i < frames.length; i++) {
+      const frame: HjFrame = frames[i];
+      this.hooks.onFrame(frame, `${frame.cmd.toString(16).toUpperCase()} | ${HjFrameBuilder.toHex(frame.payload)}`);
+      this.dispatchEvents(this.parser.parseFrame(frame));
     }
     this.emitInfo();
   }
@@ -1144,26 +1409,31 @@ export class HjBleCentral {
 
   // ---------------- 发送 ----------------
 
-  /** 发送 V1 0x67 帧（写 0xFF04，带响应） */
-  async writeFrame(bytes: Uint8Array): Promise<void> {
-    const char: ble.BLECharacteristic | undefined = this.cmdChar;
+  /** 发送 V1 0x67 帧（写 0xFF02，带响应；z1/ade.java:38/147-149）。返回是否写入成功 */
+  async writeFrame(bytes: Uint8Array): Promise<boolean> {
+    const char: ble.BLECharacteristic | undefined = this.v1WriteChar;
     if (char === undefined) {
-      this.emitError('未找到命令特征值（0xFF04），无法下发');
-      return;
+      this.emitError('未找到 V1 写特征值（0xFF02），无法下发');
+      return false;
     }
-    await this.writeRaw(char, bytes);
+    return await this.writeRaw(char, bytes);
   }
 
   /**
-   * 写特征值。默认 **带响应**（WRITE），对应源实现 setWriteType(2)=WRITE_TYPE_DEFAULT；
-   * 仅高频数据流才使用 no-response。
+   * 写特征值（串行队列 + 5s 超时）。默认 **带响应**（WRITE），对应源实现 setWriteType(2)=WRITE_TYPE_DEFAULT；
+   * 仅高频数据流才使用 no-response。返回是否写入成功。
    */
   async writeRaw(char: ble.BLECharacteristic | undefined, bytes: Uint8Array,
-    noResponse: boolean = false): Promise<void> {
+    noResponse: boolean = false): Promise<boolean> {
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt === undefined || char === undefined) {
-      return;
+      return false;
     }
+    return await this.enqueueGatt((): Promise<boolean> => this.doWriteRaw(gatt, char, bytes, noResponse));
+  }
+
+  private async doWriteRaw(gatt: ble.GattClientDevice, char: ble.BLECharacteristic, bytes: Uint8Array,
+    noResponse: boolean): Promise<boolean> {
     try {
       const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       const target: ble.BLECharacteristic = {
@@ -1173,9 +1443,17 @@ export class HjBleCentral {
         descriptors: char.descriptors
       };
       const type: ble.GattWriteType = noResponse ? ble.GattWriteType.WRITE_NO_RESPONSE : ble.GattWriteType.WRITE;
-      await gatt.writeCharacteristicValue(target, type);
+      const written: Promise<boolean> =
+        gatt.writeCharacteristicValue(target, type).then((): boolean => true);
+      const ok: boolean = await this.withTimeout<boolean>(written, HjBleCentral.GATT_TIMEOUT_MS, false);
+      if (!ok) {
+        AppLog.warn('ble', `写 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
+        this.emitError(`写入超时（${HjBleCentral.GATT_TIMEOUT_MS / 1000} 秒），请检查连接后重试`);
+      }
+      return ok;
     } catch (e) {
       this.emitError(HjBleCentral.describeBleError(e as Object, '写入'));
+      return false;
     }
   }
 
@@ -1184,27 +1462,47 @@ export class HjBleCentral {
     if (gatt === undefined || char === undefined) {
       return;
     }
+    await this.enqueueGatt((): Promise<void> => this.doReadChar(gatt, char));
+  }
+
+  private async doReadChar(gatt: ble.GattClientDevice, char: ble.BLECharacteristic): Promise<void> {
     try {
-      const result: ble.BLECharacteristic = await gatt.readCharacteristicValue(char);
+      const result: ble.BLECharacteristic | undefined = await this.withTimeout<ble.BLECharacteristic | undefined>(
+        gatt.readCharacteristicValue(char), HjBleCentral.GATT_TIMEOUT_MS, undefined);
+      if (result === undefined) {
+        AppLog.warn('ble', `读 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
+        this.emitError(`读取超时(${char.characteristicUuid})`);
+        return;
+      }
       this.handleCharacteristicChange(result);
     } catch (e) {
+      AppLog.warn('ble', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
       this.emitError(`读取失败(${char.characteristicUuid})`);
     }
   }
 
-  /** 切换连接方式（BLE / HID）：V1 走命令帧 221，V2 走 0xFFF6 16 字节写 */
-  async setConnectType(type: number): Promise<void> {
+  /**
+   * 切换连接方式（0=HID 普通键鼠，1=CONFIG 配置模式）：V1 走命令帧 221（写 0xFF02），V2 走 0xFFF6 16 字节写。
+   * 返回是否写入成功；成功后按 Android d.java:513-515/608-614 记录当前值到设备画像（供快照显示）。
+   */
+  async setConnectType(type: number): Promise<boolean> {
+    let ok: boolean = false;
     if (this.gen === HjProtoGen.V2) {
       if (this.v2ConnTypeChar === undefined) {
         this.emitError('V2 设备缺少 0xFFF6 特征值，无法切换连接方式');
-        return;
+        return false;
       }
       const payload: Uint8Array = new Uint8Array(16);
       payload[0] = type & 0xFF;
-      await this.writeRaw(this.v2ConnTypeChar, payload);
-      return;
+      ok = await this.writeRaw(this.v2ConnTypeChar, payload);
+    } else {
+      ok = await this.writeFrame(HjFrameBuilder.setConnectType(type));
     }
-    await this.writeFrame(HjFrameBuilder.setConnectType(type));
+    if (ok) {
+      this.parser.info.connectType = type & 0xFF;
+      this.emitInfo();
+    }
+    return ok;
   }
 
   /** 请求连接参数（V2 读 0xFFF9，V1 发命令 173） */

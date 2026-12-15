@@ -4,11 +4,15 @@
  *
  * 覆盖：正常解析、紧凑写法、缺字段、坐标越界（含真实历史瑕疵）、宽高比/型号非法、空 JSON、
  *       JSON 语法错误、序列化逐字节往返、键名推导。
+ *
+ * 本轮新增（#9）：custom.d 三段行 `device/title/{json}` 的判别与回写、缺 endX/endY 按 Gson=0、
+ * 缺 type/x/y 与 `XyPresetBridge` 行为/文案完全一致、多行 `.d` 选行（`fromDotTextAt`）、`ratioOfScreen`。
  */
 import { resourceManager } from '@kit.LocalizationKit';
 import { MappingConst, MappingKey, MappingPreset, PresetParseResult } from './MappingTypes';
 import { PresetCodec } from './PresetCodec';
 import { PresetLibrary, PresetMeta } from './PresetLibrary';
+import { XyBridgeResult, XyPresetBridge } from '../protocol/XyPresetBridge';
 
 export class PresetTestItem {
   name: string = '';
@@ -65,6 +69,37 @@ class Fixture {
 
   /** 语法错误的 JSON */
   static readonly BROKEN_JSON: string = '{"keys":[';
+
+  /**
+   * custom.d 三段行（device/title/{json}，z=true；没有比例段）。
+   * JSON 用原版落盘形状（attribute.onDown + id + keyCode），以便逐字节验证回写。
+   */
+  static readonly CUSTOM_3SEG_LINE: string =
+    '3/我的预设/{"keys":[{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":10,"y":20}},' +
+      '"id":1,"keyCode":25}]}';
+
+  /** 缺 endX/endY 的 type10 键（Gson 语义应为 0，而不是编辑器哨兵 -101） */
+  static readonly NO_END_JSON: string =
+    '{"keys":[{"keyCode":110,"type":10,"x":1,"y":2}]}';
+
+  /** 缺 y 的键（用于两解析器一致性对比） */
+  static readonly MISS_X_JSON: string =
+    '{"keys":[{"id":1,"keyCode":25,"type":1,"x":405}]}';
+
+  /** 缺 type 的键 */
+  static readonly MISS_TYPE_JSON: string =
+    '{"keys":[{"x":1,"y":2}]}';
+
+  /** 多行 .d：3/16:9（x=1）与 6/18:9（x=7） */
+  static readonly MULTI_DOT: string =
+    '3/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":1,"y":2}]}' + '\r\n' +
+    '6/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":7,"y":8}]}' + '\r\n';
+
+  /** 多行：custom 三行（device=6，x=9）+ default 行 */
+  static readonly MULTI_DOT_CUSTOM: string =
+    '6/我的预设/{"keys":[{"keyCode":25,"type":1,"x":9,"y":9}]}' + '\r\n' +
+    '3/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":1,"y":2}]}' + '\r\n' +
+    '6/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":7,"y":8}]}' + '\r\n';
 }
 
 export function runPresetSelfTest(): Array<PresetTestItem> {
@@ -134,6 +169,85 @@ export function runPresetSelfTest(): Array<PresetTestItem> {
       `warnings=${overflow.warnings.length >= 1 ? '≥1' : '0'}`,
     overflowOk);
 
+  // ---- 6. custom.d 三段行（device/title/{json}）判别与回写 ----
+  const custom3: PresetParseResult = PresetCodec.parseFileText(Fixture.CUSTOM_3SEG_LINE);
+  equalCheck(items, 'custom.d 三段行：device/title 解析、ratio 空、hasRatio=false',
+    'ok=true, 3/我的预设/""/false',
+    `ok=${custom3.ok}, ${custom3.preset.device}/${custom3.preset.title}/"${custom3.preset.ratio}"/` +
+      `${custom3.preset.hasRatio}`,
+    custom3.ok && custom3.preset.device === 3 && custom3.preset.title === '我的预设' &&
+      custom3.preset.ratio === '' && custom3.preset.hasRatio === false);
+  equal(items, 'custom.d 三段行回写仍为三段（逐字节往返）', Fixture.CUSTOM_3SEG_LINE,
+    PresetCodec.serialize(custom3.preset));
+  // 4 段仍按 4 段解析（既有真实样本）
+  equal(items, '4 段行 hasRatio=true 且回写逐字节一致', Fixture.PUBGM_LINE, roundTrip);
+
+  // ---- 7. 缺省值对齐 Gson：endX/endY 缺省 0（不是 -101）；两个解析器一致 ----
+  const noEndP: PresetParseResult = PresetCodec.parseJsonString('', Fixture.NO_END_JSON);
+  const noEndKey: MappingKey | null = noEndP.preset.keys.length > 0 ? noEndP.preset.keys[0] : null;
+  equalCheck(items, '缺 endX/endY → Gson 默认 0（PresetCodec）', 'ok=true, endX/endY=0/0',
+    `ok=${noEndP.ok}, endX/endY=${noEndKey === null ? '-' : endSig(noEndKey)}`,
+    noEndP.ok && noEndKey !== null && endSig(noEndKey) === '0/0');
+  const noEndB: XyBridgeResult = XyPresetBridge.fromJsonText(Fixture.NO_END_JSON, 1, 1);
+  equalCheck(items, '缺 endX/endY → Gson 默认 0（XyPresetBridge，与 PresetCodec 一致）', 'ok=true, endX/endY=0/0',
+    `ok=${noEndB.ok}, endX/endY=${noEndB.cfg.keys.length > 0 ?
+      `${noEndB.cfg.keys[0].endX}/${noEndB.cfg.keys[0].endY}` : '-'}`,
+    noEndB.ok && noEndB.cfg.keys.length === 1 && noEndB.cfg.keys[0].endX === 0 &&
+      noEndB.cfg.keys[0].endY === 0);
+
+  // ---- 8. 缺 type/x/y 的严格度与文案：PresetCodec 与 XyPresetBridge 必须完全一致 ----
+  const missXP: PresetParseResult = PresetCodec.parseJsonString('', Fixture.MISS_X_JSON);
+  const missXB: XyBridgeResult = XyPresetBridge.fromJsonText(Fixture.MISS_X_JSON, 1, 1);
+  equalCheck(items, '缺 y：两解析器都拒收且错误文案一致（keys[0] 缺少字段 y）', 'keys[0] 缺少字段 y | 同',
+    `${missXP.error} | ${missXB.error}`,
+    !missXP.ok && !missXB.ok && missXP.error === 'keys[0] 缺少字段 y' &&
+      missXP.error === missXB.error);
+  const missTP: PresetParseResult = PresetCodec.parseJsonString('', Fixture.MISS_TYPE_JSON);
+  const missTB: XyBridgeResult = XyPresetBridge.fromJsonText(Fixture.MISS_TYPE_JSON, 1, 1);
+  equalCheck(items, '缺 type：两解析器都拒收且错误文案一致（keys[0] 缺少字段 type）', 'keys[0] 缺少字段 type | 同',
+    `${missTP.error} | ${missTB.error}`,
+    !missTP.ok && !missTB.ok && missTP.error === 'keys[0] 缺少字段 type' &&
+      missTP.error === missTB.error);
+
+  // ---- 9. 多行 .d 选行（aky.java:106-153）与 ratioOfScreen（aky.java:124-129） ----
+  const pick6: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(Fixture.MULTI_DOT, 6, '18:9', 1, 1);
+  equalCheck(items, '多行选行：device=6 + 18:9 → 6/18:9 行（x=7，title=全面屏）', 'x=7, title=官方预设-全面屏手机',
+    `x=${pick6.ok && pick6.cfg.keys.length > 0 ? pick6.cfg.keys[0].x : '-'}, title=${pick6.presetTitle}`,
+    pick6.ok && pick6.cfg.keys.length === 1 && pick6.cfg.keys[0].x === 7 &&
+      pick6.presetTitle === '官方预设-全面屏手机' && pick6.presetRatio === '18:9');
+  const pick3: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(Fixture.MULTI_DOT, 3, '16:9', 1, 1);
+  equalCheck(items, '多行选行：device=3 + 16:9 → 3/16:9 行（x=1）', 'x=1',
+    `x=${pick3.ok && pick3.cfg.keys.length > 0 ? pick3.cfg.keys[0].x : '-'}`,
+    pick3.ok && pick3.cfg.keys.length === 1 && pick3.cfg.keys[0].x === 1);
+  const pickFallback: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(Fixture.MULTI_DOT, 6, '16:9', 1, 1);
+  equalCheck(items, '多行选行：16:9 只有 device=3 行 → 无 device=6 时降级首行（x=1）', 'x=1',
+    `x=${pickFallback.ok && pickFallback.cfg.keys.length > 0 ? pickFallback.cfg.keys[0].x : '-'}`,
+    pickFallback.ok && pickFallback.cfg.keys.length === 1 && pickFallback.cfg.keys[0].x === 1);
+  const pickCustom: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(Fixture.MULTI_DOT_CUSTOM, 6, '16:9', 1, 1);
+  equalCheck(items, '多行选行：custom 三段行优先（device=6 命中 x=9）', 'x=9, title=我的预设',
+    `x=${pickCustom.ok && pickCustom.cfg.keys.length > 0 ? pickCustom.cfg.keys[0].x : '-'}, ` +
+      `title=${pickCustom.presetTitle}`,
+    pickCustom.ok && pickCustom.cfg.keys.length === 1 && pickCustom.cfg.keys[0].x === 9 &&
+      pickCustom.presetTitle === '我的预设');
+  const customOnly: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(Fixture.CUSTOM_3SEG_LINE, 3, '16:9', 1, 1);
+  equalCheck(items, '仅 custom 三段行也可被选行加载（ratio 参数无匹配行不受影响）', 'ok=true, x=10',
+    `ok=${customOnly.ok}, x=${customOnly.ok && customOnly.cfg.keys.length > 0 ?
+      customOnly.cfg.keys[0].x : '-'}`,
+    customOnly.ok && customOnly.cfg.keys.length === 1 && customOnly.cfg.keys[0].x === 10);
+  equal(items, 'ratioOfScreen：1.9→16:9 / 2.0→18:9 / 2.1→19.5:9 / 2.166→19.5:9',
+    '16:9|16:9|18:9|19.5:9|19.5:9', [
+      XyPresetBridge.ratioOfScreen(1920, 1080),
+      XyPresetBridge.ratioOfScreen(2052, 1080),
+      XyPresetBridge.ratioOfScreen(2160, 1080),
+      XyPresetBridge.ratioOfScreen(2268, 1080),
+      XyPresetBridge.ratioOfScreen(2340, 1080)
+    ].join('|'));
+
   return items;
 }
 
@@ -179,25 +293,44 @@ function signature(keys: Array<MappingKey>): string {
   return s;
 }
 
-/** 从 extra 里取第二点 endX（extra 缺失/损坏时返回哨兵 -101） */
+/** 从 extra 里取第二点 endX（extra 缺失/损坏时返回 Gson 默认值 0，不是哨兵 -101） */
 function endXOf(k: MappingKey): number {
   if (k.extra.length === 0) {
-    return MappingConst.END_X_SINGLE_POINT;
+    return MappingConst.END_X_DEFAULT;
   }
   try {
     const extra: Record<string, Object> = JSON.parse(k.extra) as Record<string, Object>;
     const attr: Record<string, Object> = extra['attribute'] as Record<string, Object>;
     if (attr === undefined || attr === null) {
-      return MappingConst.END_X_SINGLE_POINT;
+      return MappingConst.END_X_DEFAULT;
     }
     const down: Record<string, Object> = attr['onDown'] as Record<string, Object>;
     if (down === undefined || down === null) {
-      return MappingConst.END_X_SINGLE_POINT;
+      return MappingConst.END_X_DEFAULT;
     }
     const v: Object = down['endX'];
-    return typeof v === 'number' ? v as number : MappingConst.END_X_SINGLE_POINT;
+    return typeof v === 'number' ? v as number : MappingConst.END_X_DEFAULT;
   } catch (e) {
-    return MappingConst.END_X_SINGLE_POINT;
+    return MappingConst.END_X_DEFAULT;
+  }
+}
+
+/** 从 extra 里读 `endX/endY` 签名（缺字段按 Gson 默认 0） */
+function endSig(k: MappingKey): string {
+  if (k.extra.length === 0) {
+    return '0/0';
+  }
+  try {
+    const extra: Record<string, Object> = JSON.parse(k.extra) as Record<string, Object>;
+    const attr: Record<string, Object> = extra['attribute'] as Record<string, Object>;
+    const down: Record<string, Object> = attr['onDown'] as Record<string, Object>;
+    const ex: Object = down['endX'];
+    const ey: Object = down['endY'];
+    const exN: number = typeof ex === 'number' ? ex as number : 0;
+    const eyN: number = typeof ey === 'number' ? ey as number : 0;
+    return `${exN}/${eyN}`;
+  } catch (e) {
+    return 'err';
   }
 }
 

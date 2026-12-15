@@ -31,6 +31,12 @@ export class MappingConst {
   static readonly END_X_SINGLE_POINT: number = -101;
   /** 「type=11 扫射键按 r 画圆」哨兵（同上 :386-391） */
   static readonly END_X_FIRE_CIRCLE: number = -100;
+  /**
+   * `endX/endY` 缺省值：Gson 反序列化缺字段给 0（`EventAttribute` 的 int 字段默认值），
+   * **不是**编辑器哨兵 -101（-101 是编辑器保存单点控件时主动写的值）。
+   * PresetCodec 与 XyPresetBridge 两处统一按 0 处理。
+   */
+  static readonly END_X_DEFAULT: number = 0;
   static readonly END_Y_DEFAULT: number = 0;
 
   /** keyRaw = 0 约定为「未绑定任何设备键」 */
@@ -54,7 +60,10 @@ export enum MappingKeyType {
   MOBA_CUSTOM_MOUSE = 6,
   /** 连续点击（菜单 6 / 23） */
   AUTO_CLICK = 7,
-  /** 分身触点集合（菜单 3 / 24），纯绘制数据 */
+  /**
+   * 分身模式（菜单 3 / 24；`DragViewConfigKeyDivideUtman` 写 8）。触点集合在 `attribute.points`，
+   * 纯绘制数据；官方中文名按 `acj.b(ctx, acj.c(3))` = 分身模式（`acj.c(3)` 在 Utman 下映射到菜单 24）。
+   */
   MUTIPOINT = 8,
   /** 死常量，无面板写入 */
   FUNCTION = 9,
@@ -120,6 +129,12 @@ export class MappingPreset {
   keys: Array<MappingKey> = [];
   /** 原始 JSON 文本（无损；serialize 会以它为底板保留 direction / mouse 等非键位控件） */
   rawJson: string = '';
+  /**
+   * 行前缀是否带比例段：true = 4 段 `device/ratio/title/{json}`（default.d）；
+   * false = 3 段 `device/title/{json}`（custom.d，`ParamsFileBean.fromFileString z=true`，此时 `ratio` 为空串）。
+   * serialize 按它决定回写 3 段还是 4 段。
+   */
+  hasRatio: boolean = true;
 }
 
 /** 解析结果 */

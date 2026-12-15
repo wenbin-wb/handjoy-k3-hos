@@ -18,11 +18,14 @@
  * 5. 校验用例（坐标/半径/类型/freq/points/macroId/uid/槽位/空映射）（第 5 组）；
  * 6. summary 口径（第 6 组）；
  * 7. `EditStore` 的 JSON 文本往返 + 版本号 + 文件名安全过滤（第 7 组）。
+ * 8. 本轮新增（#3/#5/#8/#9/#12）：typeName 权威名称字面期望、设备画像（firmware）往返、
+ *    `fromPresetText(deviceType, ratio)` 选行回填、回显字段 `fromXy→toXy→encode` 逐字节相等、
+ *    `EditStore` 新字段持久化与旧存档默认值/legacy support 迁移。
  *
  * 说明：`EditStore` 的**真实文件读写**需要 `context.filesDir`（本函数没有 Context，故不在自检内做文件 IO）；
  * 这里验证的是它对外暴露的纯函数部分（`toJsonText`/`fromJsonText`/`isValidName`），文件 IO 由设备侧联调覆盖。
  */
-import { XyConfig, XyDirection, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
+import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
 import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
 import { EditControl, EditMapping } from './EditModel';
 import { EditCodec, EditConst } from './EditCodec';
@@ -120,10 +123,13 @@ function pointsSig(pts: Array<XyPoint>): string {
   return out.join(';');
 }
 
-/** 单控件「值签名」（**不含 uid**：契约允许往返后 uid 按序号重新生成） */
+/** 单控件「值签名」（**不含 uid**：契约允许往返后 uid 按序号重新生成；含 #3 回显字段与 type20 support） */
 function controlValueSig(c: EditControl): string {
   return `t${c.type}/k${c.keyRaw}/${c.x},${c.y}/${c.endX},${c.endY}/r${c.r}/f${c.freq}` +
-    `/u${c.upmouse}/mc${c.mobaController}/sk${c.switchKey}/mi${c.macroId}/pts${pointsSig(c.points)}`;
+    `/u${c.upmouse}/mc${c.mobaController}/sk${c.switchKey}/mi${c.macroId}/pts${pointsSig(c.points)}` +
+    `/fnr${c.forceNoRepeat}/pr${c.periodRaw}/mxi${c.macroIndex}/mv${c.macroValid}` +
+    `/skd${c.switchKeyDevice}/skm${c.switchKeyMouseForm}/hrd${c.hasRDevice}/rd${c.rDevice}` +
+    `/sup${c.support1},${c.support2},${c.support3},${c.support4}`;
 }
 
 /** 单控件「全签名」（含 uid 与 label，供落盘往返用） */
@@ -136,7 +142,7 @@ function directionSig(d: XyDirection | null): string {
     return 'null';
   }
   return `u${d.up}/r${d.right}/d${d.down}/l${d.left}/c${d.centerX},${d.centerY}` +
-    `/r${d.r}/walk${d.walkOn},${d.walkKey}`;
+    `/r${d.r}/walk${d.walkOn},${d.walkKey}/hrd${d.hasRDevice ? '1' : '0'}/rd${d.rDevice}`;
 }
 
 function mouseSig(m: XyMouse | null): string {
@@ -153,9 +159,19 @@ function motionsSig(list: Array<XyMotion>): string {
   const out: Array<string> = [];
   for (let i = 0; i < list.length; i++) {
     const m: XyMotion = list[i];
-    out.push(`id${m.motionId}/c${m.centerX},${m.centerY}/r${m.r}/lock${m.lockRun}`);
+    out.push(`id${m.motionId}/c${m.centerX},${m.centerY}/r${m.r}/lock${m.lockRun}` +
+      `/hrd${m.hasRDevice ? '1' : '0'}/rd${m.rDevice}`);
   }
   return out.join(';');
+}
+
+function bytesHex(bytes: Uint8Array): string {
+  let out: string = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const v: number = bytes[i];
+    out += (i > 0 ? ' ' : '') + (v < 16 ? '0' : '') + v.toString(16).toUpperCase();
+  }
+  return out;
 }
 
 function supportSig(s: Uint8Array): string {
@@ -170,7 +186,8 @@ function supportSig(s: Uint8Array): string {
 function roundTripLines(m: EditMapping): Array<string> {
   const lines: Array<string> = [];
   lines.push(`header slot=${m.slot} gameId=${m.gameId} repeatSwitch=${m.repeatSwitch}` +
-    ` deviceType=${m.deviceType} support=${supportSig(m.support)}`);
+    ` deviceType=${m.deviceType} firmware=${m.firmwareMajor}.${m.firmwareMinor}.${m.firmwareGit}` +
+    `/${m.strategyCode} support=${supportSig(m.support)}`);
   lines.push(`direction ${directionSig(m.direction)}`);
   lines.push(`mouse ${mouseSig(m.mouse)}`);
   lines.push(`motions ${motionsSig(m.motions)}`);
@@ -293,8 +310,9 @@ export function runEditSelfTest(): Array<EditTestItem> {
         `${all.controls[6].upmouse}|${all.controls[7].freq}/${all.controls[7].switchKey}|` +
         `${all.controls[8].macroId}`);
     expect(items, 'type20 → support 4 字节', '1,2,3,4', supportSig(all.support));
-    expect(items, '9 类型样本：label 取自官方中文名',
-      '普通点击|MOBA模式|连续点击|分身触点|一键两击|吃鸡视角|按下点击|辅助射击|按键宏',
+    // Java 权威名称 acj.b(ctx, acj.c(menu))：type8→分身模式、type10→按下抬起点击（不再用实现自身输出当期望）
+    expect(items, '9 类型样本：label 取 Java 权威中文名（type8=分身模式、type10=按下抬起点击）',
+      '普通点击|MOBA模式|连续点击|分身模式|按下抬起点击|吃鸡视角|按下点击|辅助射击|按键宏',
       all.controls.map((c: EditControl): string => c.label).join('|'));
   } else {
     check(items, '9 类型样本可解析', '9 控件', `${all.controls.length} 控件`, false);
@@ -310,8 +328,8 @@ export function runEditSelfTest(): Array<EditTestItem> {
   // ══════════════ 3. direction / mouse / motions 三个特殊控件 ══════════════
   // pubgm 源 JSON：direction.attribute radius=100 centerX=918 centerY=2376，上下左右=94/108/109/107，
   // walk_on=1 keycode_walk=0；mouse.attribute centerX=3240 centerY=1341 moveSpeed 缺省 0
-  expect(items, '方向盘的读（pubgm：上右下左/圆心/r/walkOn/walkKey）',
-    'u94/r109/d108/l107/c918,2376/r100/walk1,0', directionSig(pubgm.direction));
+  expect(items, '方向盘的读（pubgm：上右下左/圆心/r/walkOn/walkKey/无设备回显）',
+    'u94/r109/d108/l107/c918,2376/r100/walk1,0/hrd0/rd0', directionSig(pubgm.direction));
   expect(items, '鼠标的读（pubgm：圆心/灵敏度）', '3240/1341/0',
     pubgm.mouse === null ? 'null' : `${pubgm.mouse.centerX}/${pubgm.mouse.centerY}/${pubgm.mouse.moveSpeed}`);
   // 预设键不带 r（px 域 0），半径只出现在方向盘上；此处断言 toXy 把它原样交给编码器（不乘 3240/1080）
@@ -489,6 +507,207 @@ export function runEditSelfTest(): Array<EditTestItem> {
       `${XiaoyaoCodec.rScaled(pxR, SCREEN_MIN)}`);
   expect(items, '坐标口径：设计坐标原样进 XyKey（2880,1620 不换算）',
     '2880,1620', pxCfg.keys.length === 1 ? `${pxCfg.keys[0].x},${pxCfg.keys[0].y}` : 'none');
+
+  // ══════════════ 10. typeName 对齐 Java acj.b(ctx, acj.c(menu))（#9） ══════════════
+  // 字面期望由 Java 侧推导（DragViewConfigContainer.f() 的 type→菜单 + acj.c + acj.b 资源），
+  // 不再拿 typeName() 自己的输出当期望。
+  const typeList: Array<number> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+  expect(items, 'typeName(1..23) 字面期望（type8→分身模式、type10→按下抬起点击、type19→分身连续连击）',
+    '普通点击|移动模式|MOBA模式|MOBA模式|MOBA模式|MOBA模式|连续点击|分身模式|普通点击|按下抬起点击|' +
+      '扫射模式|视觉模式|吃鸡视角|重置映射|鼠标开关|手势模拟|按下点击|模式切换|分身连续连击|' +
+      '辅助射击|辅助射击|辅助射击|按键宏',
+    typeList.map((t: number): string => EditCodec.typeName(t)).join('|'));
+  expect(items, 'typeName 边界：1001..1003→组合键，1004/未知→未知控件',
+    '组合键|组合键|组合键|未知控件|未知控件',
+    [1001, 1002, 1003, 1004, 99].map((t: number): string => EditCodec.typeName(t)).join('|'));
+
+  // ══════════════ 11. #5 设备画像（firmware/strategy/deviceType）往返 ══════════════
+  const profMap: EditMapping = EditCodec.blank();
+  profMap.deviceType = 3;
+  profMap.firmwareMajor = 8;
+  profMap.firmwareMinor = 5;
+  profMap.firmwareGit = 898;
+  profMap.strategyCode = 0;
+  const profCfg: XyConfig = EditCodec.toXy(profMap, SCREEN_MIN);
+  expect(items, 'toXy 把 EditMapping 的 deviceType/firmware/strategy 写进 XyDeviceProfile',
+    '3/8.5.898/0', `${profCfg.device.deviceType}/${profCfg.device.versionMajor}.` +
+      `${profCfg.device.versionMinor}.${profCfg.device.versionGit}/${profCfg.device.strategyCode}`);
+  const profBack: EditMapping = EditCodec.fromXy(profCfg, SCREEN_MIN);
+  expect(items, 'fromXy 从 cfg.device 回填 deviceType/firmware/strategy',
+    '3/8.5.898/0', `${profBack.deviceType}/${profBack.firmwareMajor}.` +
+      `${profBack.firmwareMinor}.${profBack.firmwareGit}/${profBack.strategyCode}`);
+  expect(items, 'EditMapping 默认画像 8/5/884/0 与 XyPresetBridge.defaultProfile() 一致',
+    '8.5.884/0|8.5.884/0',
+    `${EditCodec.blank().firmwareMajor}.${EditCodec.blank().firmwareMinor}.${EditCodec.blank().firmwareGit}/` +
+      `${EditCodec.blank().strategyCode}|8.5.884/0`);
+
+  // ══════════════ 12. #9 fromPresetText 可选 deviceType/ratio + 选行标题/比例回填 ══════════════
+  const multiDot: string =
+    '3/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":1,"y":2}]}' + '\r\n' +
+    '6/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":3,"y":4}]}' + '\r\n' +
+    '3/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":5,"y":6}]}' + '\r\n';
+  const pick3: EditMapping = EditCodec.fromPresetText(multiDot, 5, 2, 3, '16:9');
+  expect(items, 'fromPresetText(deviceType=3, ratio=16:9)：选 3/16:9 行并回填 title/ratio/deviceType',
+    '官方预设/16:9/3/1|x=1',
+    `${pick3.title}/${pick3.ratio}/${pick3.deviceType}/${pick3.controls.length}|` +
+      `x=${pick3.controls.length === 1 ? pick3.controls[0].x : -1}`);
+  const pick6: EditMapping = EditCodec.fromPresetText(multiDot, 5, 2, 6, '16:9');
+  expect(items, 'fromPresetText(deviceType=6, ratio=16:9)：选 6/16:9 行（x=3）',
+    '官方预设/16:9/6|3',
+    `${pick6.title}/${pick6.ratio}/${pick6.deviceType}|` +
+      `${pick6.controls.length === 1 ? pick6.controls[0].x : -1}`);
+  const pick18: EditMapping = EditCodec.fromPresetText(multiDot, 5, 2, 3, '18:9');
+  expect(items, 'fromPresetText(deviceType=3, ratio=18:9)：选全面屏行并回填标题/比例',
+    '官方预设-全面屏手机/18:9|5',
+    `${pick18.title}/${pick18.ratio}|${pick18.controls.length === 1 ? pick18.controls[0].x : -1}`);
+  // 3 段 custom 行没有比例：ratio 回落到调用方传入值；标题来自选中行
+  const pickCustom: EditMapping = EditCodec.fromPresetText(
+    '6/我的预设/{"keys":[{"keyCode":25,"type":1,"x":10,"y":20}]}', 1, 1, 6, '18:9');
+  expect(items, 'fromPresetText custom 3 段行：title=我的预设、ratio 用入参 18:9、deviceType=6',
+    '我的预设/18:9/6|10',
+    `${pickCustom.title}/${pickCustom.ratio}/${pickCustom.deviceType}|` +
+      `${pickCustom.controls.length === 1 ? pickCustom.controls[0].x : -1}`);
+  // 旧调用（不传 deviceType/ratio）：取首个非空行
+  const pickLegacy: EditMapping = EditCodec.fromPresetText(multiDot, 5, 2);
+  expect(items, 'fromPresetText 旧调用（无 deviceType/ratio）：取首行（x=1），deviceType 走默认画像 6',
+    '官方预设/16:9/6|1',
+    `${pickLegacy.title}/${pickLegacy.ratio}/${pickLegacy.deviceType}|` +
+      `${pickLegacy.controls.length === 1 ? pickLegacy.controls[0].x : -1}`);
+
+  // ══════════════ 13. #3/#12 回显字段链路：fromXy → toXy → encode 逐字节相等（屏幕短边 1440） ══════════════
+  const echoMin: number = 1440;
+  const echoCfg: XyConfig = new XyConfig();
+  echoCfg.slot = 1;
+  echoCfg.gameId = 3;
+  const echoProf: XyDeviceProfile = new XyDeviceProfile();
+  echoProf.deviceType = 6;
+  echoProf.versionMajor = 8;
+  echoProf.versionMinor = 5;
+  echoProf.versionGit = 884;
+  echoProf.strategyCode = 0;
+  echoCfg.device = echoProf;
+  const eDir: XyDirection = new XyDirection();
+  eDir.up = 94; eDir.right = 109; eDir.down = 108; eDir.left = 107;
+  eDir.centerX = 1098; eDir.centerY = 2376; eDir.r = 115;
+  eDir.walkOn = 1; eDir.walkKey = 94;
+  eDir.hasRDevice = true;
+  eDir.rDevice = 101; // 非整除：101*1440/3240=44.88 → px 往返会变 99
+  echoCfg.direction = eDir;
+  const eMouse: XyMouse = new XyMouse();
+  eMouse.centerX = 3645; eMouse.centerY = 1449; eMouse.moveSpeed = 0;
+  echoCfg.mouse = eMouse;
+  const eMotion: XyMotion = new XyMotion();
+  eMotion.motionId = 1; eMotion.centerX = 1000; eMotion.centerY = 2000; eMotion.r = 100;
+  eMotion.lockRun = 94;
+  eMotion.hasRDevice = true;
+  eMotion.rDevice = 103;
+  echoCfg.motions = [eMotion];
+  const eK20: XyKey = new XyKey();
+  eK20.type = XyOp.TYPE_FIREKEY_SUPPORT; eK20.keyCode = 25; eK20.x = 800; eK20.y = 800;
+  eK20.freq = 1; eK20.forceNoRepeat = true; eK20.switchKey = 34; // EX1：k 表查不到 → 靠回显字节
+  eK20.support1 = 3; eK20.support2 = 4; eK20.support3 = 5; eK20.support4 = 6;
+  const eK7: XyKey = new XyKey();
+  eK7.type = XyOp.TYPE_AUTO_CLICK; eK7.keyCode = 110; eK7.x = 820; eK7.y = 820; eK7.periodRaw = 99;
+  const eK23: XyKey = new XyKey();
+  eK23.type = XyOp.TYPE_MACRO_UTMAN; eK23.keyCode = 110; eK23.x = 830; eK23.y = 830; eK23.macroIndex = 0;
+  const eK3: XyKey = new XyKey();
+  eK3.type = XyOp.TYPE_MOBA_NORMAL; eK3.keyCode = 110; eK3.x = 840; eK3.y = 840;
+  eK3.mobaController = 1; eK3.hasRDevice = true; eK3.rDevice = 101;
+  echoCfg.keys = [eK20, eK7, eK23, eK3];
+  const echoOrigBytes: Uint8Array = XiaoyaoCodec.encode(echoCfg, echoMin);
+  const echoMap: EditMapping = EditCodec.fromXy(echoCfg, echoMin);
+  expect(items, 'fromXy 把回显字段承载到 EditControl（type20 fnr/sk/support、type7 periodRaw、type23 macroIndex、type3 rDevice）',
+    'true/34/-1/false/3,4,5,6|99|0|true/101/44',
+    `${echoMap.controls[0].forceNoRepeat}/${echoMap.controls[0].switchKey}/` +
+      `${echoMap.controls[0].switchKeyDevice}/${echoMap.controls[0].switchKeyMouseForm}/` +
+      `${echoMap.controls[0].support1},${echoMap.controls[0].support2},` +
+      `${echoMap.controls[0].support3},${echoMap.controls[0].support4}|` +
+      `${echoMap.controls[1].periodRaw}|${echoMap.controls[2].macroIndex}|` +
+      `${echoMap.controls[3].hasRDevice}/${echoMap.controls[3].rDevice}/${echoMap.controls[3].r}`);
+  expect(items, 'fromXy 保留 direction/motion 的 hasRDevice/rDevice（101/103）',
+    'true/101|true/103',
+    `${echoMap.direction === null ? '-' : `${echoMap.direction.hasRDevice}/${echoMap.direction.rDevice}`}|` +
+      `${echoMap.motions.length === 1 ? `${echoMap.motions[0].hasRDevice}/${echoMap.motions[0].rDevice}` : '-'}`);
+  const echoMapBack: XyConfig = EditCodec.toXy(echoMap, echoMin);
+  expect(items, 'toXy 透传 direction/motion/key 回显与 support1..4',
+    'true/101|true/103|true/101|3,4,5,6',
+    `${echoMapBack.direction === null ? '-' : `${echoMapBack.direction.hasRDevice}/${echoMapBack.direction.rDevice}`}|` +
+      `${echoMapBack.motions.length === 1 ? `${echoMapBack.motions[0].hasRDevice}/${echoMapBack.motions[0].rDevice}` : '-'}|` +
+      `${echoMapBack.keys.length === 4 ? `${echoMapBack.keys[3].hasRDevice}/${echoMapBack.keys[3].rDevice}` : '-'}|` +
+      `${echoMapBack.support[0]},${echoMapBack.support[1]},${echoMapBack.support[2]},${echoMapBack.support[3]}`);
+  const echoBackBytes: Uint8Array = XiaoyaoCodec.encode(echoMapBack, echoMin);
+  expect(items, '回显链路逐字节：encode(cfg,1440) == encode(toXy(fromXy(cfg,1440),1440),1440)',
+    bytesHex(echoOrigBytes), bytesHex(echoBackBytes));
+  expect(items, 'toXy 保留 profile 画像（6/8.5.884/0）', '6/8.5.884/0',
+    `${echoMapBack.device.deviceType}/${echoMapBack.device.versionMajor}.` +
+      `${echoMapBack.device.versionMinor}.${echoMapBack.device.versionGit}/${echoMapBack.device.strategyCode}`);
+
+  // ══════════════ 14. EditStore 新字段持久化 + 旧存档兼容（#3/#5） ══════════════
+  const echoJson: string = EditStore.toJsonText('回显样本', echoMap);
+  const echoLoaded: EditMapping | null = EditStore.fromJsonText(echoJson);
+  const echoDiff: string = echoLoaded === null ? '解析失败' : diffLines(storeLines(echoMap), storeLines(echoLoaded));
+  check(items, 'EditStore JSON 往返保留回显字段/support/firmware 与 direction/motion rDevice',
+    '逐行一致', echoLoaded === null ? '解析失败' : (echoDiff.length === 0 ? '逐行一致' : echoDiff),
+    echoLoaded !== null && echoDiff.length === 0);
+  // 旧存档（v1 早期）：没有 #3 回显字段/firmware/support1..4 → 用默认值；mapping.support 迁到首个 type20
+  const legacyJson: string =
+    '{"v":1,"name":"old","mapping":{"title":"旧映射","deviceType":3,"gameId":1,"slot":1,"screenMin":1080,' +
+    '"controls":[{"uid":"k1","type":20,"keyRaw":25,"x":10,"y":20,"endX":-101,"endY":0,"r":0,"freq":4,' +
+    '"upmouse":0,"mobaController":0,"switchKey":110,"macroId":0,"points":[],"label":"辅助射击"}],' +
+    '"support":[1,2,3,4]}}';
+  const oldMap: EditMapping | null = EditStore.fromJsonText(legacyJson);
+  let oldSig: string = 'null';
+  if (oldMap !== null) {
+    const oc: EditControl = oldMap.controls[0];
+    oldSig = `${oc.forceNoRepeat}/${oc.periodRaw}/${oc.macroIndex}/${oc.macroValid}/${oc.switchKeyDevice}/` +
+      `${oc.switchKeyMouseForm}/${oc.hasRDevice}/${oc.rDevice}` +
+      `|${oc.support1},${oc.support2},${oc.support3},${oc.support4}` +
+      `|${oldMap.firmwareMajor}.${oldMap.firmwareMinor}.${oldMap.firmwareGit}/${oldMap.strategyCode}` +
+      `|${EditCodec.toXy(oldMap, SCREEN_MIN).support.join(',')}`;
+  }
+  expect(items, '旧存档缺新字段 → 默认值（-1/false/0）+ 旧 support 迁移到首 type20 并推导进 cfg.support',
+    'false/-1/-1/false/-1/false/false/0|1,2,3,4|8.5.884/0|1,2,3,4', oldSig);
+
+  // ══════════════ 15. type23 可保存性语义（与 editor-fix 对齐） ══════════════
+  // 1) 回读解码出的 type23：macroIndex>=0、macroId=0、macroValid=false → 编码器用 macroIndex 原样写回，
+  //    validate 不得再报「缺 macroId」，否则 EditorPage 的 canWrite/confirmWrite 会拒存回读映射。
+  const readbackMap: EditMapping = EditCodec.fromXy(XiaoyaoCodec.decode(
+    XiaoyaoCodec.encode(echoCfg, echoMin)), echoMin);
+  const rbIssues: Array<string> = EditCodec.validate(readbackMap);
+  expect(items, '回读 type23（macroIndex>=0、macroId=0）validate 零问题、可保存可原样写回',
+    '0|0|0',
+    `${rbIssues.length}|${readbackMap.controls[2].macroIndex}|${readbackMap.controls[2].macroId}`);
+  const rbCfg: XyConfig = EditCodec.toXy(readbackMap, echoMin);
+  expect(items, '回读 type23 经 toXy 保留 macroIndex（encode 会写 88 09 00）', '0/true',
+    `${rbCfg.keys[2].macroIndex}/${bytesHex(XiaoyaoCodec.encode(rbCfg, echoMin)).indexOf('88 09 00') >= 0}`);
+  // 2) 预设 type23（macroId>0、无宏库、无回读 macroIndex）：不阻塞保存（避免 #4「整份映射被堵死」），
+  //    但通过 notes() 非阻塞提示「不写 136 记录」。
+  const presetMacroMap: EditMapping = EditCodec.blank();
+  const pmc: EditControl = EditCodec.addControl(presetMacroMap, XyOp.TYPE_MACRO_UTMAN, 100, 100);
+  pmc.macroId = 7;
+  pmc.keyRaw = 110;
+  const pmIssues: Array<string> = EditCodec.validate(presetMacroMap);
+  const pmNotes: Array<string> = EditCodec.notes(presetMacroMap);
+  let pmNoteHit: boolean = false;
+  for (let i = 0; i < pmNotes.length; i++) {
+    if (pmNotes[i].indexOf('不写 136 记录') >= 0) {
+      pmNoteHit = true;
+    }
+  }
+  expect(items, '预设 type23（macroId>0 无宏库）：validate 不阻塞 + notes 提示不写 136 记录',
+    '0|true', `${pmIssues.length}|${pmNoteHit}`);
+  // 3) 空壳 type23（macroId=0 且无宏数据、无回显）：才是阻塞问题
+  const emptyMacroMap: EditMapping = EditCodec.blank();
+  const emc: EditControl = EditCodec.addControl(emptyMacroMap, XyOp.TYPE_MACRO_UTMAN, 100, 100);
+  emc.keyRaw = 110;
+  let emHit: boolean = false;
+  const emIssues: Array<string> = EditCodec.validate(emptyMacroMap);
+  for (let i = 0; i < emIssues.length; i++) {
+    if (emIssues[i].indexOf('缺 macroId') >= 0) {
+      emHit = true;
+    }
+  }
+  expect(items, '空壳 type23（macroId=0 且无宏数据）validate 报「缺 macroId」', 'true', `${emHit}`);
 
   return items;
 }

@@ -64,12 +64,41 @@ export class EditControl {
   points: Array<XyPoint> = [];
   /** 展示名（如「开火」「左摇杆」） */
   label: string = '';
+
+  // ── 设备回读回显字段（#3 往返保真；与 `XyKey` 同名字段一一透传，编码器优先用它们）──
+  /**
+   * type20 强制写 mode16（`acd.java:106-111` 的「不支持 repeatSupport」形态）。
+   * 解码得到，编辑/写回必须原样保留，否则同机型重编码会变字节。
+   */
+  forceNoRepeat: boolean = false;
+  /** 解码回显：原样周期字节（`-1` = 由 freq 换算，`acd.java:236-238`） */
+  periodRaw: number = -1;
+  /** 解码回显：宏槽位下标（`>=0` 时编码直接写该下标，`acd.java:209-213`） */
+  macroIndex: number = -1;
+  /** 宏是否有效（`acv.java:259-265`）：本仓无宏库，false = type23 不占槽、不写 136 记录 */
+  macroValid: boolean = false;
+  /** 解码回显：type20 switchKey 实际写入的设备字节（`-1` = 按 switchKey 查 k 表） */
+  switchKeyDevice: number = -1;
+  /** 解码回显：switchKey 前缀形态为鼠标键（`81 01 k 84`）还是键盘（`84 k 84`） */
+  switchKeyMouseForm: boolean = false;
+  /** 解码回显：半径已是设备单位（短边=3240），编码时直接写 `rDevice`，不再按 px 缩放 */
+  hasRDevice: boolean = false;
+  /** 解码回显：设备单位的半径（`hasRDevice=true` 时编码写它；`r` 仅供 UI 展示） */
+  rDevice: number = 0;
+  /** type20 的 4 字节 support1..4（`KeyBean.attribute.support`；`abw.e()` 取第一个 type20 的这 4 字节） */
+  support1: number = 0;
+  support2: number = 0;
+  support3: number = 0;
+  support4: number = 0;
 }
 
 /**
  * 一份可编辑映射：等价于逍遥模式的一份写入配置（`XyConfig`）+ 编辑器元信息。
- * `direction` / `mouse` / `motions` 是三个特殊控件，直接作为字段持有（与 `XyConfig` 同构），
- * 它们的 `r` 同样是**屏幕像素 px**，`hasRDevice/rDevice` 回显字段一律置 false/0（本层统一 px 域）。
+ * `direction` / `mouse` / `motions` 是三个特殊控件，直接作为字段持有（与 `XyConfig` 同构）。
+ * 半径有两套表达：`r` 是**屏幕像素 px**（UI 拖拽/绘制用）；若来自设备回读，`hasRDevice=true` 且
+ * `rDevice` 是设备单位原值。`fromXy` 同时保留两者，`toXy` 原样透传回 `XyKey/XyDirection/XyMotion`，
+ * 编码器在 `hasRDevice=true` 时直接写 `rDevice`（避免 px→设备单位双向 trunc 漂移）。
+ * **UI 改动半径时必须由调用方清掉 `hasRDevice=false, rDevice=0`**（EditorPage 负责），否则编码仍用旧 rDevice。
  */
 export class EditMapping {
   /** 映射标题（保存/列表展示用；不写设备包 —— 设备包头 32 字节是常量占位） */
@@ -81,6 +110,14 @@ export class EditMapping {
   game: string = '';
   /** 编码目标设备型号（`XyDeviceProfile.deviceType`，K3=6；==4 时编码器不写鼠标段） */
   deviceType: number = 6;
+  /** 编码目标设备固件主版本（`XyDeviceProfile.versionMajor`，默认 8 = 按最新固件能力拼包） */
+  firmwareMajor: number = 8;
+  /** 编码目标设备固件次版本（`XyDeviceProfile.versionMinor`，默认 5） */
+  firmwareMinor: number = 5;
+  /** 编码目标设备固件 git 版本（`XyDeviceProfile.versionGit`，默认 884；真实值由 EditorPage 按连接设备同步） */
+  firmwareGit: number = 884;
+  /** 写入策略码（`XyDeviceProfile.strategyCode`，0=Utman/acv；非 0 会让 `supportRepeatSupport` 直接 false） */
+  strategyCode: number = 0;
   /** 宽高比（`16:9` / `18:9` / `19.5:9`，来自预设行前缀，编辑器筛选/展示用） */
   ratio: string = '16:9';
   /** gameId（包头第 5 字节，0..255） */
@@ -99,7 +136,11 @@ export class EditMapping {
   controls: Array<EditControl> = [];
   /** 全局「连点键」开关（0 在编码器里等价于 171） */
   repeatSwitch: number = 0;
-  /** type20 的 4 字节 support（写尾包 0x2011 用，通常全 0） */
+  /**
+   * 设备回读/桥接的 4 字节 support 回显（写尾包 0x2011 用）。
+   * 权威来源是各控件的 `support1..4`：`EditCodec.toXy` 与 `XiaoyaoCodec.encode` 都按
+   * 「第一个 type20 控件的 support1..4」重新推导（`abw.e():105-114`），本字段仅用于展示/旧存档迁移。
+   */
   support: Uint8Array = new Uint8Array(4);
   /** 最后修改时间（毫秒；`EditStore.save` 会刷新它，`list()` 按其倒序） */
   updatedAt: number = 0;

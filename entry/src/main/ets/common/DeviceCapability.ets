@@ -29,9 +29,16 @@ export class DeviceCapability {
   supportsPadType: boolean = false;
   /** 支持设备内 PUBG 键位槽读写（源：d.java:703-709，仅 King/Kmax 系） */
   supportsKeymapSlot: boolean = false;
+  /**
+   * 支持压枪参数写入 0x2011（仅型号 type∈{3,6}，且需连接代际为 V2）：
+   * DeviceInfoActivity.java:571-584 只有当策略是 adh 时才写 0x2011；
+   * d.java:293-311 中 type 6→adj、type 3→adh，均继承 adh/adl（其它 V2 策略不继承 adh）。
+   * 页面与 BLE 层需再叠加 "V2" 条件（此处只表达型号维度）。
+   */
+  supportsRecoil: boolean = false;
   /** 支持连接参数读写（V1 cmd 173/174，V2 0xFFF9） */
   supportsConnParams: boolean = true;
-  /** 支持连接方式 BLE/HID 切换（cmd 221 / V2 0xFFF6） */
+  /** 支持连接方式 HID(0)/CONFIG(1) 切换（cmd 221 / V2 0xFFF6；默认 CONFIG=1，见 app/b.java:7） */
   supportsConnectType: boolean = true;
   /** 支持读取固件信息（cmd 220 / V2 0xFFF5） */
   supportsFirmwareInfo: boolean = true;
@@ -54,6 +61,7 @@ export class DeviceCapabilities {
     cap.v2Capable = tmaxFamily || kingFamily;
     cap.supportsPadType = tmaxFamily;
     cap.supportsKeymapSlot = kingFamily;
+    cap.supportsRecoil = kingFamily;
     if (!cap.recognized) {
       cap.label = HjDeviceName.looksLikeHj(model.name) ? 'HandJoy 未识别型号' : '未知设备';
       cap.note = '广播名不在已知型号表，将按连接后探测到的服务自动选择协议；可用「输入测试」的原始帧日志补齐型号。';

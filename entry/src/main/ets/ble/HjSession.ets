@@ -5,7 +5,8 @@
 import { HjBleCentral, HjBleHooks, HjProtoGen, HjScanItem, XyStatus } from './HjBleCentral';
 import { HjDeviceInfo, HjEventKind, HjFrame, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
-import { HjDeviceName, HjModelInfo } from '../common/HjConst';
+import { HjConnectType, HjDeviceName, HjModelInfo } from '../common/HjConst';
+import { XyConst } from '../common/XyUuids';
 import { DeviceCapability, DeviceCapabilities } from '../common/DeviceCapability';
 import { SettingsStore } from '../common/SettingsStore';
 import { AppLog } from '../common/AppLog';
@@ -29,6 +30,8 @@ export class ConnSnapshot {
   // 设备信息
   firmwareMajor: number = -1;
   firmwareMinor: number = -1;
+  /** 固件 git 版本（V2 0xFFF5 value[8..9] 小端；V1 CMD220 子帧0 恒 0；未知 -1；供 #5 写包画像使用） */
+  firmwareGit: number = -1;
   ic: number = -1;
   serial: string = '';
   battery: number = -1;
@@ -115,8 +118,24 @@ export class HjSession {
   /** 用户主动断开：不触发自动重连 */
   private manualDisconnect: boolean = false;
   private reconnectTimer: number = -1;
+  /**
+   * 当前页面是否需要配置模式（CONFIG=1）：EditorPage/InputPage 进入时置 true、离开时置 false。
+   * 应用退后台切 HID 时**保留**该标记；回前台时据此恢复 CONFIG（Issue #14）。
+   */
+  private configModeRequired: boolean = false;
 
   private static readonly MAX_INPUT: number = 400;
+  /**
+   * 写配置重试上限：**2 次**（总尝试 ≤ 3）。
+   * 依据 `z1/acv.java:157-160` 的 `retryWhen` 条件 `num < 3` 与 `z1/aqq.java:52-57`：
+   * 首次 onError 前 `retries` 自增为 1（1<3 重试）、第二次为 2（2<3 重试）、第三次为 3（3<3 假→终止），
+   * 所以是「首次 + 2 次重试 = 3 次尝试」，不是 4 次（独立验收指出）。
+   */
+  private static readonly MAX_WRITE_RETRIES: number = 2;
+  /** -2（写超时）重试前等待：acv.java:143-147 Thread.sleep(1000L) */
+  private static readonly RETRY_DELAY_TIMEOUT_MS: number = 1000;
+  /** -97（非 adl 策略/无通道）重试前等待：acv.java:149-153 Thread.sleep(3000L) */
+  private static readonly RETRY_DELAY_NOT_ADL_MS: number = 3000;
 
   /** 应用启动时调用一次：把 BLE 回调接到中枢 */
   init(): void {
@@ -183,6 +202,13 @@ export class HjSession {
         this.state.cjzcKeys = ev.keyList.slice();
         AppLog.info('protocol', `键位槽 ${ev.x} 回包：${ev.keyList.length} 键`);
       }
+      if (ev.kind === HjEventKind.CJZC_SET_ACK) {
+        // CMD152：键位槽写入回执（源 z1/aey.java；protocol-fix 约定 x=槽位号）
+        AppLog.info('protocol', `键位槽 ${ev.x} 写入回执`);
+      }
+      if (ev.kind === HjEventKind.DEVICE_NOTE) {
+        AppLog.info('protocol', `设备回包：${ev.desc}`);
+      }
       const text: string = HjSession.describeEvent(ev);
       this.pushInput(1, text);
       for (let i = 0; i < this.listeners.length; i++) {
@@ -196,6 +222,7 @@ export class HjSession {
     hooks.onInfo = (info: HjDeviceInfo): void => {
       this.state.firmwareMajor = info.firmwareMajor;
       this.state.firmwareMinor = info.firmwareMinor;
+      this.state.firmwareGit = info.firmwareGit;
       this.state.ic = info.ic;
       this.state.serial = info.serial;
       this.state.battery = info.battery;
@@ -277,6 +304,7 @@ export class HjSession {
     s.rssi = this.state.rssi;
     s.firmwareMajor = this.state.firmwareMajor;
     s.firmwareMinor = this.state.firmwareMinor;
+    s.firmwareGit = this.state.firmwareGit;
     s.ic = this.state.ic;
     s.serial = this.state.serial;
     s.battery = this.state.battery;
@@ -345,12 +373,21 @@ export class HjSession {
         return `鼠标位移 dx=${ev.x} dy=${ev.y}`;
       case HjEventKind.MOUSE_WHEEL:
         return `滚轮 ${ev.wheel}`;
-      case HjEventKind.JOYSTICK:
-        return `摇杆 x=${ev.x} y=${ev.y}`;
+      case HjEventKind.JOYSTICK: {
+        // 协议层 CMD130 左右摇杆各发一路（motionId 1=左 2=右），事件行需能区分
+        const side: string = ev.motionId === 2 ? '右' : '左';
+        return `${side}摇杆 x=${ev.x} y=${ev.y}`;
+      }
       case HjEventKind.PAD_ABS:
         return `触摸板 ${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
       case HjEventKind.PAD_ACTION:
         return ev.action === 1 ? '触摸板按下' : '触摸板抬起';
+      case HjEventKind.CJZC_SET_ACK:
+        // CMD152 键位槽写入回执（x=槽位号）
+        return `键位槽 ${ev.x} 写入成功`;
+      case HjEventKind.DEVICE_NOTE:
+        // 仅日志类回包（如 CMD224 序列号设置回包），desc 即文本
+        return ev.desc;
       default:
         return ev.desc;
     }
@@ -407,8 +444,11 @@ export class HjSession {
     this.state.serial = '';
     this.state.firmwareMajor = -1;
     this.state.firmwareMinor = -1;
+    // 每次连接重置固件 git 与连接方式，避免上一位设备的画像残留（#5/#11）
+    this.state.firmwareGit = -1;
     this.state.ic = -1;
     this.state.battery = -1;
+    this.state.connectType = -1;
     this.emitState();
     await this.ble.connect(deviceId, name);
   }
@@ -419,8 +459,22 @@ export class HjSession {
     this.ble.disconnect();
   }
 
-  async setConnectType(type: number): Promise<void> {
-    await this.ble.setConnectType(type);
+  /**
+   * 切换设备连接方式（0=HID 普通键鼠，1=CONFIG 配置模式）。
+   * 写入成功后才持久化（原版 f.java:134-145 是先保存再下发；本实现按任务约定以实际写入成功为准），
+   * 并同步快照里的 connectType（V2 0xFFF6 无回包，只能由写入结果更新；Android 侧 d.java:513-515 同样在写回调记录）。
+   */
+  async setConnectType(type: number): Promise<boolean> {
+    const ok: boolean = await this.ble.setConnectType(type);
+    if (ok) {
+      SettingsStore.setConnectType(type);
+      this.state.connectType = type;
+      this.emitState();
+      AppLog.info('conn', `设备连接方式已切换为 ${type === HjConnectType.CONFIG ? '配置模式(1)' : 'HID/普通键鼠(0)'}，已保存`);
+    } else {
+      AppLog.warn('conn', `设备连接方式切换失败（type=${type}），未保存设置`);
+    }
+    return ok;
   }
 
   async setPadType(type: number): Promise<void> {
@@ -458,13 +512,43 @@ export class HjSession {
   }
 
   /**
-   * 写入整份映射。
+   * 写入整份映射（对应 z1/acv.java 的业务重试层）。
    * **只有 A 空间有写入通道**：原版 `abt.java:111-113` → `adl.java:168-213` 恒定写 `0x2102`，函数内无选槽动作，
    * 全仓也找不到写 `0x2103`（M 空间）的路径。因此本方法不接收槽位参数——传 M 也不会写到 M。
    * 调用方必须在目标为 M 空间时拦截（见 EditorPage 的 confirmWrite）。
+   *
+   * 重试对齐 z1/acv.java:118-160 + aqq.java:52-57：写失败返回 -2（超时）时等 1000ms、-97（非 adl/无通道）时等 3000ms，
+   * 再重试；retryWhen 条件 `num < 3` 且首次失败 num 已自增为 1 → 最多 **2 次重试（总尝试 ≤ 3）**。
+   * 其它错误码（-1/-3/-4/-96/-99 等）原版直接透传、不重试。返回值始终为最后一次尝试的错误码。
    */
   async writeDeviceConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
-    return await this.ble.writeXiaoyaoConfig(blob, support);
+    let retries: number = 0;
+    let rc: number = XyConst.ERR_EXCEPTION;
+    while (true) {
+      rc = await this.ble.writeXiaoyaoConfig(blob, support);
+      if (rc === XyConst.ERR_OK) {
+        if (retries > 0) {
+          AppLog.info('xy', `写入重试成功：第 ${retries + 1} 次尝试`);
+        }
+        return rc;
+      }
+      if (retries >= HjSession.MAX_WRITE_RETRIES || !HjSession.isRetryableWriteCode(rc)) {
+        break;
+      }
+      const waitMs: number = rc === XyConst.ERR_TIMEOUT
+        ? HjSession.RETRY_DELAY_TIMEOUT_MS : HjSession.RETRY_DELAY_NOT_ADL_MS;
+      AppLog.warn('xy', `写入失败 rc=${rc}（${XyConst.describeError(rc)}），` +
+        `${waitMs}ms 后重试（第 ${retries + 1}/${HjSession.MAX_WRITE_RETRIES} 次重试）`);
+      await this.delay(waitMs);
+      retries++;
+    }
+    AppLog.warn('xy', `写入最终失败 rc=${rc}（${XyConst.describeError(rc)}），共尝试 ${retries + 1} 次`);
+    return rc;
+  }
+
+  /** 原版仅对 -2/-97 重试：只有这两个码会转成 acn 异常触发 retryWhen（acv.java:126-160） */
+  private static isRetryableWriteCode(rc: number): boolean {
+    return rc === XyConst.ERR_TIMEOUT || rc === XyConst.ERR_NOT_ADL;
   }
 
   /** 读取写尾包 support（0x2011，4 字节） */
@@ -478,7 +562,7 @@ export class HjSession {
    */
   async writeRecoilConfig(param: Uint8Array): Promise<number> {
     const rc: number = await this.ble.writeXiaoyaoRecoil(param);
-    if (rc === 0) {
+    if (rc === XyConst.ERR_OK) {
       await this.ble.probeXiaoyao();
     }
     return rc;
@@ -490,6 +574,60 @@ export class HjSession {
 
   runDemo(): number {
     return this.ble.runDemo();
+  }
+
+  // ---------------- 生命周期（Issue #14） ----------------
+
+  /**
+   * 标记当前页面是否需要配置模式（CONFIG=1）：只置标记、不直接下发命令。
+   * EditorPage/InputPage 进入（aboutToAppear/onShown）置 true、离开（aboutToDisappear）置 false，
+   * 发送动作仍由页面的 setConnectType 负责；本标记用于应用回前台时恢复 CONFIG。
+   */
+  setConfigModeRequired(required: boolean): void {
+    this.configModeRequired = required;
+    AppLog.info('conn', `配置模式需求：${required}`);
+  }
+
+  /**
+   * 应用退后台：已连接则下发 HID(0)，并暂停 RSSI 轮询。
+   * 依据 Android app/a.java:84-89（App 退后台时 `f.a().a(device, 0)`；该调用经 hjdevice/f.java:134-145
+   * 同时持久化连接方式 0）。这里复用 setConnectType → 成功后持久化并更新快照。
+   * **不修改 configModeRequired**：回前台时还要按它恢复 CONFIG（EditorPage/InputPage 仍在栈顶）。
+   */
+  async onAppBackground(): Promise<void> {
+    this.ble.setRssiPollingEnabled(false);
+    if (!this.state.connected) {
+      return;
+    }
+    AppLog.info('conn', '应用退后台：下发 HID(0)');
+    const ok: boolean = await this.setConnectType(HjConnectType.HID);
+    if (!ok) {
+      AppLog.warn('conn', '应用退后台切换 HID 失败，设备可能仍处配置模式');
+    }
+  }
+
+  /**
+   * 应用回前台：恢复 RSSI 轮询；若已连接且当前页面需要配置模式，则恢复 CONFIG(1)。
+   * 安卓由页面 onStart 重新写 1（DragViewActivity.java:167-169）；鸿蒙页面不重走 aboutToAppear，故按标记恢复。
+   */
+  async onAppForeground(): Promise<void> {
+    this.ble.setRssiPollingEnabled(true);
+    if (!this.state.connected || !this.configModeRequired) {
+      return;
+    }
+    AppLog.info('conn', '应用回前台：恢复 CONFIG(1)');
+    const ok: boolean = await this.setConnectType(HjConnectType.CONFIG);
+    if (!ok) {
+      AppLog.warn('conn', '应用回前台恢复配置模式失败');
+    }
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout((): void => {
+        resolve();
+      }, ms);
+    });
   }
 
   // ---------------- 自动重连 ----------------

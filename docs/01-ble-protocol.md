@@ -13,8 +13,8 @@
 | 连接方式 | BLE GATT（非标准 HID 通路）。设备同时具备标准蓝牙 HID 能力，但手柄/键鼠的**输入数据走自定义 GATT 特征值** |
 | 绑定 | 需要系统配对（`createBond`），并尝试绑定 Android HID Host Profile（`d.java:376-394`） |
 | 协议代际 | **V1（0xFF00 服务，带帧头 0x67 + 校验和）** 与 **V2（0xFFF0 服务，按特征值语义化）** 两套，按设备型号选择 |
-| 输入上行 | V1：`0xFF01` notify 每帧 `67 len cmd payload… chk`；V2：`0xFFF2`/`0xFFF3` notify（每特征值独立语义） |
-| 命令下行 | V1：写 `0xFF04`（同样 0x67 帧）；V2：写 `0xFFF6`/`0xFFF9`/`0xFFF7` 等语义化特征值 |
+| 输入上行 | V1：`0xFF01` 与 `0xFF04` notify 每帧 `67 len cmd payload… chk`；V2：K3/D3 系只订阅 `0xFFF3`、Tmax/Xmax 系只订阅 `0xFFF2`（按型号策略，见 §2.2） |
+| 命令下行 | V1：写 `0xFF02`（同样 0x67 帧）；V2：写 `0xFFF6`/`0xFFF9`/`0xFFF7` 等语义化特征值 |
 | 设备信息 | 固件版本（0xDC=220）、IC（220 子帧 2）、固件镜像信息（220 子帧 4）、序列号（0xDA=218）、连接参数（0xAD=173） |
 | 键值体系 | 设备上报的是**按位图压缩的内部键码**（210-241/290-297/300-329/500-527/600-625/650-677），再由 `KeyCode` 映射成 `HjKeyEvent.KMC_*` 常量 |
 | 固件升级 | 两条路径：Nordic nRF5 Secure DFU（`00002000-…` 一族按钮特征值）+ 自研 Chip559 OAD（`F000FFD0-0451-4000-B000-000000000000`） |
@@ -53,22 +53,25 @@
 | 角色 | UUID | 名称/用途 | 证据 |
 |---|---|---|---|
 | Service | `0000FF00-0000-1000-8000-00805F9B34FB` | 主服务 | `hjdevice/g.java:10`、`z1/ade.java:33` |
-| Char | `0000FF01-…` | **设备→App 输入数据**（notify，帧格式见 §3） | `g.java:11`、`ade.java:36` |
-| Char | `0000FF04-…` | **App→设备命令写**（write，帧格式见 §3） | `g.java:13`、`ade.java:37` |
-| Char | `0000FF02-…` | 高频通道（速度更快的输入流 / HY01 触摸板） | `g.java:12`、`ade.java:38` |
+| Char | `0000FF01-…` | **设备→App 数据通知**（notify，帧格式见 §3；`ade.java` 的 `this.d`） | `g.java:11`、`ade.java:36,48-50,84-88` |
+| Char | `0000FF02-…` | **App→设备命令写**（write，帧格式见 §3；`ade.java` 的 `this.f`，`a(packet, 2)` 全部写这里） | `g.java:12`、`ade.java:38,147-149` |
+| Char | `0000FF04-…` | **设备→App 高速通知**（notify，帧格式见 §3；`ade.java` 的 `this.e`，FF01 之后 400ms 开通知） | `g.java:13`、`ade.java:37,51-57,90-94` |
 | Service | `0000180F-…` | 电池服务 | `g.java:8` |
-| Char | `00002A19-…` | 电池电量（notify/read，uint8） | `g.java:9`、`d.java:433-436,460-466` |
+| Char | `00002A19-…` | 电池电量（原版只读，**不订阅通知**；`d.java:433-436`） | `g.java:9`、`d.java:433-436` |
 | Descriptor | `00002902-…` | CCCD（开/关通知） | `g.java:36`（`new UUID(…)` = 0x2902）、`d.java:592-606` |
+
+> Issue #1 更正：早期本表把 `0xFF04` 当写通道、`0xFF02` 当高频输入通道，与 `ade.java:36-38/147-149` 相反。
+> 实际 `0xFF02` 只写不收（原版不订阅其通知），`0xFF04` 是第二条 notify 数据流（与 `0xFF01` 各用一个独立环形缓冲 `aei`）。
 
 ### 2.2 V2（新代：0xFFF0 服务 + 语义化特征值）
 
 | Char UUID | 方向 | 用途 | 证据 |
 |---|---|---|---|
-| `0000FFF2-…` | 设备→App notify | 摇杆 + 键位位图（V2 键盘/摇杆合帧） | `adi.java:35`（UUID 见 `g.java:15`）、`z1/afy.java` |
-| `0000FFF3-…` | 设备→App notify | 主力数据通道（D3/King 键鼠合帧） | `adi.java:36`（`g.java:16`）、`z1/afw.java` |
+| `0000FFF2-…` | 设备→App notify（**仅 Tmax/Xmax V2 订阅**：adk/adn，type 4/8；K3/D3 不订阅） | 摇杆 + 键位位图（V2 键盘/摇杆合帧） | `adi.java:35`（UUID 见 `g.java:15`）、`z1/afy.java`、`z1/afz.java`、`z1/adn.java:48-51`、`z1/adk.java:5` |
+| `0000FFF3-…` | 设备→App notify（**仅 K3/D3 V2 订阅**：adh/adj，type 3/6）；`0xFFF2` 那条通道在此类设备上**不订阅** | 主力数据通道（D3/King 键鼠合帧） | `adi.java:36,60-64`、`adh.java:16-19`（`g.java:16`）、`z1/afw.java` |
 | `0000FFF9-…` | 双向 | BLE 连接参数读写（interval/latency/timeout，uint16 小端） | `adi.java:37`（`g.java:17`）、写 `adi.java:123-126` / 读 `adi.java:128-131` |
-| `0000FFF5-…` | 读 | 请求固件/硬件信息（帧同 V1 cmd=220） | `adi.java:38`（`g.java:18`）、`adi.java:103-106` |
-| `0000FFFC-…` | 读 | 读取序列号（16 字节 ASCII） | `adi.java:39`（`g.java:19`）、`adi.java:109-112` |
+| `0000FFF5-…` | 读 | 请求固件/硬件信息（**裸字节**：版本/镜像/IC/git，见 §4/§6，不是 0x67 帧） | `adi.java:38`（`g.java:18`）、`adi.java:103-106`、`z1/agi.java` |
+| `0000FFFC-…` | 读 | 读取序列号（**裸字节**，按 `%x` 逐字节拼接、不补零，见 §4/§6） | `adi.java:39`（`g.java:19`）、`adi.java:109-112`、`z1/agg.java` |
 | `0000FFF6-…` | 写 | 连接方式 / 手机类型（16 字节，首字节可用） | `adi.java:40`（`g.java:20`）、`adi.java:115-120` |
 | `0000FFF7-…` | 读写 | 手机类型（1 字节）；V2 Kmax 型号会先读它 | `adi.java:63-67`（`g.java:21`）、`z1/adh.java:86-92` |
 
@@ -108,31 +111,31 @@
 
 | CMD | 十进制 | 含义 | 关键字段 | 证据 |
 |---|---|---|---|---|
-| 0xFE | 254 | **HY 按键帧**（32 位 bitmask，XOR 增量） | `payload[0..3]` = uint32 位图（**小端**，`aej.c()`→`all.b()`）；bit i → 键 `210+i` | `z1/afc.java:20-58`、`z1/all.java` |
+| 0xFE | 254 | **HY 按键帧**（32 位 bitmask，XOR 增量） | `payload[0..3]` = uint32 位图（**小端**，`aej.c()`→`all.b()`）；bit i → 键 `210+i`（原值透传，不归一化）；`code>213` 且按下 → 把 251 触摸基准刷新为当前坐标；`code>213` 任意变化在键事件后补发 abs pad `(0,0)`；帧尾把位图写入状态 `e()` | `z1/afc.java:20-45`、`z1/all.java` |
 | 0xFD | 253 | HY01 鼠标（相对位移 ×4） | `payload[0]=x`、`payload[1]=y`（int8，各自 ×4） | `z1/afe.java` |
-| 0xFC | 252 | HY 左摇杆 | `payload[0..1]=X`、`payload[2..3]=Y`（uint16 小端；减 512、死区 25、÷4） | `z1/afd.java` |
-| 0xFB | 251 | HY 触摸屏（绝对坐标） | `payload[0..4]`：x = (p3&0xF0)<<4 \| p1，y = (p3&0x0F)<<8 \| p2 | `z1/aff.java` |
+| 0xFC | 252 | HY 左摇杆 | `payload[0..1]=X`、`payload[2..3]=Y`（uint16 小端；减 512、死区 25、÷4）；再走 `d.a(x,y,0,0)`：\|x\|>=20 或 \|y\|>=20 才保留、按变化去重、motionId=1 | `z1/afd.java:21-32`、`d.java:651-666` |
+| 0xFB | 251 | HY 触摸屏（相对按下点的位移） | `payload[0..4]`：x = (p3&0xF0)<<4 \| p1，y = (p3&0x0F)<<8 \| p2；每帧刷新当前坐标 a/b；输出 = 当前 − 基准 c/d（基准只在 254 的 `code>213` 按下时刷新）；x=lerp(dy,-1..1,-100..100)、y=-lerp(dx,...)；仅当 254 按键位图 `e()!=0` 时上报 | `z1/aff.java:25-41`、`packet/v1/b.java`、`z1/afc.java:33-44` |
 | 0xFA | 250 | — | 未见注册（未确认是否使用） | — |
 | 0xF9 | 249 | — | 未见注册 | — |
-| 0xD7 | 215 | **通用键盘数据帧** | `payload[0]`=修饰键位图(bit0..7)、`payload[1]`=保留(须为 0)、`payload[2..7]`=6 个 HID usage | `z1/afi.java:38-96` |
-| 0xD6 | 214 | **通用鼠标数据帧** | `payload[0]`=按键位图(bit0 左/bit1 右/bit2 中)、`payload[1..2]`=dx、`payload[3..4]`=dy（**int16 小端**）、`payload[5]`=滚轮（有符号，向上为负） | `z1/afq.java`（注册后覆盖 `afj` 同 CMD） |
-| （214 备用） | — | 「键盘 HOST 接通用鼠标帧(D6)」 | 同一 CMD 214 的另一实现，被 `afq` 覆盖；其位移同样为 **int16 小端**（`a(a[2],a[1])` 先取低字节），区别在于按键位图按 8 bit 处理 | `z1/afj.java:60-92` |
+| 0xD7 | 215 | **通用键盘数据帧** | `payload[0]`=修饰键位图(bit0..7)、`payload[1]`=保留(须为 0)、`payload[2..7]`=6 个 HID usage；usage 槽位出现 `1` → 整帧忽略（含状态不更新）；`payload[1]!=0` → 跳过键处理但保留上一帧 usage 状态 | `z1/afi.java:27-70` |
+| 0xD6 | 214 | **通用鼠标数据帧**（注册表生效实现为 `afq`） | `payload[0]`=按键位图（只取 bit0 左/bit1 右/bit2 中）、`payload[1..2]`=dx、`payload[3..4]`=dy（**int16 小端**，**无条件上报**含 0,0）、`payload[5]`=滚轮（**无符号字节后取负**，0xFF → -255） | `z1/afq.java:19-40`；`packet/v1/d.java:66-75` 同键覆盖 `afj` |
+| （214 备用 / 合帧 / V2） | — | 「键盘 HOST 接通用鼠标帧(D6)」：被 214 覆盖，但 **154/155 合帧与 V2 0xFFF3 鼠标段**复用本实现 | 按键按 8 bit（bit0..7 → `i.a(106..113)` = 25,26,27,34,35,36,37,38）；位移仅非 0 上报；滚轮 = **有符号字节取负**（0xFF → +1） | `z1/afj.java:10-41,54-82` |
 | 0xBE | 190 | 触摸板类型设置（Absolute/Relative） | `payload[0]`=1 绝对 / 2 相对 | `z1/aeq.java`、`z1/aer.java` |
 | 0xBD | 189 | 触摸板相对数据 | `payload[0]`=x（uint8）、`payload[1]`=y（取负后的 uint8）；**注意不是 int16** | `z1/afm.java` |
 | 0xBF | 191 | 触摸板绝对数据帧 | `payload[0..4]`：`p1/p2` 同为 0 表示抬起；x=(p3&0x0F)<<8\|p1、y=p2\|(p3&0xF0)<<4，线性映射到 -1..1 | `z1/aev.java` |
-| 0xDC | 220 | **硬件信息包**（多子帧） | `payload[0]`=子帧类型：0=版本（`payload[1]`=major, `payload[2]`=minor）、2=IC、4=固件镜像（`[1]`=AA/BB、`[2..3]`/`[4..5]`=checksumA/B 大端） | `z1/afb.java` |
-| 0xDA | 218 | 序列号（16 字节 ASCII） | `payload[0..15]`=ASCII | `z1/afo.java` |
-| 0xE0 | 224 | 大厅设置序列号（16 字节） | `payload[0..15]`=ASCII | `z1/afp.java` |
+| 0xDC | 220 | **硬件信息包**（多子帧） | `payload[0]`=子帧类型：0=版本（`payload[1]`=major, `payload[2]`=minor；`v_git` 默认 0）、2=IC（`payload[1]`）、4=固件镜像（`payload[1]`=AA/BB；`A=BE(p2,p3)` 须等于 `BE(p4,p5)`、`B=BE(p6,p7)` 须等于 `BE(p8,p9)`，不等分别置 -1；完整子帧 10 字节） | `z1/afb.java:27-61` |
+| 0xDA | 218 | 序列号（16 字节） | `payload[0..15]` → `zq.b(bytes,false)` **逐字节 `%x` 不补零**（与 V2 0xFFFC 相同）；payload 不足 16 时 `aej.a(0,16)` 返回空数组 → 空串 | `z1/afo.java:17-22`、`z1/zq.java:45-55` |
+| 0xE0 | 224 | 大厅设置序列号回包（16 字节） | `payload[0..15]` 按 UTF-8 转字符串，仅打日志（**不改设备序列号**）；本仓发 `DEVICE_NOTE` 事件供观测 | `z1/afp.java:18-25` |
 | 0xDD | 221 | 连接方式（BLE/HID）设置回包 | `payload[0]` = 0/1 | `z1/afa.java` |
 | 0xAD | 173 | BLE 连接参数回包 | `payload[1..2]`=interval、`[3..4]`=latency、`[5..6]`=timeout（uint16 小端；`payload[0]` 恒跳过） | `z1/afn.java` |
-| 0xAE | 174 | 当前 BLE 连接参数（只读查询） | 同 173 | `z1/afr.java` |
-| 0xA6 | 166 | 「关闭鼠标 000 数据」 | 触发 `HJDeviceConnection.f()` | `z1/aez.java` |
-| 0x97 | 151 | **刺激战场键位获取帧**（CJCZ keymap） | `payload[1]`=槽位号，随后 7 对 (page, code) 单字节 | `z1/aex.java` |
-| 0x98 | 152 | 刺激战场键位设置回包 | `payload[1]`=槽位号 | `z1/aey.java` |
-| 0x81 | 129 | **新按键数据帧**（32 位 bitmask） | `payload[0..3]` **混排大端**：`p2 \| p3<<24 \| p0<<16 \| p1<<8`；bit i → `650+i`（型号 2 用 `600+i`，型号 4/8 用 `500+i`） | `z1/afl.java:56-62` |
-| 0x82 | 130 | **新摇杆数据帧** | `payload[0..7]` = 4×int16 小端：左 x/y、右 x/y（右 y 取负） | `z1/afk.java` |
-| 0x9A | 154 | **King1 鼠标+键盘合帧** | `payload[0..5]` 按通用鼠标帧解析；键盘段起点为 **`payload[6]`**（源 `a(9,5)`，帧偏移 9 − 帧头 3），共 5 字节，首字节即修饰键位图 | `z1/afg.java:24-27` |
-| 0x9B | 155 | **Kmax 鼠标+键盘合帧** | `payload[0..5]` 鼠标；键盘段起点同样为 **`payload[6]`**（源 `a(9,9)`），共 9 字节 | `z1/afh.java:24-27` |
+| 0xAE | 174 | 当前 BLE 连接参数（只读查询） | **不跳过**首字节：`payload[0..1]`=interval、`[2..3]`=latency、`[4..5]`=timeout（uint16 小端）；Java 仅打日志，本仓写入 info.conn* | `z1/afr.java:17-20` |
+| 0xA6 | 166 | 「关闭鼠标 000 数据」回包 | Java 仅打日志后调 `d.f()`（重新打开 0xFF04 通知、绑定系统 HID Host Profile、广播 ACTION_DEVICE_CONNECTED_），属连接层行为；本仓解析器不映射、不伪造事件 | `z1/aez.java:19-23`、`d.java:364-395` |
+| 0x97 | 151 | **刺激战场键位获取帧**（CJCZ keymap） | `payload[1]`=槽位号，随后 7 对 (page, code) 单字节；`(page=6,code n)` 回退为合成键 `10000+n`（表内命中优先） | `z1/aex.java:18-28`、`i.java:625-643` |
+| 0x98 | 152 | 刺激战场键位设置回包 | 帧头 3 字节 + `payload[0]` 后读 `payload[1]`=槽位号（原版广播 ACTION_CJZC_KEYMAP_SET_；本仓发 `CJZC_SET_ACK` 事件，x=槽位） | `z1/aey.java:18-23`、`d.java:402-409` |
+| 0x81 | 129 | **新按键数据帧**（32 位 bitmask） | `payload[0..3]` **混排大端**：`p2 \| p3<<24 \| p0<<16 \| p1<<8`；bit i → `650+i`（型号 2 用 `600+i`，型号 4/8 用 `500+i`）；**型号 4 先 `& 0xFFFF00`**，再与上一帧异或；归一化后 -999 跳过 | `z1/afl.java:28-58` |
+| 0x82 | 130 | **新摇杆数据帧** | `payload[0..7]` = 4×int16 小端：左 x/y、右 x/y（右 y 取负）；走 `d.a(int,int,int,int)`：\|x\|>=20 或 \|y\|>=20 才保留（否则两轴归 0）；左右各一路事件（motionId 1/2），与上一帧变化才上报 | `z1/afk.java:19-27`、`d.java:651-666,689-700` |
+| 0x9A | 154 | **King1 鼠标+键盘合帧** | `payload[0..5]` 鼠标走 `afj`（8 位按键 + 有符号滚轮）；键盘段 `payload[6..10]`（源 `a(9,5)`）交给 `afl`：取前 4 字节 `payload[6..9]` 做 32 位混排位图（与 129 同一解析器、**独立差量状态**）；**不是键盘帧** | `z1/afg.java:22-28`、`z1/afl.java` |
+| 0x9B | 155 | **Kmax 鼠标+键盘合帧** | `payload[0..5]` 鼠标走 `afj`；键盘段 `payload[6..14]`（源 `a(9,9)`）交给 `afi`，跳 3 个 0 后取 `payload[6..13]` 按通用键盘帧解析（`payload[14]` 不参与） | `z1/afh.java:22-28`、`z1/afi.java` |
 
 > ⚠️ 表内 0xFA/0xF9 两个空号是从 `g.java:17-18` 存在但 `packet.v1.d` 注册表（`d.java:40-64`）中未注册推得，**未确认**设备是否真发。
 > ⚠️ CMD 214 在两处注册（`afj` 与 `afq`），`SparseArray.append` 同键覆盖，实际生效为 `afq`（通用鼠标帧）。证据 `packet/v1/d.java:66-75`。
@@ -161,16 +164,16 @@ V2 不再用统一帧，而是「一个特征值一种语义」，解析器注�
 
 | 特征值 | 解析器 | 数据布局 | 证据 |
 |---|---|---|---|
-| `0xFFF2` (notify) | `afy` | `[0]=左摇杆X(int8) [1]=左摇杆Y(int8) [2]=键位 bitmask` → bit i 映射键码 `i+4`，并做型号相关重映射（deviceType 8 时 10→6、11→10） | `z1/afy.java` |
-| `0xFFF2`（Tmax） | `afz` | `[0..1]` 摇杆、`[2..3]` 触摸板绝对 xy、`[4..5]` = 16 位键位掩码（bit i → 键 `i+508`） | `z1/afz.java` |
-| `0xFFF3` (notify) | `afw` | 14 字节键鼠合帧：前 6 字节按通用鼠标帧解析，后 8 字节按通用键盘帧解析 | `z1/afw.java` |
+| `0xFFF2`（原版不订阅；解析器保留） | `afy` | `[0]=左摇杆X(int8) [1]=左摇杆Y(int8) [2]=键位 bitmask` → 摇杆走 `d.a` 四参（死区 \|x\|>=20 或 \|y\|>=20、去重、motionId=1）；bit i 映射键码 `i+4`（不经 normalize），并做型号相关重映射（deviceType 8 时 10→6、11→10） | `z1/afy.java:31-47` |
+| `0xFFF2`（Tmax） | `afz` | `[0..1]` 摇杆（同样走 `d.a` 四参）、`[2..3]` 触摸板绝对 xy、`[4..5]` = 16 位键位掩码（大端；bit i → 归一化 `508+i`） | `z1/afz.java:25-72` |
+| `0xFFF3` (notify) | `afw` | 14 字节键鼠合帧：前 6 字节走 `afj`（8 位按键、有符号滚轮、零位移不发），后 8 字节 `value[6..14]` 走 `afi`（通用键盘帧）；各自独立差量状态 | `z1/afw.java:18-28` |
 | `0xFFF9` (read) | `aga` | interval(0..1) / latency(4..5) / timeout(6..7)，uint16 小端 | `z1/aga.java` |
-| `0xFFF5` (read) | — | 复用 V1 的 0xDC 帧内容（固件/IC/镜像信息） | `adi.java:103-106` |
-| `0xFFFC` (read) | — | 16 字节序列号 ASCII | `adi.java:109-112` |
+| `0xFFF5` (read) | `agi` | 原始字节（**不是 V1 0x67 帧**）：`value[3].value[2]`=版本、`value[4]`=镜像（0x41=A/0x42=B，其它不设置）、`value[5]`=IC、`value[8..9]`=git 小端（`value.length>9 ? value[9]<<8\|value[8] : 0`） | `z1/agi.java:16-34`、`z1/afb.java:18-20` |
+| `0xFFFC` (read) | `agg` | 原始字节（**不是 V1 0x67 帧**）：`zq.b(bytes,false)` 逐字节 `%x` 不补零 | `z1/agg.java:14-19`、`z1/zq.java:45-55` |
 | `0xFFF6` (write) | — | 16 字节，byte0 = 连接类型 | `adi.java:115-120` |
 | `0xFFF7` (read/write) | — | 1 字节手机类型（`request PhoneType`） | `adi.java:63-67` |
 
-V2 的 `0xFFF5/0xFFFC` 读取结果仍按 V1 的 `0x67` 帧解析（这两个特征值里装的就是 V1 帧），因此**实现上可复用同一套帧解析器**。（证据：`adi.requireFirmwareInfo()` 只是发起 read，解析器 `afb`/`afo` 仍注册在 `packet.v1.d`。）
+V2 的 `0xFFF5/0xFFFC` 读到的都是**裸字节**，由 `agi`/`agg` 直接在特征值上解析（**不经过 V1 0x67 帧解码器**）；`afb`/`afo` 仍注册在 `com/handjoy/utman/hjdevice/packet/v1/d.java`，只服务 V1 的 220/218。（证据：`z1/agi.java:16-34`、`z1/agg.java:14-19`。）
 
 ---
 
@@ -188,13 +191,14 @@ V2 的 `0xFFF5/0xFFFC` 读取结果仍按 V1 的 `0x67` 帧解析（这两个特
    ├─ 记录 0x180F→0x2A19 电池特征值                                          d.java:433-436
    ├─ 判定是否带 0xF000FFD0 服务 → isUsbCompat                              d.java:439
    └─ 策略类.onServicesDiscovered()：取到特征值 → 延迟 1400ms 开通知          ade.java:31-46 / adi.java:37-51
-4. setCharacteristicNotification(char, true) + 写 CCCD(0x2902)=01 00         ade.java:77-80, d.java:592-606
+4. 开通知（V1：FF01 后 400ms 再开 FF04；V2：K3/D3 只开 FFF3，Tmax/Xmax 只开 FFF2）+ 写 CCCD(0x2902)=01 00  ade.java:84-94 / adi.java:60-64 / adn.java:48-51, d.java:592-606
 5. 延迟 400ms ~ 1000ms 后执行 initDevice()（下发查询/设置命令）
 ```
 
 ### 5.2 V1 初始化（`ade.a()`，`z1/ade.java:106-114`）
 
-顺序：`requestConnprm`(写 0xFF04, cmd=173) → `requireSerizeNo`(cmd=218) → `requireFirmwareInfo`(cmd=220 sub=0) → `requestConnectType(0/1)`(cmd=221) → `requireFirmwareInfo(sub=2)`, `requireFirmwareInfo(sub=4)` → `close0`(cmd=166)。
+顺序：`requestConnprm`(写 0xFF02, cmd=173) → `requireSerizeNo`(cmd=218) → `requireFirmwareInfo`(cmd=220 sub=0) → `requestConnectType(0/1)`(cmd=221，参数取持久化连接方式) → `requireFirmwareInfo(sub=2)`, `requireFirmwareInfo(sub=4)` → `close0`(cmd=166)。
+证据：`ade.java:106-114,147-149`（所有 `a(packet, 2)` 写 `this.f`=`0xFF02`）；连接方式默认值 1 见 `app/b.java:7`、`ade.java:111`。
 
 各型号在子类里增补：
 - Tmax/Xmax（`adg`）：额外发 `PadTypePacket(Absolute)`（cmd=190）。证据 `adg.java:21-26`。
@@ -219,13 +223,13 @@ V2 的 `0xFFF5/0xFFFC` 读取结果仍按 V1 的 `0x67` 帧解析（这两个特
 
 | 信息 | 来源 | 解析 | 证据 |
 |---|---|---|---|
-| 固件版本 | cmd 220 子帧 0 | 2 字节 = `major.minor`（`DeviceVersionBean(int,int)`） | `afb.java:44-52`、`DeviceVersionBean.java` |
-| IC 型号 | cmd 220 子帧 2 | 1 字节枚举 | `afb.java:53-58` |
-| 固件镜像 | cmd 220 子帧 4 | `[abi: 0xAA=A / 0xBB=B][checksumA 2B][checksumB 2B]`，大端 | `afb.java:59-70`、`FirmwareInfo.java` |
-| 序列号 | cmd 218 | 16 字节 ASCII（`"0000000000000000"` 为空值） | `afo.java`、`HJDevice.EMPTY_SN` |
-| 电量 | 0x2A19 notify | uint8 | `d.java:460-466` |
-| 连接参数 | cmd 173/174 或 0xFFF9 | interval/latency/timeout（单位 1.25ms / 10ms） | `afn.java`、`afr.java`、`aga.java` |
-| 连接方式 | cmd 221 | 0=BLE, 1=HID | `afa.java` |
+| 固件版本 | cmd 220 子帧 0 / V2 0xFFF5 | 2 字节 = `major.minor`（`DeviceVersionBean(int,int)`）；`v_git`：V1 默认 0，V2 取 `value[9]<<8\|value[8]`（长度 <=9 → 0） | `afb.java:27-36`、`DeviceVersionBean.java:21-65`、`agi.java:21-29` |
+| IC 型号 | cmd 220 子帧 2 / V2 0xFFF5 value[5] | 1 字节枚举 | `afb.java:38-42`、`agi.java:30-32` |
+| 固件镜像 | cmd 220 子帧 4 / V2 0xFFF5 value[4] | `[abi: 0xAA=A / 0xBB=B]`；`checksumA = A=BE(p2,p3)` 且须等于 `BE(p4,p5)`，`checksumB = B=BE(p6,p7)` 且须等于 `BE(p8,p9)`，不相等分别置 -1（完整子帧 10 字节） | `afb.java:43-61`、`agi.java:24-28`、`FirmwareInfo.java` |
+| 序列号 | cmd 218 / V2 0xFFFC | 218：`payload[0..15]` 经 `zq.b(bytes,false)` 逐字节 `%x` 不补零（payload 不足 16 → 空串）；V2：整个特征值同样 `%x` 不补零 | `afo.java:17-22`、`agg.java:14-19`、`zq.java:45-55` |
+| 电量 | 0x2A19（原版只读，不订阅通知） | uint8 | `d.java:433-436` |
+| 连接参数 | cmd 173/174 或 0xFFF9 | 173：跳 `payload[0]` 后 `[1..2]`/`[3..4]`/`[5..6]`；174：**不跳**，`[0..1]`/`[2..3]`/`[4..5]`；均 uint16 小端（单位 1.25ms / 10ms） | `afn.java:17-24`、`afr.java:17-20`、`aga.java:14-24` |
+| 连接方式 | cmd 221 / V2 0xFFF6 首字节 | 0=HID（普通键鼠，退后台写），1=CONFIG（编辑器/测试页） | `app/a.java:84-89`、`DragViewActivity.java:169`、`HjDevTestActivity.java:201,210`、`ade.java:111`、`adi.java:114-119` |
 
 `HJDevice` 聚合这些字段：`deviceType / devSubType / deviceIC / deviceSerizeNo / deviceVersion / firmwareInfo / interval / latency / timeout / isUsbCompat`（`hjdevice/HJDevice.java:33-52`）。
 
@@ -254,9 +258,10 @@ V2 的 `0xFFF5/0xFFFC` 读取结果仍按 V1 的 `0x67` 帧解析（这两个特
 
 ### 7.2 双向映射
 
-- `KeyCode.a(int raw)`：内部键 → 标准键值（0..700 区间）。
-- `KeyCode.b(int page,int code)` / `c(...)`：标准 HID (page,usage) → 内部键（`i.java:502-554`）。
-- `KeyCode.a(int page,int code)` / `d()` / `e()`：反向（`i.java:625-643`）。
+- `KeyCode.a(int raw)`：设备原始键码 → 内部键码（`i.java:16-493`）。
+- `i.a(page,code)`（表 a，King）/ `i.b(page,code)`（表 b，Kmax）：(page,code) → 内部键；表未命中且 page=6 → `10000+code`；否则 -999（`i.java:625-643`）。
+- `i.d(int)`/`i.e(int)`（表 a）与 `i.b(int)`/`i.c(int)`（表 b）：内部键 → (page,code)；表未命中且 `10000<=key<10100` → `[6, key-10000]`；否则 `[255,255]`（`i.java:502-533`）。**表内命中优先**（如 10020 → `[7,0]`）。
+- 151 回读：deviceType 6 用表 a（`i.a`）、3 用表 b（`i.b`）；152 写入：King（`ael`）用 `i.d/i.e`、Kmax（`aem`）用 `i.b/i.c`（`aex.java:18-28`、`ael.java:8-27`、`aem.java:8-27`）。
 - 修饰键位图：`HjFuncBtn` 组合存放于 page 1/2/3/4/5/7（`i.java:556-623`）。
 
 > 映射引擎实际使用的常量表 = `com/handjoy/utman/beans/HjKeyEvent.java`，共 100+ 常量，鸿蒙端可直接照抄（纯数据）。
@@ -283,7 +288,8 @@ V2 的 `0xFFF5/0xFFFC` 读取结果仍按 V1 的 `0x67` 帧解析（这两个特
 | `onCharacteristicChanged` | `on('BLECharacteristicChange')` | 同 UUID 语义 |
 | `setCharacteristicNotification` + 写 CCCD | `setCharacteristicChangeNotification(char, true)` | 鸿蒙会自行写 CCCD，无需手工 |
 | `writeCharacteristic`（含 writeType） | `writeCharacteristicValue(char, value, writeType)` | 0x67 帧较短（<20B），用默认写即可 |
-| 0x2A19 电量 | 同 GATT | — |
+| GATT 请求串行化 + 写应答超时 | 串行 Promise 队列，所有读/写/通知订阅入队；单次操作 5s 超时（`HjBleCentral.enqueueGatt/withTimeout`） | 对应 `d.java:88,734-760` 的 GATT 请求队列、`adl.java:191/222` 的 `poll(5000ms)`；避免并发触发 2900xxx/2900011 |
+| 0x2A19 电量 | 同 GATT（只读） | — |
 | 绑定/配对 | `bluetooth.pairDevice`（按需） | V1 部分型号靠系统配对缓存，若拒绝写入可先配对 |
 
 **无需**复刻：HID Host Profile 反射、`createBond` 的 HID 绑定、`setUsbCompat` 判定（可用 0xF000FFD0 服务探测替代）。
@@ -292,14 +298,14 @@ V2 的 `0xFFF5/0xFFFC` 读取结果仍按 V1 的 `0x67` 帧解析（这两个特
 
 ## 10. 未闭环 / 待实测项
 
-> 说明：以下为**真机才能闭环**的部分。v1.1 已把静态可判定的 6 处解析问题（189/173/154/155/254/滚轮）按源码修正，并补齐 Tmax 的 0xFFF2（afz）与 V2 初始化顺序；剩余项需硬件实测。
+> 说明：以下为**真机才能闭环**的部分。静态可判定的解析问题已按源码修正：v1.1 修 6 处（189/173/154/155/254/滚轮）；Issue #2/#6/#7 再修：154 键盘段改用 `afl` 32 位混排位图（差量独立于 129）、129 型号 4 掩码、130 左右双摇杆+死区+去重+motionId、214 与合帧/V2 两套鼠标解析、218 序列号 `%x` 十六进制、251 触摸基准/归零语义、220 子帧 4 双份校验和、220 子帧 0 `firmwareGit=0`、CJCZ 10000–10099 ↔ page 6 回退、以及 152/174/224 回包；剩余项需硬件实测。
 
 1. 0xFA / 0xF9 两个 CMD 是否真实存在（注册表无解析器）。
-2. 各型号实际只实现哪些 notify 特征值（V2 全族 0xFFF2..0xFFF7 是否都挂载）。
+2. 各型号实际挂载了哪些特征值（V1 订阅 `0xFF01`+`0xFF04` 通知；V2 的 K3/D3 只订阅 `0xFFF3`、Tmax/Xmax 只订阅 `0xFFF2`；其它 `0xFFF5/0xFFFC/0xFFF9/0xFFF6/0xFFF7` 是否挂载、设备是否主动上报未确认）。
 3. `0xFFF6` 写 16 字节中除 byte0 外其余字段含义（代码只用首字节）。
-4. PUBG 键位槽（读 CMD 151、写 CMD 152）的编码细节：`i.d()/i.e()` 与 `i.b()/i.c()` 两套编码的差异（King vs Kmax）。
+4. PUBG 键位槽（读 CMD 151、写 CMD 152）编码已按 `i.java:502-643` 确认：King 用表 a（`d/e`）、Kmax 用表 b（`b/c`），10000–10099 ↔ page 6 回退；待真机回读值验证。
 5. Chip559 OAD 的完整 IAP 状态机（`adp` 的 10/11/1/8/7 子命令）需要真机 logcat 验证顺序。
-6. 设备是否支持在 HID 模式下完全脱离 App 工作（`ConnectType=1`）——这是「不装 App 也能用键盘」的关键，需真机验证。
+6. 设备是否支持在 HID（`ConnectType=0`）模式下完全脱离 App 工作——这是「不装 App 也能用键盘」的关键，需真机验证。
 
 ---
 

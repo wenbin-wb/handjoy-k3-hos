@@ -14,7 +14,7 @@
 | 交付代码 | 4 个 `.ets`（`mapping/` 目录）+ 5 个内置预设 JSON（`rawfile/presets/`）+ 本文 |
 | 内置预设 | **5 个**（pubgm / hyxd / cf / zjz / lx12），共 84 个键位，`keyCode`/`type`/`x`/`y`/`endX`/`endY` 与源文件**逐项一致** |
 | 无损度 | 对真实 `.d` 行做到**解析 → 序列化逐字节还原**（`direction`/`mouse`/`endX` 哨兵/未知字段全部保留） |
-| 自检 | 20 条断言（`runPresetSelfTest()`）+ 可选 `runPresetLibrarySelfTest(rm)`；用 tsc+Node 跑**工程源码本身**实测 **20/20、11/11 全通过**（§7.1） |
+| 自检 | 33 条断言（`runPresetSelfTest()`，2026-12-15 扩充 3 段/选行/缺省值一致性）+ 可选 `runPresetLibrarySelfTest(rm)`；Node 24 跑**工程源码本身**实测 **33/33 全通过** |
 | 构建 | `cd .; devecocli build` **通过**（exit 0，详见 §9） |
 | 注意 | `PresetSelfTest.ets` / `PresetLibrary.ets` 当前未被页面 import，常规构建不会编译它们（见 §7.1 提醒） |
 
@@ -47,7 +47,7 @@ docs/09-mapping-presets.md   本文
 | 类 | 字段 | 说明 |
 |---|---|---|
 | `MappingKey` | `id` / `type` / `keyRaw` / `keyName` / `x` / `y` / `extra` | 单键位；`x,y` 为 5760×3240 虚拟坐标（**原样保留，不做像素换算**） |
-| `MappingPreset` | `device` / `ratio` / `title` / `game` / `keys` / `rawJson` | 一份预设 = `default.d` 的一行 |
+| `MappingPreset` | `device` / `ratio` / `title` / `game` / `keys` / `rawJson` / `hasRatio` | 一份预设 = `default.d`（或 custom.d）的一行；`hasRatio=false` 表示 3 段 custom.d 行（无比例段，`ratio=''`），`serialize` 按它回写 3/4 段 |
 | `PresetParseResult` | `ok` / `error` / `preset` / `warnings` | 解析结果 |
 
 > `warnings: Array<string>` 是**附加字段**（契约未列）。用于「不致命但需要提示」的情况：出厂数据越界、未收录键码、未知控件类型。UI 侧已按 `result.warnings.length` / `result.warnings[0]` 使用。
@@ -336,3 +336,17 @@ devecocli build
 - 真实工程里 `pages/PresetPage.ets` 已经 `import { PresetCodec } from '../mapping/PresetCodec'` 并使用了 `parseFileText` / `parseJsonString` / `serialize` / `keyDisplayName` / `result.warnings` / `MappingConst.VIRTUAL_WIDTH`，本次构建把它一并编译通过——**数据层与现有 UI 的真实集成点已联编验证**。
 - 关键报错记录：唯一遇到的构建错误是 §9.2 第 1 行的 `$color:start_window_background` 未定义（并行任务随后补齐 `color.json` 后消失），**不是本层引入**；本层 4 个文件在真实工程与探针构建中均未产生编译错误或告警。
 - **遗留动作（交给 UI 侧）**：把 `runPresetSelfTest()` 接进「自检」页（`pages/DiagnosePage.ets`），即可让 `PresetSelfTest.ets` 进入常规编译链路；接入后建议跑一次 `devecocli build` 确认。
+
+---
+
+## 11. 2026-12-15 对齐修复（#9 预置解析）
+
+| 项 | 修复内容 | 依据 |
+|---|---|---|
+| custom.d 三段行 | `PresetCodec` / `XyPresetBridge` 按段数自动判别：4 段 `device/ratio/title/{json}`（第 2 段是合法比例且第 4 段以 `{` 开头）或 3 段 `device/title/{json}`（第 3 段以 `{` 开头，`hasRatio=false`）；`split` 保留末段余下全部 `/` | `ParamsFileBean.fromFileString z=true/false`（`ParamsFileBean.java:60-91`） |
+| 多行选行 | `XyPresetBridge.fromDotTextAt(text, device, ratio, gameId, slot)`：default 行按比例过滤（无匹配回退全部 default 行，`aky.java:106-122`）→ 候选 = custom 行 ++ 过滤后 default 行（`:220-221`）→ 取第一个 `device` 匹配行（`:223-235`；本接口无「上次标题」入参，等价 lastTitle 为空走 device-only）；无匹配 device 时 Java 返回空，本接口降级候选首行并 warning；`device<=0` 不筛机型；`ratio` 空/非法不筛比例 | `aky.java:106-153`、`agy.java:26` |
+| 屏幕比例 | `XyPresetBridge.ratioOfScreen(width,height)`：`max/min <=1.9`→16:9；`1.9~2.1`→18:9；`>=2.1`→19.5:9（1.9 归 16:9、2.1 归 19.5:9）；宽高非法返回默认 16:9 | `aky.java:124-129` |
+| 缺省值一致 | 两解析器缺失 `endX/endY` 都按 Gson=**0**（不再用 -101 哨兵）；缺失 `type/x/y` 都拒收且错误文案一致（`keys[i] 缺少字段 x` 等）；`fromPresetText` 新增可选 `deviceType/ratio` 并把选中行标题/比例回填 | `ParamsFileBean`/`EventAttribute` Gson 语义 |
+| 自检 | `PresetSelfTest` 补 3 段解析/回写、缺省一致性（与 bridge 同输入对比）、多行选行、`ratioOfScreen`；`XyPresetBridgeTest` 补多行/3 段/选行/逐字节往返；`XyPresetBridgeTest` 的往返由「键数守恒」改为「decode→encode 逐字节相等」 | — |
+
+> 已知边界：`aky.a(Context, ParamsBean)` 的屏幕边缘坐标平移（`aai.a/i/h`）与 `custom.d`/`default.d` 文件读取属于 Android 侧文件/上下文逻辑，本仓未移植（预设加载入口由调用方传入文本；`custom.d` 目前没有落盘读写入口，仅解析支持）。
