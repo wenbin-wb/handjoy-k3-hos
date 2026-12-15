@@ -182,7 +182,7 @@ Preset: 33/33 passed
 |---|---|
 | 中-1：写重试多 1 次（ETS 总尝试 4 次，Java 3 次） | **已修**：`HjSession.MAX_WRITE_RETRIES=2`（`aqq.java:52-57` 首次失败 num=1 → 最多 2 次重试，总尝试 3 次）；注释/docs/11 同步 |
 | 中-2：主动/远端断连后旧 discover 续体仍回调 onConnected（既有） | **已修**：`HjBleCentral.cleanup()` 递增 `connSeq`，让所有旧续体在 seq 校验处退出 |
-| 低-1：通用键盘帧 usage≥0x80 未按 Java byte 符号扩展（既有） | **已修**：`HjProtocol.keyboardRaw()`（0x9C → raw 200 → 50）；`HjSelfTest` 新增第 100 项（deviceType 2/3/4/6/8 均 100/100） |
+| 低-1：通用键盘帧 usage≥0x80 未按 Java byte 符号扩展（既有） | **已修**：`HjProtocol.keyboardRaw()`（0x9C → raw 200 → 50）；`HjSelfTest` 新增 usage=0x9C 符号扩展用例（总数 100 项，deviceType 2/3/4/6/8 均 100/100） |
 | 低-6：断连/重连未清 0x2000 服务特征值引用（既有） | **已修**：`cleanup()` 清空全部 xy* 特征值并重置 `xyStatus` |
 | 低-2：V2 初始化顺序用 adi 基础序列，未按 adh/adn 策略分支（既有） | **保留并记录**（§5）：需真机验证时序，本轮不改既有连接路径 |
 | 低-3：166 不消费、V1 FF04 开通知时点与 Java 有差异（既有） | **保留并记录**（§5） |
@@ -203,7 +203,7 @@ Preset: 33/33 passed
 | 低：`Widgets.ets` 代码级 `#DCE9FF` | **已修**：新增 `action_primary_desc` 令牌（base/dark）并替换 |
 | 中/交付：工作区含本机签名 `build-profile.json5`、`oh-package-lock.json5`、`re` 符号链接等非本轮改动 | **已清理**：提交前恢复签名/锁文件、移除 `re` 符号链接与 `.cache/`；提交只含本轮源码/文档/资源（`.cache/` 已加入 .gitignore） |
 
-> 复验：修复后由新的独立上下文复验人逐项复核（结论见提交说明/最终汇报）；**真机/模拟器仍无**，所有 UI 版式与 BLE 时序仍需按 §4 实测。
+> 复验：修复后由**新的独立上下文复验人**（只读）逐项复核上述 1–6 类（生命周期顺序、写入/读取 busy 与 writeFp、捕获清理、画像校验/固件/loadedFrom/文案、令牌清零、重试次数、connSeq/xy 清理、keyboardRaw、提交内容），**全部通过，未发现阻断/严重问题**；并确认 `git show --stat HEAD` 不含本机签名/锁文件/`.cache`/`re`。复验人指出「usage 0x9C 项不是列表第 100 项、只是总数 100」，已在表中修正表述。期间部分额外复验子代理/交叉复核因网络切换模型中断，未产出结论、不纳入验收依据。**真机/模拟器仍无**，所有 UI 版式与 BLE 时序仍需按 §4 实测。
 
 ---
 
