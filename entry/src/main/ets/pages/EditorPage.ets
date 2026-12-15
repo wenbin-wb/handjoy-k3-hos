@@ -697,6 +697,7 @@ export struct EditorPage {
           .justifyContent(FlexAlign.Center)
           .backgroundColor($r('app.color.overlay_scrim'))
           .hitTestBehavior(HitTestMode.Block)
+          .accessibilityText('正在与键盘通信，请稍候')
           .onClick(() => {
           })
         }
@@ -793,6 +794,7 @@ export struct EditorPage {
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
+        .accessibilityText('添加按键，打开方向键菜单')
         .bindMenu([
           { value: '键鼠方向键', action: (): void => { this.addSpecialKey('kbm'); } },
           // #24：按机型分档（adapter.a.b()：1/3/6=键鼠，2/4/5/8=手柄，Xmax=8 菜单为空）
@@ -811,6 +813,7 @@ export struct EditorPage {
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
+        .accessibilityText('切换数据：读取 A/M 空间、本地存档或预置')
         .onClick(() => {
           // 打开时按「当前数据来源」预选，避免像原版那样一进来没有任何焦点、
           // 用户不知道在改哪一份（原版是点列表项才产生焦点）；预选在 LoadDataPanel 内完成
@@ -825,6 +828,7 @@ export struct EditorPage {
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
+        .accessibilityText('按键宏：本版不下发宏，仅保留已有宏映射')
         .onClick(() => {
           // #4：不再声称「编码器已就绪」；本仓无宏库/宏动作编辑，明确告知不下发宏
           this.status = '本版不下发按键宏：宏库与宏动作编辑尚未接入，无法录制/写入宏（已有宏映射仍可保存）';
@@ -838,6 +842,7 @@ export struct EditorPage {
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
+        .accessibilityText('更多操作：保存到外设、恢复默认、保存到本地、设置游戏名称')
         // 「更多」菜单按 KeysMapToolBar.java:174-200 的顺序与文案：
         //   保存到外设（原版带子菜单 A/M：keys_map_toolbar_more_0_sub）→ 恢复默认 → 保存到本地 → 查看包名和分辨率
         // #15：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取；「保存到外设」收敛为 A 空间确认，
@@ -931,6 +936,7 @@ export struct EditorPage {
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_close_bg'))
         .borderRadius(8)
+        .accessibilityText('关闭编辑器，有未保存修改会先确认')
         .onClick(() => {
           // #15：有未保存修改时先确认「放弃修改？」
           this.requestClose();
@@ -1291,6 +1297,7 @@ export struct EditorPage {
           x: this.dirCx() - this.dirSizeVp() / 2,
           y: this.dirCy() - this.dirSizeVp() / 2
         })
+        .accessibilityText('方向盘控件：点击编辑，拖动移动，双指缩放半径')
         .onClick(() => {
           this.selectedUid = EditConst.UID_DIRECTION;
           this.panelTab = 1;
@@ -1391,6 +1398,7 @@ export struct EditorPage {
           x: this.toVpX(motion.centerX) - this.motionSizeVpOf(motion) / 2,
           y: this.toVpY(motion.centerY) - this.motionSizeVpOf(motion) / 2
         })
+        .accessibilityText('摇杆控件：点击编辑，拖动移动，双指缩放半径')
         .onClick(() => {
           // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
           this.selectedUid = EditConst.UID_MOTION;
@@ -1562,6 +1570,7 @@ export struct EditorPage {
               }
             })
         )
+        .accessibilityText(sp.blue ? '松开点：拖动移动，拖到删除图标删除' : '分身触点：拖动移动，拖到删除图标删除')
         .onClick(() => {
           // 点击分身 = 打开母键的设置面板（原版 Container.c():250-253 把 Divide 转成 parent 再开面板；
           // DragViewKeyDivide 没有覆盖单击）。分身删除只有拖到删除图标一种方式。
@@ -1594,6 +1603,7 @@ export struct EditorPage {
           x: this.mouseCx() - EditorPage.MOUSE_SIZE_VP / 2,
           y: this.mouseCy() - EditorPage.MOUSE_SIZE_VP / 2
         })
+        .accessibilityText('视角控件：点击编辑，拖动移动')
         .onClick(() => {
           // 选中视角并打开它的设置（此前误设为方向盘的 id）
           this.selectedUid = EditConst.UID_MOUSE;
@@ -1683,6 +1693,7 @@ export struct EditorPage {
         // 数据保留在母键里，切回其它类型即恢复）
         .visibility(this.selectedUid === ctrl.uid && this.panelTab === 1 ? Visibility.None :
           (ctrl.type === 8 ? Visibility.None : Visibility.Visible))
+        .accessibilityText('按键 ' + this.keyName(ctrl.keyRaw) + '，点击编辑，拖动移动')
         .onClick(() => {
           // 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角）
           this.openKeyConfig(ctrl);
@@ -1798,6 +1809,7 @@ export struct EditorPage {
               // 当前功能项高亮（原版 drag_config_item_view.xml 的 state_drawable：drag_config_item_foc）
               .backgroundColor(this.cfgItems()[this.cfgSel()].key === it.key ? $r('app.color.editor_item_selected_bg') : $r('app.color.editor_item_bg'))
               .borderRadius(8)
+              .accessibilityText('功能项 ' + it.label + '，当前 ' + it.value)
               .onClick(() => {
                 this.onCfgItem(it.key);
               })
@@ -1912,6 +1924,7 @@ export struct EditorPage {
                   .fontSize(11)
                   .backgroundColor($r('app.color.editor_accent'))
                   .fontColor(Color.White)
+                  .accessibilityText('设置疾跑锁定键')
                   .onClick(() => {
                     this.lockCapture = true;
                     this.status = '请按设备按键，作为疾跑锁定触发键';
@@ -2002,6 +2015,7 @@ export struct EditorPage {
                   .fontSize(11)
                   .backgroundColor($r('app.color.editor_accent'))
                   .fontColor(Color.White)
+                  .accessibilityText('设置连续点击开关键')
                   .onClick(() => {
                     // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
                     this.repeatCapture = !this.repeatCapture;
@@ -2013,6 +2027,7 @@ export struct EditorPage {
                   .fontSize(11)
                   .backgroundColor($r('app.color.editor_divider'))
                   .fontColor(Color.White)
+                  .accessibilityText('恢复连续点击开关键默认')
                   .onClick(() => {
                     // 原版 sbtn_assist_clear（文案 keys_map_btn_reset「恢复默认」）：
                     // 把全局开关键清回未设置。写映射对象的 repeatSwitch，编码器读的正是这个字段。
@@ -2122,6 +2137,7 @@ export struct EditorPage {
             .fontSize(13)
             .backgroundColor($r('app.color.editor_accent'))
             .fontColor(Color.White)
+            .accessibilityText('保存面板设置并返回画布')
             .onClick(() => {
               this.closeCfgPanel();
             })
