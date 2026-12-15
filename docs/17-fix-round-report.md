@@ -1,6 +1,6 @@
 # 17 · Issue #1–#17 修复轮报告（2026-12-15）
 
-> **一句话结论**：`#1`–`#12`、`#14`–`#16` 已按安卓一手源码修复并补齐回归自检；`#4` 按 Issue 给出的备选修法收口（明确本版不下发宏 + 门禁，不再堵死保存）；`#17` 完成了颜色令牌、公共组件/浮层/纯逻辑表抽取与页面样板收敛，**`EditorPage` 的巨石拆分只完成第一步（3875→3382 行；重构后 3295，独立验收修复补入 87 行）**；本轮**无真机/模拟器**，所有设备侧行为仍是静态对齐 + 自检/构建验证，真机待验清单见 §4。独立上下文验收发现的 **1 个阻断（编辑器生命周期晚发 CONFIG/锁横屏）与 1 个严重问题（写入窗口内 dirty 误清）**及若干中低项均已修复，详见 §3.6；其余既有偏差如实记录在 §5。
+> **一句话结论**：`#1`–`#12`、`#14`–`#16` 已按安卓一手源码修复并补齐回归自检；`#4` 按 Issue 给出的备选修法收口（明确本版不下发宏 + 门禁，不再堵死保存）；`#17` 完成了颜色令牌、公共组件/浮层/纯逻辑表抽取与页面样板收敛，**`EditorPage` 的巨石拆分只完成第一步（3875→3382 行；重构后 3295，独立验收修复补入 87 行）**；2026-12-15 18:00 起在 **HUAWEI Pura 80 Pro+（API 26）真机 + HJ K3（固件 8.5.898 / IC 17）** 上完成首轮真机回归：连接/设备信息、诊断页全部自检、编辑器 dirty 与生命周期、A 空间读回+写回（225B，diff 0）均通过；真机还发现并修复了 3 个静态验收未覆盖的问题（空间预检查误拦截、回读校验把包头偏移 3 计入差异、空间值按 SINT16 误解析），详见 §3.7。V1/Tmax/Xmax 与 2in1 仍无设备可验。独立上下文验收发现的 **1 个阻断（编辑器生命周期晚发 CONFIG/锁横屏）与 1 个严重问题（写入窗口内 dirty 误清）**及若干中低项均已修复，详见 §3.6；其余既有偏差如实记录在 §5。
 >
 > 基准：修复前 HEAD `6033429`；Android 一手证据 `re/jadx/sources/**` + `re/apktool/**`；本报告只记录已核实的证据，不把自检/文档当 Java 依据。
 
@@ -17,7 +17,7 @@
 | 真机回读夹具 | `docs/shots/realdevice/slot-A-readback-225B.txt`：`decode → encode` 逐字节相等；经 `EditCodec.fromXy → toXy → encode` 在 screenMin=1080/1276/1440 下也逐字节相等 |
 | 文档引用门禁 | `python tools/collect-audit-refs.py` → 163 个引用全部命中（需本地 `re/`） |
 | 独立验收 | 两位独立上下文验收人（协议/编解码/传输；编辑器/UI/重构）：前者 0 阻断/0 严重/2 中/6 低，后者初判 1 阻断/1 严重/2 中/若干低；发现项均已修复或记录，逐项见 §3.6 |
-| 真机/模拟器 | **无**。本轮只做源码对齐、构建、Node 自检；真机写入与 UI 交互均未实测 |
+| 真机/模拟器 | **K3 V2 已真机回归（2026-12-15，§3.7）**：连接、自检、dirty、生命周期、A 读回+写回（225B diff 0）；V1/Tmax/Xmax/2in1/M 写入未验 |
 
 ### 0.1 Issue 完成度总览
 
@@ -39,7 +39,7 @@
 | #14 生命周期/捕获 | ✅ 已修 | 退后台发 HID、回前台按标记恢复 CONFIG；捕获只认按下帧；自动创建仅 `panelTab===0` |
 | #15 M 空间/未保存保护 | ✅ 已修 | 「保存到 M 空间」假入口移除；dirty 指纹保护系统返回/关闭/切换数据/暂存预置；M 读取保留 |
 | #16 交互体验 | ✅ 已修 | 截图透明度+显隐、竖屏/比例校验、写成功引导（HID 配对+去设备测试+不再提醒）、InputPage 信息分层与 L/R 摇杆 |
-| #17 架构与规范 | ⚠️ **部分完成** | 颜色令牌（EditorPage 原 77 处 + Widgets 的 #DCE9FF 全部收归令牌，代码级硬编码 # 为 0）、公共组件/浮层/纯逻辑表抽取、toast/PageContainer、未使用导入、诊断页宏说明已完成；`EditorPage` 仍 3382 行（画布/配置面板/工具栏/写入逻辑未拆）；i18n 未扩展（见 §5） |
+| #17 架构与规范 | ⚠️ **部分完成** | 颜色令牌（EditorPage 原 77 处 + Widgets 的 #DCE9FF 全部收归令牌，代码级硬编码 # 为 0）、公共组件/浮层/纯逻辑表抽取、toast/PageContainer、未使用导入、诊断页宏说明已完成；`EditorPage` 仍 3387 行（画布/配置面板/工具栏/写入逻辑未拆）；i18n 未扩展（见 §5） |
 
 ---
 
@@ -106,7 +106,7 @@
 - 颜色：`EditorPage` 原 77 处硬编码色值全部替换为 `editor_*` 令牌；base/dark `color.json` 新增 34 个编辑器令牌（同一套深色面板色值，浅/深模式保持一致视觉）；`view/Widgets.ets` 原 `#DCE9FF` 收归 `action_primary_desc` 令牌；**全工程 pages/view/editor 代码级硬编码 `#` 为 0**（仅 `Widgets.ets` 一条注释提到原色值）。
 - 组件收归：`SegBtn/DirKeyCell` → `view/EditorWidgets.ets`；`AxisItem` → `view/Widgets.ets`；`RecoilEditDialog`/`GameNameDialog`/`SaveGuideDialog` → `view/Dialogs.ets`；`SaveDataPanel/LoadDataPanel` → `view/EditorOverlays.ets`；功能项/文档/type 映射纯表 → `editor/EditorConfigTable.ets`。
 - 跨页样板：新增 `view/Toast.ets`（`showToast`）与 `view/PageContainer.ets`（响应式滚动容器）；8 个页面接入共享 toast，7 页接入 PageContainer（EditorPage 无 Scroll，保留自身布局）；清理 `promptAction` 等未使用导入。
-- `EditorPage.ets` 3875→**3382** 行（修复轮前 3363 → T4 功能新增到 3875 → 重构到 3295 → 独立验收修复补入 87 行）。**未完成**：`canvasArea`、`cfgPanel`、`toolbarBar`、`handleInput`、`doWrite/readToEditor`、截图导入与编辑态仍在页内；未按 Issue 建议拆成 `EditorCanvas/EditorConfigPanel` 独立组件（状态耦合高，强行拆分风险大）。
+- `EditorPage.ets` 3875→**3387** 行（修复轮前 3363 → T4 功能新增到 3875 → 重构到 3295 → 独立验收修复补入 87 行 → 真机修复补入 5 行）。**未完成**：`canvasArea`、`cfgPanel`、`toolbarBar`、`handleInput`、`doWrite/readToEditor`、截图导入与编辑态仍在页内；未按 Issue 建议拆成 `EditorCanvas/EditorConfigPanel` 独立组件（状态耦合高，强行拆分风险大）。
 - i18n：本轮只维持既有导航/隐私字符串；页面内文案未迁移到 `$r('app.string.*')`（Issue #17 第 5 条未在本轮解决，列为后续）。
 
 ---
@@ -138,7 +138,7 @@ devecocli check arkts           # 0 error；21 条权限声明 warning（既有�
 python tools/collect-audit-refs.py   # 163 个引用全部命中（需本地 re/）
 ```
 
-产物：`entry/build/default/outputs/default/entry-default-signed.hap`（最终构建时间 2026-12-15 16:12，晚于最后源文件修改）。
+产物：`entry/build/default/outputs/default/entry-default-signed.hap`（最终构建/安装时间 2026-12-15 18:07，晚于最后源文件修改）。
 
 ### 3.2 自检（Node 24 跑工程源码）
 
@@ -166,11 +166,11 @@ Preset: 33/33 passed
 - 各模块实现者按 Java 行号逐项对照并互相核对接口（HjSession/EditorPage/DevicePage）。
 - 静态扫描：全工程 `pages/view/editor` 代码级硬编码 `#` 为 0（仅 1 条注释提到原色值）；页面无 `private toast`/`promptAction` 残留；未使用导入脚本通过；`git diff --check` 通过。
 
-### 3.5 已知未验证（必须如实标注）
+### 3.5 真机覆盖面与仍未验证项（必须如实标注）
 
-- **无真机 / 无模拟器**：所有 BLE 时序、设备状态、写入返回码、UI 版式/手势/路由均为源码推导或静态检查，未经设备实测。
-- `EditorPage` 重构后的浮层 `@Prop` 刷新、`@CustomDialog` 跨文件导出、`PageContainer` 高度、过渡动画只经构建/静态检查，未在预览/真机上点击验证。
-- 真机 `Diagnose` 页自检未执行（Node 自检不等同真机运行环境）。
+- 已真机执行（§3.7）：K3 V2 连接/设备信息、诊断页全量自检、dirty 与生命周期、A 读回+写回、HID/CONFIG 切换。
+- **仍未真机执行**：V1 通道（无 V1 设备）、Tmax/Xmax V2（无设备）、2in1 版式、M 空间写入（硬件只开放 A）、固件升级（明确只读）、截图比例提示交互；这些仍为源码推导/静态检查。
+- `EditorPage` 重构后的浮层 `@Prop` 刷新、`@CustomDialog` 跨文件导出、`PageContainer` 高度、过渡动画只经构建/真机基本点击（未做逐项视觉验收）。
 
 ### 3.6 独立验收（R6）
 
@@ -203,11 +203,32 @@ Preset: 33/33 passed
 | 低：`Widgets.ets` 代码级 `#DCE9FF` | **已修**：新增 `action_primary_desc` 令牌（base/dark）并替换 |
 | 中/交付：工作区含本机签名 `build-profile.json5`、`oh-package-lock.json5`、`re` 符号链接等非本轮改动 | **已清理**：提交前恢复签名/锁文件、移除 `re` 符号链接与 `.cache/`；提交只含本轮源码/文档/资源（`.cache/` 已加入 .gitignore） |
 
-> 复验：修复后由**新的独立上下文复验人**（只读）逐项复核上述 1–6 类（生命周期顺序、写入/读取 busy 与 writeFp、捕获清理、画像校验/固件/loadedFrom/文案、令牌清零、重试次数、connSeq/xy 清理、keyboardRaw、提交内容），**全部通过，未发现阻断/严重问题**；并确认 `git show --stat HEAD` 不含本机签名/锁文件/`.cache`/`re`。复验人指出「usage 0x9C 项不是列表第 100 项、只是总数 100」，已在表中修正表述。期间部分额外复验子代理/交叉复核因网络切换模型中断，未产出结论、不纳入验收依据。**真机/模拟器仍无**，所有 UI 版式与 BLE 时序仍需按 §4 实测。
+> 复验：修复后由**新的独立上下文复验人**（只读）逐项复核上述 1–6 类（生命周期顺序、写入/读取 busy 与 writeFp、捕获清理、画像校验/固件/loadedFrom/文案、令牌清零、重试次数、connSeq/xy 清理、keyboardRaw、提交内容），**全部通过，未发现阻断/严重问题**；并确认 `git show --stat HEAD` 不含本机签名/锁文件/`.cache`/`re`。复验人指出「usage 0x9C 项不是列表第 100 项、只是总数 100」，已在表中修正表述。期间部分额外复验子代理/交叉复核因网络切换模型中断，未产出结论、不纳入验收依据。**K3 真机已于 18:00 回归（§3.7）**，其余机型/边界仍需按 §4 实测。
+
+### 3.7 真机回归（2026-12-15 18:00–18:15）
+
+环境：HUAWEI Pura 80 Pro+（API 26，序列号 4YN0225529016147）× HJ K3（固件 **8.5.898**、IC 17、序列号 3110106900220581、连接参数 12/3/100、镜像 B）。真机 HAP 由 `devecocli run` 构建安装（18:07 产物），非静态推断。
+
+| 项目 | 实测结果 |
+|---|---|
+| 连接/初始化 | 成功；`FFF5` 原始值 `00 01 05 08 42 11 00 00 82 03 ...` → 8.5.898；`FFF9` 12/3/100；设备详情型号 K3、序列号/IC/镜像均正确；离开编辑器后连接方式回到「普通键鼠」 |
+| 诊断页自检（真机运行） | 协议 **100/100 全部通过**；逍遥编码 **80/80**；映射预置 **44/44**（33 项 + 内置预置库 11 项）；预置→设备编码 **54/54**；宏编码 **55/55**；编辑器 **62/62**；225B 夹具 `decode→encode` 逐字节相等 |
+| 编辑器 dirty | 添加方向盘 → 关闭弹「放弃修改？」；「继续编辑」留在页内；再次关闭 →「放弃修改」返回首页，无残留 |
+| 生命周期 | 编辑器内按 Home：日志 `应用退后台：下发 HID(0)`；回到前台：`应用回前台：恢复 CONFIG(1)`，编辑器仍在、按键通道恢复 |
+| 读 A | 22 控件 + 方向盘 + 鼠标；状态「已读取A空间：22 个控件 + 方向盘…已备份到手机」，`xy_backup_A` = 225B |
+| **写 A（关键）** | 读 A → 原样写回：编码 **225 字节**（deviceType=6 / 8.5.898 / strategy0，`supportRepeatSupport=true`，type20 `forceNoRepeat=false`）→ 15 块 → 回读 225B → **diff 0**，状态「写入成功并校验一致（225 字节）✅」；写后 `xy_backup_A` 与写前 225B **逐字节一致**（设备 A 未被破坏） |
+
+真机发现并已修复（静态验收未覆盖）：
+
+1. **空间预检查误拦截**（`EditorPage.doWrite`）：设备 `0x2010` 报剩余 **108 < 225**，原实现直接 return，导致「读回同一份 A 再写回」也永远保存失败。Android `adl` 写入路径**没有**该预检查（空间不足由设备返回 -1），且实测设备可覆写同尺寸映射。已改为：只告警，不拦截，由设备判定。
+2. **写后回读把包头偏移 3 计入差异**：app 写 `slot=1`（`acv` 语义），设备回读该字节恒为 0；原逐字节比较会误报「差异 1 字节」。已新增 `XiaoyaoCodec.HEADER_CALLER_OFFSET=3` 并在校验时跳过该字节（其余字节仍严格比较；长度差仍计入）。
+3. **剩余空间按 SINT16 解析**：Java `agh.a()` 用 `getIntValue(FORMAT_UINT16, 0)`（无符号）；原实现把 ≥0x8000 转负。已改为无符号，与本机实测/Java 一致。
+
+> 说明：真机验证中曾用临时调试入口把备份的原始 A（225B）写回设备（临时代码已删除，最终 HAP 重新构建安装）；最终 A 内容与原始 225B 逐字节一致。真机只覆盖 **K3 V2**，V1、Tmax/Xmax、2in1 与 M 空间写入仍未实测。
 
 ---
 
-## 4. 真机待验清单（建议按此顺序）
+## 4. 剩余真机待验清单（K3 主链路已完成，按此顺序补测）
 
 1. **V1 设备**（M2/nPro/Kmax/King1 等）：连接后写通道是否走 `0xFF02`、FF01/FF04 是否都能收到帧、固件/序列号/连接参数是否读得到。
 2. **V2 设备**：
@@ -226,7 +247,7 @@ Preset: 33/33 passed
 ## 5. 已知边界 / 后续
 
 - **#4 宏**：只做了 UI 明示 + 门禁 + 已有 type23 保真；宏库（`macro/macro_touch.d`）、宏动作编辑、`writeXiaoyaoMacro` 调用链仍未接通，需按 Android 原版（云端/本地宏文件）另立任务。
-- **#17 拆分**：`EditorPage.ets` 仍 3382 行；画布、配置面板、工具栏、输入处理、写入/回读、截图逻辑未拆成独立组件/控制器。后续建议先在 `editor/` 下抽 `EditorConfigModel`/`EditorWriteFlow` 纯逻辑，再按「状态归父、展示归子」拆组件，避免 `@Builder` 按值传参与嵌套对象刷新坑。
+- **#17 拆分**：`EditorPage.ets` 仍 3387 行；画布、配置面板、工具栏、输入处理、写入/回读、截图逻辑未拆成独立组件/控制器。后续建议先在 `editor/` 下抽 `EditorConfigModel`/`EditorWriteFlow` 纯逻辑，再按「状态归父、展示归子」拆组件，避免 `@Builder` 按值传参与嵌套对象刷新坑。
 - **i18n**：页面内硬编码中文未迁移 `$r('app.string.*')`，中英双语覆盖仍不完整。
 - **PresetPage 多行 `.d`**：`PresetCodec.parseFileText` 仍取首个非空行；多行选行仅在 `XyPresetBridge.fromDotTextAt`（编辑器导入）生效。`custom.d` 只做解析/回写格式支持，没有文件读写入口。
 - **166 回包**：协议层未消费（Java 的连接层 HID 绑定/重开通知动作在 HarmonyOS 无对应实现；当前初始化已自行开通知，无 HID Host 绑定能力）。
@@ -237,8 +258,8 @@ Preset: 33/33 passed
 - **V1 时序常数（既有）**：ETS V1 也等 `NOTIFY_SETTLE_MS=1000ms` 才发初始化；Android V1 在 FF01 后 400ms 即开始。仅影响首条命令时机，未见功能风险。
 - **GATT 写失败状态码**：`doWriteStrict` 把 write Promise 拒绝折叠为 `-96`；Java `adl` 会把 `onCharacteristicWrite` 的非 0 原始 status 返回。只影响错误码/排障文案，不影响写入成功路径。
 - **策略码**：只实现 Utman 写入路径；若未来支持其他策略，`XyDeviceProfile.strategyCode` 需从真实策略选择注入，不能固定 0。
-- **真机/模拟器**：本轮完全未执行（无设备、无模拟器实例）；所有「设备端行为」判断均为源码推导。
-- **GitHub**：本轮改动在本地分支/工作树，**未 push、未改 GitHub Issue 状态**；推送后建议按 Issue 逐条附本报告并关闭/更新。
+- **真机/模拟器**：K3 V2 主链路已实测（§3.7）；V1/Tmax/Xmax/2in1 仍无设备，相关判断为源码推导；M 空间写入未验。
+- **GitHub**：本轮先处理 #1–#17；随后仓库新增第二轮审核 Issue **#18–#40（23 项）**，除与本轮重叠的断连特征值清理（#22）、connectType 持久化（#19）、写入互斥/捕获态清理（#39 部分）等外，**其余未在本轮修复**。本轮只推送已真机验证的 #1–#17 修复，并按 Issue 逐条回复「已修/部分/待第二轮」，**不关闭 Issue**（等更多真机回归）。
 
 ---
 

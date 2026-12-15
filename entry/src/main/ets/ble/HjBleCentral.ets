@@ -1206,8 +1206,8 @@ export class HjBleCentral {
     if (b.length < 2) {
       return XyConst.SPACE_UNKNOWN;
     }
-    const raw: number = (b[0] & 0xFF) | ((b[1] & 0xFF) << 8);
-    return raw >= 0x8000 ? raw - 0x10000 : raw;
+    // Java agh.a() 用 getIntValue(FORMAT_UINT16, 0) 读无符号 16 位（SpaceLengthReader），不做 SINT16 符号扩展。
+    return (b[0] & 0xFF) | ((b[1] & 0xFF) << 8);
   }
 
   /** 压枪参数（0x2011，4 字节；源 agc：value[0..3] 为 4 组压枪力度，各 & 0xFF） */

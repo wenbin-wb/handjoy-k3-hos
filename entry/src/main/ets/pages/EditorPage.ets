@@ -3160,11 +3160,12 @@ export struct EditorPage {
       }
       // 先检查空间（避免白备份），再备份，最后写
       await this.session.refreshXiaoyaoStatus();
+      // 不再用「剩余空间 < 包长」提前拦截：Java 写入路径（adl.a(abw,...)）没有该检查，
+      // 空间不足由设备在写入时返回错误（adl 的 -1）；真机复测 free=108 < 225 时重写同尺寸映射仍成功，
+      // 说明该值不含当前映射可回收空间，提前拦截会误堵死保存（Issue #15/#21 真机验证发现）。
       const space: number = this.snap.xySpace;
       if (space >= 0 && space < blob.length) {
-        this.status = `剩余空间不足：${space} < ${blob.length}`;
-        this.busy = false;
-        return;
+        AppLog.warn('xy', `剩余空间 ${space} < ${blob.length}，仍按原版直接写入，由设备判定是否足够`);
       }
       // 备份目标恒为 A 空间（向 0x2102 写入前回读 A）
       const before: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
@@ -3193,6 +3194,10 @@ export struct EditorPage {
       } else {
         const n: number = Math.min(after.length, blob.length);
         for (let i = 0; i < n; i++) {
+          // 包头偏移 3 是调用方传值（acv 写 1），设备回读恒为 0（真机验证；docs/11 §3），不属于内容差异。
+          if (i === XiaoyaoCodec.HEADER_CALLER_OFFSET) {
+            continue;
+          }
           if (after[i] !== blob[i]) {
             diff++;
           }

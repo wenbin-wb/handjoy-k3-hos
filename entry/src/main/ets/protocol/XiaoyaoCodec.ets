@@ -468,6 +468,12 @@ export class XiaoyaoCodec {
   static readonly RECORD_COUNT_INDEX: number = 38;
   /** 总长低字节下标（`abw.java:100`，记录数之后） */
   static readonly STREAM_LEN_INDEX: number = 39;
+  /**
+   * 包头偏移 3：`abw.a()` 的调用方传值（acv 写 1、abu 写 0；**不是槽位号**，docs/11 §3 更正）。
+   * 真机写入后回读该字节恒为 0（2026-12-15 真机复测：写 1 → 回读 0，其余内容一致），
+   * 因此写后逐字节校验必须忽略该字节，否则会误报「差异 1 字节」（真机验证发现）。
+   */
+  static readonly HEADER_CALLER_OFFSET: number = 3;
   /** `GlobalConfigBean.getRepeatClickSwitch()` 的默认返回值（`GlobalConfigBean.java:12-17`） */
   static readonly REPEAT_SWITCH_DEFAULT: number = 171;
   /** `MouseBean.getMoveSpeed()` 的默认返回值（`MouseBean.java:166-171`） */
