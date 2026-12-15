@@ -9,6 +9,7 @@ import { ConfigurationConstant } from '@kit.AbilityKit';
 import { HjSession } from '../ble/HjSession';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
+import { EditStore, EditedMappingMeta } from '../common/EditStore';
 import { AppConst, RouteName } from '../common/AppConst';
 import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { AppLog } from '../common/AppLog';
@@ -57,12 +58,21 @@ export struct SettingsPage {
         this.helpCard()
         this.dataCard()
         this.developerCard()
+        this.differenceCard()
         this.aboutCard()
       }
     }
     .title($r('app.string.nav_settings'))
     .onReady((ctx: NavDestinationContext) => {
       this.pathStack = ctx.pathStack;
+    })
+    // #28：从关于页（连点版本号）返回后同步「专业模式」等双入口状态，避免开关显示反向
+    .onShown(() => {
+      this.developerMode = SettingsStore.getDeveloperMode();
+      this.keepAlive = SettingsStore.getKeepAlive();
+      this.colorMode = SettingsStore.getColorMode();
+      this.autoReconnect = SettingsStore.getAutoReconnect();
+      this.layoutOverride = SettingsStore.getLayoutOverride();
     })
     .backgroundColor($r('app.color.bg_page'))
   }
@@ -319,7 +329,11 @@ export struct SettingsPage {
   private openUrl(url: string): void {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      ctx.openLink(url, { appLinkingOnly: false });
+      // #27：openLink 失败走 Promise 拒绝，必须 catch 后回退复制链接，不能静默失败
+      ctx.openLink(url, { appLinkingOnly: false }).catch((e: BusinessError) => {
+        AppLog.warn('ui', `打开链接失败：${e.code}`);
+        this.copyToClipboard(url);
+      });
     } catch (e) {
       AppLog.warn('ui', `打开链接失败：${(e as BusinessError).code}`);
       this.copyToClipboard(url);
@@ -496,6 +510,29 @@ export struct SettingsPage {
     }
   }
 
+  /** 与安卓原版的差异说明（#28）：三个安卓独有项在鸿蒙不可用，给出可核查原因，不再静默缺失 */
+  @Builder
+  differenceCard(): void {
+    SectionCard({ title: '与安卓原版的差异' }) {
+      Column({ space: 6 }) {
+        Text('「映射加强」「强制显示悬浮球」「游戏模式」依赖安卓悬浮窗/触摸注入能力，鸿蒙系统不向第三方应用开放；' +
+          '本应用改为把映射写入键盘芯片，用逍遥模式实现键鼠映射（详见 docs/14 §2）。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
+        ActionTile({
+          title: '知识库（社区论坛）',
+          desc: '打开 HandJoy 官方论坛查看教程与讨论',
+          onTap: (): void => {
+            this.openUrl('http://bbs.handjoy.com/forum.php?mod=forumdisplay&fid=40');
+          }
+        })
+      }
+      .width('100%')
+    }
+  }
+
   /** 重置二次确认 */
   private confirmReset(): void {
     try {
@@ -521,24 +558,33 @@ export struct SettingsPage {
   }
 
   private doReset(): void {
-    // 手动型号也属于偏好，重置时必须一并清除（否则「已恢复全部设置」与实际不符）
-    SettingsStore.setDeviceTypeOverride(-1);
-    SettingsStore.setDeviceTypeOverrideName('');
+    // #28：本地设置全部清空（隐私/游戏名/备份/上次设备/外观/型号…），并同步运行时状态；
+    // 本地映射存档/自动存档也按「本地设置」语义删除（二次确认已明示）。
+    SettingsStore.clearAll();
+    try {
+      const metas: Array<EditedMappingMeta> = EditStore.list();
+      for (let i = 0; i < metas.length; i++) {
+        EditStore.remove(metas[i].name);
+      }
+      EditStore.clearAuto();
+    } catch (e) {
+      AppLog.warn('ui', `清除本地存档失败：${(e as BusinessError).code}`);
+    }
     this.modelOverride = -1;
     this.modelOverrideName = '自动识别';
-    SettingsStore.setPrivacyAgreed(false);
-    SettingsStore.setAutoReconnect(true);
-    SettingsStore.setKeepAlive(true);
-    SettingsStore.setColorMode(0);
-    SettingsStore.setLayoutOverride(-1);
-    SettingsStore.setDeveloperMode(false);
     this.colorMode = 0;
     this.autoReconnect = true;
     this.keepAlive = true;
     this.layoutOverride = -1;
     this.developerMode = false;
     HjSession.get().setDeveloperMode(false);
-    showToast(this.getUIContext(), '已重置，重新进入应用生效');
+    HjSession.get().autoReconnect = true;
+    HjSession.get().setConfigModeRequired(false);
+    KeepAlive.setEnabled(true);
+    KeepAlive.start();
+    // 主题真正跟随系统（旧实现只改状态，不调用 setColorMode）
+    this.setColorMode(0);
+    showToast(this.getUIContext(), '已重置本地设置与存档，重新进入应用生效', 2500);
   }
 
   private setColorMode(mode: number): void {

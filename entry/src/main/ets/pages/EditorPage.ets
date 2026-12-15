@@ -12,7 +12,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
-import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint } from '../protocol/XiaoyaoModel';
+import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint, XY_WIDTH_PRECISION, XY_HEIGHT_PRECISION } from '../protocol/XiaoyaoModel';
 import { XiaoyaoCodec, XyOp } from '../protocol/XiaoyaoCodec';
 import { XyPresetBridge } from '../protocol/XyPresetBridge';
 import { XyConst } from '../common/XyUuids';
@@ -120,21 +120,28 @@ export struct EditorPage {
   @State loadedFrom: string = '';
   /** 「设置游戏名称」弹窗的草稿名（gameId → 名字，对应原版 A/M 配置名）；须声明在 controller 之前 */
   @State gameNameDraft: string = '';
-  /** 「设置游戏名称」弹窗（gameId → 名字） */
-  private gameNameDialog: CustomDialogController = new CustomDialogController({
-    builder: GameNameDialog({
-      gameId: this.gameId,
-      name: this.gameNameDraft,
-      onSave: (id: number, name: string): void => {
-        SettingsStore.setGameName(id, name);
-        this.status = name.length > 0
-          ? `游戏编号 ${id} 的名称已设为「${name}」`
-          : `已清除游戏编号 ${id} 的名称`;
-      }
-    }),
-    autoCancel: true,
-    alignment: DialogAlignment.Center
-  });
+  /** 「设置游戏名称」弹窗（gameId → 名字）。
+   *  #38：controller 构造期会捕获 gameId/name，必须在每次打开时按当前值重建。 */
+  private gameNameDialog: CustomDialogController | undefined = undefined;
+
+  private openGameNameDialog(): void {
+    this.gameNameDraft = SettingsStore.getGameName(this.gameId);
+    this.gameNameDialog = new CustomDialogController({
+      builder: GameNameDialog({
+        gameId: this.gameId,
+        name: this.gameNameDraft,
+        onSave: (id: number, name: string): void => {
+          SettingsStore.setGameName(id, name);
+          this.status = name.length > 0
+            ? `游戏编号 ${id} 的名称已设为「${name}」`
+            : `已清除游戏编号 ${id} 的名称`;
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center
+    });
+    this.gameNameDialog.open();
+  }
   /** 「保存到外设成功」引导弹窗（原版说明 + HID 配对确认 + 不再提醒 + 去设备测试） */
   private saveGuideDialog: CustomDialogController = new CustomDialogController({
     builder: SaveGuideDialog({
@@ -157,12 +164,21 @@ export struct EditorPage {
   @State delY: number = -1;
   @State delW: number = 0;
   @State delH: number = 0;
+  /** 画布在窗口中的全局原点（Issue #39：删除区是工具栏全局坐标，控件位置是画布局部坐标，需换算） */
+  private canvasOriginX: number = 0;
+  private canvasOriginY: number = 0;
   /** 正在拖动任意控件（工具栏第一个图标此时显示为删除图标，KeysMapToolBar.a(true)） */
   @State dragInProgress: boolean = false;
 
+  private recordCanvasOrigin(n: Area): void {
+    this.canvasOriginX = n.globalPosition.x as number;
+    this.canvasOriginY = n.globalPosition.y as number;
+  }
+
   private recordDelZone(n: Area): void {
-    this.delX = n.globalPosition.x as number;
-    this.delY = n.globalPosition.y as number;
+    // 删除区与控件判定统一到画布局部坐标，避免安全区/挖孔导致热区错位（#39）
+    this.delX = (n.globalPosition.x as number) - this.canvasOriginX;
+    this.delY = (n.globalPosition.y as number) - this.canvasOriginY;
     this.delW = n.width as number;
     this.delH = n.height as number;
   }
@@ -206,8 +222,9 @@ export struct EditorPage {
   private static readonly MOTION_SIZE_VP: number = 60;
   /** 画布子触点（分身点/松开点）的直径（vp） */
   private static readonly SUB_POINT_VP: number = 24;
-  private static readonly DESIGN_W: number = 5760;
-  private static readonly DESIGN_H: number = 3240;
+  // #32：设计坐标常量只在 protocol/XiaoyaoModel 保留一处（5760×3240），页面不再另写魔法值
+  private static readonly DESIGN_W: number = XY_WIDTH_PRECISION;
+  private static readonly DESIGN_H: number = XY_HEIGHT_PRECISION;
   /**
    * 按键宏门禁（#4，对齐 DragViewConfigContainer.java:185-201）：
    * 固件下限 DeviceVersionBean(8, 2, 846)（`compareTo` 按 major/minor/git 依次比较）；
@@ -235,6 +252,8 @@ export struct EditorPage {
     // 先取一次真实连接快照：新建映射的 deviceType 要用当前设备型号（#5/#9）
     this.snap = this.session.snapshot();
     this.mapping = EditCodec.blank();
+    // #40：新建映射的画布半径口径必须与写入编码一致（原来 blank 固定 1080，真机 1276 会差 ~15%）
+    this.mapping.screenMin = this.screenMin();
     this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
     this.markClean();
     this.listener.onState = (s: ConnSnapshot): void => {
@@ -280,6 +299,14 @@ export struct EditorPage {
   }
 
   aboutToDisappear(): void {
+    // #20：隐藏/退出时落一份自动存档（对齐安卓 AutoSaved），异常退出也能恢复；
+    // 只有确有内容且存在未保存修改时才写，避免每次返回都产生垃圾文件。
+    if (this.isDirty() && (this.mapping.controls.length > 0 || this.mapping.direction !== null ||
+      this.mapping.mouse !== null || this.mapping.motions.length > 0)) {
+      if (EditStore.saveAuto(this.mapping)) {
+        AppLog.info('ui', '编辑器已写入自动存档');
+      }
+    }
     // 成对退订，避免离开页面后仍收到回调
     this.session.removeListener(this.listener);
     // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
@@ -763,10 +790,13 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         .bindMenu([
-          { value: '键鼠方向键', action: (): void => { this.addDirection(); } },
+          { value: '键鼠方向键', action: (): void => { this.addSpecialKey('kbm'); } },
+          // #24：按机型分档（adapter.a.b()：1/3/6=键鼠，2/4/5/8=手柄，Xmax=8 菜单为空）
+          { value: '手柄方向键', action: (): void => { this.addSpecialKey('gamepad'); } },
           // 以下两项不是安卓的入口，仅作无摇杆/鼠标硬件时的备用入口
           { value: '添加摇杆（备用入口）', action: (): void => { this.addMotion(); } },
           { value: '添加视角（备用入口）', action: (): void => { this.toggleMouse(); } }
@@ -778,6 +808,7 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         .onClick(() => {
@@ -791,6 +822,7 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         .onClick(() => {
@@ -803,6 +835,7 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         // 「更多」菜单按 KeysMapToolBar.java:174-200 的顺序与文案：
@@ -820,16 +853,7 @@ export struct EditorPage {
           {
             value: '恢复默认',
             action: (): void => {
-              this.mapping = EditCodec.blank();
-              this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
-              this.selectedUid = '';
-              this.panelTab = 0;
-              // 恢复默认后不再对应当前读入的 A/M/存档/预置来源（独立验收低-6）
-              this.loadedFrom = '';
-              this.touch();
-              // 恢复默认即重置为干净基线（#15）
-              this.markClean();
-              this.status = '已恢复默认';
+              this.confirmRestoreDefault();
             }
           },
           {
@@ -842,10 +866,15 @@ export struct EditorPage {
             }
           },
           {
+            value: '恢复自动存档',
+            action: (): void => {
+              this.restoreAutoSave();
+            }
+          },
+          {
             value: '设置游戏名称',
             action: (): void => {
-              this.gameNameDraft = SettingsStore.getGameName(this.gameId);
-              this.gameNameDialog.open();
+              this.openGameNameDialog();
             }
           },
           {
@@ -877,6 +906,7 @@ export struct EditorPage {
           .fontSize(12)
           .fontColor($r('app.color.editor_text_primary'))
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
           .backgroundColor($r('app.color.editor_button_bg'))
           .borderRadius($r('app.float.radius_chip'))
           .accessibilityText(this.bgVisible ? '隐藏对齐截图背景' : '显示对齐截图背景')
@@ -898,6 +928,7 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .constraintSize({ minHeight: $r('app.float.touch_min') })
         .backgroundColor($r('app.color.editor_close_bg'))
         .borderRadius(8)
         .onClick(() => {
@@ -961,12 +992,30 @@ export struct EditorPage {
     if (c === null) {
       return;
     }
+    // 一键两击的蓝色松开点 uid 形如 `e-<uid>`（没有数字下标），删除时不能 parseInt('e-...'-suffix)
+    if (sp.blue) {
+      c.type = XyOp.TYPE_NORMAL;
+      c.endX = 0;
+      c.endY = 0;
+      this.touch();
+      this.status = '已删除松开点，控件恢复为普通点击';
+      return;
+    }
     const j: number = parseInt(sp.uid.substring(sp.uid.lastIndexOf('-') + 1), 10);
     if (j < 0 || j >= c.points.length) {
       return;
     }
     const rest: Array<XyPoint> = c.points.slice(0, j).concat(c.points.slice(j + 1));
     c.points = rest;
+    if (rest.length === 0) {
+      // 分身删空后若仍保留 type8，母键 Visibility.None 且 validate 报错，画布上再也选不到它；
+      // 按原版「分身点即母键的触点」语义退回普通点击，保证可见/可删/可保存（Issue #39）。
+      c.type = XyOp.TYPE_NORMAL;
+      c.points = [];
+      this.touch();
+      this.status = '分身已删空，控件恢复为普通点击';
+      return;
+    }
     this.touch();
     this.status = '已删除分身 ' + (j + 1) + '（剩 ' + rest.length + ' 个）';
   }
@@ -1017,6 +1066,33 @@ export struct EditorPage {
       }
       this.panelTab = 0;
     }
+  }
+
+  /** 「添加按键」按机型分档（Issue #24）：1/3/6=键鼠方向键；2/4/5=手柄方向键；8=Xmax 菜单为空 */
+  private addSpecialKey(kind: string): void {
+    const t: number = this.snap.capability.type >= 0 ? this.snap.capability.type : this.mapping.deviceType;
+    if (t === 8) {
+      this.status = 'Xmax 不支持添加方向键（原版「添加按键」菜单为空）';
+      showToast(this.getUIContext(), this.status);
+      return;
+    }
+    if (kind === 'kbm') {
+      if (t === 2 || t === 4 || t === 5) {
+        this.status = '该机型是手柄布局，请使用手柄方向键';
+        showToast(this.getUIContext(), this.status);
+        return;
+      }
+      this.addDirection();
+      return;
+    }
+    // 手柄方向键
+    if (t === 1 || t === 3 || t === 6) {
+      this.status = '该机型是键鼠布局，请使用键鼠方向键';
+      showToast(this.getUIContext(), this.status);
+      return;
+    }
+    this.status = '手柄方向键布局本版暂未提供（当前只实现键鼠方向键）';
+    showToast(this.getUIContext(), this.status);
   }
 
   /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
@@ -1075,9 +1151,30 @@ export struct EditorPage {
             this.doSaveDialog(name, desc);
           },
           onDelete: (name: string): void => {
-            EditStore.remove(name);
-            this.loadSavedList();
-            this.status = '已删除存档：' + name;
+            // #26：删除本地存档先二次确认，防误触直接落盘删除
+            try {
+              this.getUIContext().showAlertDialog({
+                title: '删除本地存档？',
+                message: `将删除「${name}」，删除后无法恢复。`,
+                autoCancel: true,
+                primaryButton: {
+                  value: '取消',
+                  action: (): void => {
+                  }
+                },
+                secondaryButton: {
+                  value: '删除',
+                  fontColor: $r('app.color.danger'),
+                  action: (): void => {
+                    EditStore.remove(name);
+                    this.loadSavedList();
+                    this.status = '已删除存档：' + name;
+                  }
+                }
+              });
+            } catch (e) {
+              AppLog.warn('ui', '删除存档确认弹窗打开失败');
+            }
           },
           onSelect: (name: string): void => {
             this.status = '已选中存档：' + name;
@@ -1131,6 +1228,7 @@ export struct EditorPage {
       // 保存到本地成功 = 当前内容已落盘，刷新未保存基线（#15）；「当前」来源随之变为该存档（独立验收低-6）
       this.loadedFrom = name;
       this.markClean();
+      EditStore.clearAuto();
       this.status = '已保存到本地：' + name + (desc.length > 0 ? '（' + desc + '）' : '');
     } else {
       this.status = '保存失败';
@@ -1141,8 +1239,7 @@ export struct EditorPage {
 
   @Builder
   canvasArea(): void {
-    Stack() {
-      // 底色（没有截图时可见）
+    Stack() {      // 底色（没有截图时可见）
       Column() {
       }
       .width('100%')
@@ -1176,8 +1273,8 @@ export struct EditorPage {
       if (this.renderTick >= 0 && this.mapping.direction !== null) {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
-            .width(EditorPage.DOR_SIZE_VP)
-            .height(EditorPage.DOR_SIZE_VP)
+            .width('100%')
+            .height('100%')
             .fill($r('app.color.editor_fill_scrim'))
             .stroke(Color.White)
             .strokeWidth(1)
@@ -1276,8 +1373,8 @@ export struct EditorPage {
       ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
         Stack({ alignContent: Alignment.Center }) {
           Circle()
-            .width(EditorPage.MOTION_SIZE_VP)
-            .height(EditorPage.MOTION_SIZE_VP)
+            .width('100%')
+            .height('100%')
             .fill($r('app.color.editor_fill_scrim'))
             .stroke(Color.White)
             .strokeWidth(1)
@@ -1366,19 +1463,21 @@ export struct EditorPage {
             PinchGesture({ fingers: 2 })
               .onActionStart(() => {
                 const ms: Array<XyMotion> = this.mapping.motions;
-                if (this.motionSel >= 0 && this.motionSel < ms.length) {
-                  this.pinchBaseR = ms[this.motionSel].r;
+                // 多摇杆时必须用回调自身的 idx，不能读 this.motionSel（可能是上一次选中的另一个摇杆）
+                if (idx >= 0 && idx < ms.length) {
+                  this.motionSel = idx;
+                  this.pinchBaseR = ms[idx].r;
                 }
               })
               .onActionUpdate((event: GestureEvent) => {
                 const ms: Array<XyMotion> = this.mapping.motions;
-                if (this.motionSel < 0 || this.motionSel >= ms.length) {
+                if (idx < 0 || idx >= ms.length) {
                   return;
                 }
-                ms[this.motionSel].r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
+                ms[idx].r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
                 // 同方向盘：UI 改动半径后清回显，避免编码仍写旧 rDevice（#3）
-                ms[this.motionSel].hasRDevice = false;
-                ms[this.motionSel].rDevice = 0;
+                ms[idx].hasRDevice = false;
+                ms[idx].rDevice = 0;
                 this.touch();
               })
           )
@@ -1643,6 +1742,8 @@ export struct EditorPage {
     .onAreaChange((oldArea: Area, newArea: Area) => {
       this.canvasW = Number(newArea.width);
       this.canvasH = Number(newArea.height);
+      // #39：记录画布全局原点，删除区（工具栏全局坐标）与控件（画布局部坐标）统一换算
+      this.recordCanvasOrigin(newArea);
     })
   }
 
@@ -2672,6 +2773,8 @@ export struct EditorPage {
       return;
     }
     this.mapping = loaded;
+    // #40：暂存预置同样统一 screenMin 口径
+    this.mapping.screenMin = this.screenMin();
     this.selectedUid = '';
     // 来源是预置页的暂存文本（列表里没有对应文件名），不保留旧来源标记（独立验收低-6）
     this.loadedFrom = '';
@@ -2921,7 +3024,7 @@ export struct EditorPage {
       const d = display.getDefaultDisplaySync();
       return Math.min(d.width, d.height);
     } catch (e) {
-      return 1080;
+      return EditConst.SCREEN_MIN_DEFAULT;
     }
   }
 
@@ -2970,6 +3073,8 @@ export struct EditorPage {
         return;
       }
       this.mapping = loaded;
+      // #40：预置里 screenMin 默认 1080，导入后统一到当前屏幕短边，避免画布/写入半径偏差
+      this.mapping.screenMin = this.screenMin();
       this.loadedFrom = '预置:' + name;
       this.selectedUid = '';
       // 载入替换后刷新未保存基线（#15）
@@ -3002,7 +3107,13 @@ export struct EditorPage {
     try {
       const bytes: Uint8Array = await this.session.readDeviceMap(slot);
       if (bytes.length === 0) {
-        this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间是空的（键盘没有返回数据）';
+        const err: number = this.session.getLastMapReadError();
+        if (err !== 0) {
+          this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + `空间读取失败（错误码 ${err}）：` +
+            '不是“空间是空的”，请靠近键盘后重试';
+        } else {
+          this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间为空（读取成功但设备没有映射数据）';
+        }
         return;
       }
       // 完整性校验（包头魔数 02 01 / 结构 / 流长 / 记录数），共 41 字节包头
@@ -3067,6 +3178,8 @@ export struct EditorPage {
     this.mapping = m;
     // 旧存档可能带 slot=2；编辑器只写 A，载入后统一归一为 A（#15，保证任何路径不会把 slot 写成 2）
     this.mapping.slot = XyConst.SLOT_A;
+    // #40：本地存档可能来自别的屏幕短边，载入后统一到当前屏幕
+    this.mapping.screenMin = this.screenMin();
     this.loadedFrom = name;
     this.selectedUid = '';
     // 载入替换后刷新未保存基线（#15）
@@ -3079,10 +3192,27 @@ export struct EditorPage {
    * 「保存到外设」确认（#15）：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取，
    * 因此删除「保存到 M 空间」入口并收敛为 A 空间确认；任何路径都不会设置 slot=2。
    */
+  /** 写入前置条件（Issue #26）：未连接/逍遥通道未就绪时先给出具体原因，而不是等设备返回 -2 */
+  private writeBlockedReason(): string {
+    if (!this.snap.connected) {
+      return '未连接键盘，请先回首页连接';
+    }
+    if (!this.snap.xyAvailable) {
+      return '该设备未就绪或未探测到逍遥模式通道，无法写入 A 空间';
+    }
+    return '';
+  }
+
   private confirmWrite(): void {
     // #15：写入进行中禁止再次弹确认/重入
     if (this.busy) {
       this.status = '正在与键盘通信，请稍候';
+      return;
+    }
+    const blocked: string = this.writeBlockedReason();
+    if (blocked.length > 0) {
+      this.status = '无法写入：' + blocked;
+      showToast(this.getUIContext(), this.status, 2500);
       return;
     }
     // 与 doWrite 用同一份「已同步当前设备画像」的副本校验：如连接 Tmax(type=4) 时能提示鼠标段会被丢弃
@@ -3105,7 +3235,7 @@ export struct EditorPage {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
-            this.doWrite();
+            this.doWrite(false);
           }
         }
       });
@@ -3114,7 +3244,7 @@ export struct EditorPage {
     }
   }
 
-  private async doWrite(): Promise<void> {
+  private async doWrite(closeAfter: boolean = false): Promise<void> {
     if (this.busy) {
       return;
     }
@@ -3174,8 +3304,16 @@ export struct EditorPage {
         SettingsStore.setXyBackup(XyConst.SLOT_A, this.bytesToHex(before));
         AppLog.info('xy', `编辑器写入前已备份 A 空间（${before.length} 字节）`);
       } else {
-        backupNote = '；注意：保存前没能读到键盘原有内容，建议先手动读取一次做备份';
-        AppLog.warn('xy', '编辑器写入前回读为空，跳过备份');
+        const readErr: number = this.session.getLastMapReadError();
+        if (readErr !== 0) {
+          // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
+          this.status = `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`;
+          AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
+          this.busy = false;
+          return;
+        }
+        backupNote = '；写前 A 空间为空（读取成功，按首次写入处理）';
+        AppLog.info('xy', '编辑器写入前 A 空间为空（读取成功）');
       }
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
       const rcText: string = XyConst.describeError(rc);
@@ -3212,6 +3350,14 @@ export struct EditorPage {
           this.cleanFingerprint = writeFp;
           // A 空间内容已与当前（写入时）内容一致，切换数据列表里的「当前」来源随之更新
           this.loadedFrom = 'A空间';
+          EditStore.clearAuto();
+          if (closeAfter) {
+            // #20：保存并关闭——写入成功才 pop；失败路径已经留在页内并显示原因
+            this.status = '已保存到键盘，正在关闭…';
+            this.busy = false;
+            this.doPop();
+            return;
+          }
           // 与原版一致：写入成功后显示使用指南（DragViewContainer.java:624-640，
           // 由 key_show_save_guide 控制；勾「不再提醒」后不再显示）
           this.showSaveSuccessGuide();
@@ -3312,7 +3458,8 @@ export struct EditorPage {
     }
   }
 
-  /** 「关闭」按钮 / 系统返回统一出口：有未保存修改先确认，确认后才 pop */
+  /** 「关闭」按钮 / 系统返回统一出口：有未保存修改先确认，确认后才 pop。
+   * #20：对齐安卓「先写外设再关闭」——提供“保存并关闭”，失败留在页内；取消则继续编辑。 */
   private requestClose(): void {
     // #15：与系统返回一致，写入/读取期间不允许离开
     if (this.busy) {
@@ -3324,16 +3471,124 @@ export struct EditorPage {
       this.doPop();
       return;
     }
-    this.askDiscardChanges('当前有未保存的修改，离开后将丢失。确定放弃修改吗？', () => {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '未保存的修改',
+        message: '可以把当前映射写入键盘 A 空间后再关闭；写入失败会留在本页。也可以直接放弃修改。',
+        autoCancel: true,
+        primaryButton: {
+          value: '保存并关闭',
+          action: (): void => {
+            this.doWrite(true);
+          }
+        },
+        secondaryButton: {
+          value: '放弃修改',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.doPop();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '关闭确认弹窗打开失败');
       this.doPop();
-    }, () => {
-    });
+    }
   }
 
   private doPop(): void {
     if (this.pathStack !== undefined) {
       this.pathStack.pop();
     }
+  }
+
+  /** 恢复默认：优先载入当前机型/比例适用的内置预置，找不到才清空（Issue #24）；二次确认防误触 */
+  private confirmRestoreDefault(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '恢复默认键位？',
+        message: '会替换当前画布为内置默认键位（找不到匹配预置时才清空）。当前未保存的修改不会保留。',
+        autoCancel: true,
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '恢复默认',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.restoreDefaultMap();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '恢复默认确认弹窗打开失败');
+    }
+  }
+
+  /** 按当前设备类型/屏幕比例挑内置预置；没有可用预置则空白映射；结果写入状态（#24） */
+  private restoreDefaultMap(): void {
+    let loaded: EditMapping | null = null;
+    let source: string = '';
+    if (this.presetNames.length > 0) {
+      const name: string = this.presetNames[0];
+      try {
+        const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(`presets_raw/${name}.d`);
+        const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
+        const m: EditMapping = EditCodec.fromPresetText(text, this.gameId, XyConst.SLOT_A,
+          this.currentDeviceType(), this.currentRatio());
+        if (EditCodec.lastPresetError.length === 0 && m.controls.length > 0) {
+          loaded = m;
+          source = `默认预置 ${name}`;
+        }
+      } catch (e) {
+        AppLog.warn('ui', `恢复默认读取内置预置失败：${(e as BusinessError).code}`);
+      }
+    }
+    if (loaded === null) {
+      loaded = EditCodec.blank();
+      loaded.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
+      loaded.screenMin = this.screenMin();
+      source = '';
+    } else {
+      loaded.screenMin = this.screenMin();
+    }
+    this.mapping = loaded;
+    this.selectedUid = '';
+    this.panelTab = 0;
+    this.loadedFrom = '';
+    this.markClean();
+    this.touch();
+    this.status = source.length > 0 ? `已恢复默认：${source}` : '未找到匹配的默认键位，已清空画布';
+  }
+
+  /** 恢复退出/隐藏时写入的自动存档（Issue #20）；有未保存修改先确认替换 */
+  private restoreAutoSave(): void {
+    const m: EditMapping | null = EditStore.loadAuto();
+    if (m === null) {
+      showToast(this.getUIContext(), '没有可用的自动存档');
+      return;
+    }
+    const apply = (): void => {
+      this.mapping = m;
+      this.mapping.slot = XyConst.SLOT_A;
+      this.mapping.screenMin = this.screenMin();
+      this.selectedUid = '';
+      this.panelTab = 0;
+      this.loadedFrom = '';
+      this.markClean();
+      this.touch();
+      this.status = '已恢复自动存档：' + EditCodec.summary(this.mapping);
+    };
+    if (!this.isDirty()) {
+      apply();
+      return;
+    }
+    this.askDiscardChanges('恢复自动存档会替换当前未保存的编辑内容，确定继续吗？', apply, () => {
+      this.status = '已取消恢复自动存档';
+    });
   }
 
   /** 当前编码目标机型（#9）：已连接且识别到型号时用实测型号，否则用映射现有值 */

@@ -28,8 +28,6 @@ export struct DevicePage {
   @State capturedKeys: Array<number> = [];
 
   /** 压枪配置（0x2010 当前档 / 0x2011 四组力度）——当前编辑的组号与值 */
-  @State recoilEditSlot: number = 1;
-  @State recoilEditValue: number = 0;
   /** 压枪力度取值范围（原版 dialog_gunconfig_setting 的 seekbar max=100） */
   private static readonly RECOIL_MIN: number = 0;
   private static readonly RECOIL_MAX: number = 100;
@@ -38,20 +36,29 @@ export struct DevicePage {
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
 
-  /** 压枪力度编辑弹窗（原版 dialog_gunconfig_setting：一个数值 + 滑动条 0..100） */
-  private recoilDialog: CustomDialogController = new CustomDialogController({
-    builder: RecoilEditDialog({
-      slot: this.recoilEditSlot,
-      value: this.recoilEditValue,
-      min: DevicePage.RECOIL_MIN,
-      max: DevicePage.RECOIL_MAX,
-      onSave: (slot: number, v: number): void => {
-        this.saveRecoil(slot, v);
-      }
-    }),
-    autoCancel: true,
-    alignment: DialogAlignment.Center
-  });
+  /**
+   * 压枪力度编辑弹窗（原版 dialog_gunconfig_setting：一个数值 + 滑动条 0..100）。
+   * #38：CustomDialogController 构造期会静态捕获 slot/value，若只建一次，第 2–4 组会永远编辑/覆写第 1 组；
+   * 因此每次点开都按最新参数重建 controller。
+   */
+  private recoilDialog: CustomDialogController | undefined = undefined;
+
+  private openRecoilDialog(slot: number, value: number): void {
+    this.recoilDialog = new CustomDialogController({
+      builder: RecoilEditDialog({
+        slot: slot,
+        value: value,
+        min: DevicePage.RECOIL_MIN,
+        max: DevicePage.RECOIL_MAX,
+        onSave: (s: number, v: number): void => {
+          this.saveRecoil(s, v);
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center
+    });
+    this.recoilDialog.open();
+  }
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -188,6 +195,7 @@ export struct DevicePage {
       PageContainer({ tier: this.tier }) {
         this.basicCard()
         this.infoCard()
+        this.xyHelpCard()
         this.actionCard()
         this.recoilCard()
         this.settingCard()
@@ -244,6 +252,68 @@ export struct DevicePage {
         InfoRow({ label: '连接方式', value: this.snap.connectType < 0 ? '-' : (this.snap.connectType === HjConnectType.CONFIG ? '配置中' : '普通键鼠') })
       }
       .width('100%')
+    }
+  }
+
+  /** 逍遥模式与 A/M 空间说明（#29）：对齐安卓 a_m_question 三段 + Win+Alt+1/2 快捷键 */
+  @Builder
+  xyHelpCard(): void {
+    SectionCard({ title: '逍遥模式与 A/M 空间' }) {
+      Row() {
+        Column({ space: 3 }) {
+          Text('A 空间（写入/读取）')
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+          Text('快捷键：Win+Alt+1')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Column({ space: 3 }) {
+          Text('M 空间（仅读取）')
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+          Text('快捷键：Win+Alt+2')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('?')
+          .fontSize(16)
+          .fontColor($r('app.color.brand'))
+          .width($r('app.float.touch_min'))
+          .height($r('app.float.touch_min'))
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.showXyHelp();
+          })
+          .accessibilityText('查看逍遥模式与 A/M 说明')
+      }
+      .width('100%')
+    }
+  }
+
+  private showXyHelp(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '逍遥模式与 A/M 空间',
+        message: '* 逍遥模式是什么？\n' +
+          '把映射数据直接存储在外设芯片中，延迟更低、响应更快；保存后可不启动 App 直接游戏。\n\n' +
+          '* A 和 M 是什么？\n' +
+          '外设的两个存储空间，每个空间可保存一条映射配置；数据配置完成后无需启动大厅也可正常游戏。\n\n' +
+          '* 如何保存配置到外设？\n' +
+          '本应用：首页 → 连接键盘 → 键位设置 → 更多 → 保存到外设（写入 A 空间）。\n' +
+          '快捷键：Win+Alt+1（A 空间）/ Win+Alt+2（M 空间）；本版本仅支持写入 A 空间，M 空间只读。',
+        primaryButton: {
+          value: '知道了',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', 'A/M 说明弹窗失败');
     }
   }
 
@@ -370,9 +440,8 @@ export struct DevicePage {
                   showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', 2000);
                   return;
                 }
-                this.recoilEditSlot = idx + 1;
-                this.recoilEditValue = v;
-                this.recoilDialog.open();
+                // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
+                this.openRecoilDialog(idx + 1, v);
               })
               .accessibilityText(`第 ${idx + 1} 组压枪力度 ${v}`)
             }, (v: number, idx: number) => `recoil-${idx}-${v}`)

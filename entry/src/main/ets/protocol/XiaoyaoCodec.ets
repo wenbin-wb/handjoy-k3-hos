@@ -423,17 +423,49 @@ function buildKeyToDevice(): Map<number, number> {
   return t;
 }
 
-/** 建反向表（设备 usage → 内部键码）。有重复值时取内部键码较小者（1/2/3 归属鼠标键 25/26/27） */
+/**
+ * 建反向表（设备 usage → 内部键码）。
+ *
+ * 设备 usage 4..16 同时被键盘 A..M（内部 95..126）与手柄键（内部 1..15）复用
+ * （`k.java:25-57` 是「内部码 → usage」的正向表，本表是它的反解，Java 没有唯一答案）。
+ * 旧实现按内部码**升序**取最小者，导致 1..15 的手柄码劫持 4..16，键盘 A..M / F 全部错解
+ * （Issue #37，K3 回读复现）。这里按业务优先级建表：
+ *   1) 键盘键（除手柄/鼠标保留码段外的所有内部码，含 A..M 95..126、修饰键 224..231）
+ *   2) 鼠标键（25/26/27，以及 200/201/204 的别名）
+ *   3) 手柄/摇杆键（1..15）仅在无冲突时兜底
+ */
 function buildDeviceToKey(): Map<number, number> {
   const fwd: Map<number, number> = keyToDeviceTable();
   const rev: Map<number, number> = new Map<number, number>();
-  const codes: Array<number> = gInternalCodes.slice(0);
-  codes.sort((a: number, b: number): number => a - b);
-  for (let i = 0; i < codes.length; i++) {
-    const internal: number = codes[i];
+  const all: Array<number> = Array.from(fwd.keys());
+  const isGamepad = (c: number): boolean => c >= 1 && c <= 15;
+  const isMouse = (c: number): boolean => c === 25 || c === 26 || c === 27 ||
+    c === 200 || c === 201 || c === 204;
+  const put = (internal: number): void => {
     const dev: number | undefined = fwd.get(internal);
     if (dev !== undefined && !rev.has(dev)) {
       rev.set(dev, internal);
+    }
+  };
+  // 1) 键盘优先：排除手柄/鼠标保留码段；其余内部码（含 95..126、224..231、130+）都算键盘
+  for (let i = 0; i < all.length; i++) {
+    const c: number = all[i];
+    if (!isGamepad(c) && !isMouse(c)) {
+      put(c);
+    }
+  }
+  // 2) 鼠标键（1/2/3 归属鼠标 25/26/27 的既有语义）
+  for (let i = 0; i < all.length; i++) {
+    const c: number = all[i];
+    if (isMouse(c)) {
+      put(c);
+    }
+  }
+  // 3) 手柄/摇杆兜底
+  for (let i = 0; i < all.length; i++) {
+    const c: number = all[i];
+    if (isGamepad(c)) {
+      put(c);
     }
   }
   return rev;

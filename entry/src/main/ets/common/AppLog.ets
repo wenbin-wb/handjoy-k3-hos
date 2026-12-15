@@ -33,6 +33,14 @@ export class LogEntry {
   }
 }
 
+/** 可记录的错误对象形状（BusinessError / Error 都满足）；用于 catch 中保留 code/message/stack */
+export interface LoggableError {
+  code?: number;
+  message?: string;
+  stack?: string;
+  name?: string;
+}
+
 export class AppLog {
   private static readonly MAX: number = 600;
   private static entries: Array<LogEntry> = [];
@@ -51,8 +59,21 @@ export class AppLog {
     AppLog.append(LogLevel.WARN, tag, text);
   }
 
-  static error(tag: string, text: string): void {
-    AppLog.append(LogLevel.ERROR, tag, text);
+  /**
+   * 错误日志（#31）：第二参可选异常对象，自动附带 code/message/stack，避免 98 处 catch 只剩一句话。
+   * 兼容旧调用 AppLog.error(tag, text)。
+   */
+  static error(tag: string, text: string, err?: LoggableError): void {
+    let detail: string = '';
+    if (err !== undefined) {
+      const code: string = err.code !== undefined ? `code=${err.code} ` : '';
+      const msg: string = err.message !== undefined ? err.message : '';
+      detail = `（${code}${msg}）`;
+      if (err.stack !== undefined && err.stack.length > 0) {
+        AppLog.append(LogLevel.DEBUG, tag, `stack/${err.stack}`);
+      }
+    }
+    AppLog.append(LogLevel.ERROR, tag, text + detail);
   }
 
   private static append(level: LogLevel, tag: string, text: string): void {

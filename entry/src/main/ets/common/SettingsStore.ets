@@ -79,6 +79,22 @@ export class SettingsStore {
     }
   }
 
+  /** 清空全部本地偏好（#28 重置本地设置：隐私/游戏名/备份/上次设备/外观等一次性清干净） */
+  static clearAll(): void {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return;
+    }
+    try {
+      s.clearSync();
+      s.flush().catch((e: BusinessError) => {
+        AppLog.warn('biz', `清空设置失败：${e.code}`);
+      });
+    } catch (e) {
+      AppLog.warn('biz', '清空设置异常');
+    }
+  }
+
   // ---------------- 业务键 ----------------
 
   static getPrivacyAgreed(): boolean {

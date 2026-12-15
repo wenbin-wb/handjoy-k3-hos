@@ -1,0 +1,22 @@
+// 本机签名示例（复制到 build-profile.local.json5 或合并进 build-profile.json5，勿提交）
+// 首次使用：devecocli auth login && devecocli signature generate --product default
+// 然后把生成的 signingConfigs 合并到 build-profile.json5 的 app.signingConfigs，并在 products[0] 加回 signingConfig: 'default'。
+{
+  app: {
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          certpath: '<你的 .cer 路径>',
+          keyAlias: 'debugKey',
+          keyPassword: '<口令>',
+          profile: '<你的 .p7b 路径>',
+          signAlg: 'SHA256withECDSA',
+          storeFile: '<你的 .p12 路径>',
+          storePassword: '<口令>',
+        },
+      },
+    ],
+  },
+}

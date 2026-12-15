@@ -4,6 +4,7 @@
  * 说明：鸿蒙端无法注入触摸，这里提供「配置数据可读、可校验、可导出」能力，便于与原安卓版配置互通。
  */
 import { common } from '@kit.AbilityKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -15,6 +16,7 @@ import { HjSession } from '../ble/HjSession';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
+import { AppLog } from '../common/AppLog';
 
 @Component
 export struct PresetPage {
@@ -198,6 +200,14 @@ export struct PresetPage {
               this.loadIntoEditor();
             })
 
+          ActionTile({
+            title: '导出为文件（.d）',
+            desc: '保存当前方案到系统文件管理器',
+            onTap: (): void => {
+              this.exportToFile();
+            }
+          })
+
           Row({ space: 10 }) {
             ActionTile({
               title: '复制成文本',
@@ -235,6 +245,13 @@ export struct PresetPage {
           .onChange((v: string) => {
             this.importText = v;
           })
+        ActionTile({
+          title: '从文件导入（.d/.json/.txt）',
+          desc: '用系统文件选择器选择安卓方案文件',
+          onTap: (): void => {
+            this.importFromFile();
+          }
+        })
         Row({ space: 10 }) {
           ActionTile({
             title: '识别',
@@ -305,6 +322,74 @@ export struct PresetPage {
     const warn: string = result.warnings.length > 0 ? `；警告 ${result.warnings.length} 条：${result.warnings[0]}` : '';
     this.importResult =
       `解析成功：${result.preset.title}（${result.preset.keys.length} 键，型号 ${result.preset.device}，比例 ${result.preset.ratio}）${warn}`;
+    // #29：把导入结果接到详情/载入链路，避免「解析成功但无处可用」
+    this.detailTitle = result.preset.title;
+    this.detailDevice = result.preset.device;
+    this.detailRatio = result.preset.ratio;
+    this.detailGame = result.preset.game;
+    this.detailKeys = result.preset.keys;
+    this.detailJson = result.preset.rawJson;
+    this.selected = -1;
+  }
+
+  /** #29：从系统文件选择器导入 .d/.json/.txt → 回填输入框并解析 */
+  private async importFromFile(): Promise<void> {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = 1;
+      options.fileSuffixFilters = ['.d', '.json', '.txt'];
+      const uris: Array<string> = await documentPicker.select(options);
+      if (uris.length === 0) {
+        return;
+      }
+      const text: string = fileIo.readTextSync(uris[0]);
+      this.importText = text;
+      this.doImport();
+      showToast(this.getUIContext(), '已读取文件并解析');
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('ui', `文件导入失败：${err.code}`);
+      showToast(this.getUIContext(), `文件导入失败：${err.code} ${err.message}`, 2200);
+    }
+  }
+
+  /** #29：把当前详情方案导出为 .d 文本文件 */
+  private async exportToFile(): Promise<void> {
+    if (this.detailKeys.length === 0) {
+      showToast(this.getUIContext(), '当前没有可导出的方案');
+      return;
+    }
+    try {
+      const preset: MappingPreset = new MappingPreset();
+      preset.device = this.detailDevice;
+      preset.ratio = this.detailRatio;
+      preset.title = this.detailTitle;
+      preset.game = this.detailGame;
+      preset.keys = this.detailKeys;
+      preset.rawJson = this.detailJson;
+      const text: string = PresetCodec.serialize(preset);
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      options.newFileNames = [`${this.detailTitle.length > 0 ? this.detailTitle : 'handjoy'}.d`];
+      const uris: Array<string> = await documentPicker.save(options);
+      if (uris.length === 0) {
+        return;
+      }
+      const file: fileIo.File = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
+      try {
+        fileIo.writeSync(file.fd, text);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      showToast(this.getUIContext(), '已导出 .d 文件');
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('ui', `文件导出失败：${err.code}`);
+      showToast(this.getUIContext(), `文件导出失败：${err.code} ${err.message}`, 2200);
+    }
   }
 
   private async exportSelected(): Promise<void> {

@@ -61,6 +61,8 @@ class EditStoreConst {
   static readonly TAG: string = 'biz';
   /** 路径分隔符 */
   static readonly SEP: string = '/';
+  /** 异常退出/隐藏时的自动存档名（不出现在用户存档列表；Issue #20 对齐安卓 AutoSaved） */
+  static readonly AUTO_NAME: string = '__auto__';
 }
 
 // ═══════════════════════════════════════════════════════════════ 落盘 DTO（JSON 形状）
@@ -311,6 +313,9 @@ export class EditStore {
         continue;
       }
       const name: string = fileName.substring(0, fileName.length - EditStoreConst.SUFFIX.length);
+      if (name === EditStoreConst.AUTO_NAME) {
+        continue; // 自动存档不进入用户列表（在「更多 → 恢复自动存档」里单独入口，Issue #20）
+      }
       const m: EditMapping | null = EditStore.load(name);
       if (m === null) {
         continue; // load 内部已记日志
@@ -378,6 +383,21 @@ export class EditStore {
   }
 
   /** 读取一份映射；文件不存在 / 名字非法 / 格式或版本不对 → null（并记日志） */
+  /** 写自动存档（异常退出/隐藏时；Issue #20）。不进入 list()，只供 EditorPage 恢复。 */
+  static saveAuto(m: EditMapping): boolean {
+    return EditStore.save(EditStoreConst.AUTO_NAME, m);
+  }
+
+  /** 读取自动存档；没有/损坏返回 null（不抛异常） */
+  static loadAuto(): EditMapping | null {
+    return EditStore.load(EditStoreConst.AUTO_NAME);
+  }
+
+  /** 删除自动存档（用户恢复/显式保存后调用） */
+  static clearAuto(): boolean {
+    return EditStore.remove(EditStoreConst.AUTO_NAME);
+  }
+
   static load(name: string): EditMapping | null {
     if (!EditStore.isValidName(name)) {
       AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝读取：「${name}」`);

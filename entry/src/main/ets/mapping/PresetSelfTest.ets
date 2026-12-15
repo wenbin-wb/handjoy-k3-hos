@@ -248,6 +248,15 @@ export function runPresetSelfTest(): Array<PresetTestItem> {
       XyPresetBridge.ratioOfScreen(2340, 1080)
     ].join('|'));
 
+  // #40：吃鸡视角合法哨兵 endX=-2（LocalMUtman:195-204）必须能导入，不能按越界拒绝
+  const viewSentinel = '{"device":3,"ratio":"16:9","title":"视角哨兵","keys":[' +
+    '{"id":1,"keyCode":133,"type":13,"x":10,"y":20,"endX":-2,"endY":0}]}';
+  const viewRes: PresetParseResult = PresetCodec.parseJsonString('', viewSentinel);
+  equalCheck(items, '#40 吃鸡视角 endX=-2 放行并保留', 'ok=true, endX/endY=-2/0',
+    `ok=${viewRes.ok}, endX/endY=${viewRes.ok && viewRes.preset.keys.length > 0 ?
+      endSig(viewRes.preset.keys[0]) : '-'}`,
+    viewRes.ok && viewRes.preset.keys.length === 1 && endSig(viewRes.preset.keys[0]) === '-2/0');
+
   return items;
 }
 

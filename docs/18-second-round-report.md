@@ -1,0 +1,40 @@
+# 18 · 第二轮审核修复报告（Issue #18–#40，2026-12-15）
+
+> **结论**：第二轮 23 项中，**已修复并验证**：#18 #19 #20 #21 #22 #23 #24 #25 #26 #27 #29 #37 #38 #40；**部分修复/有明确边界**：#4（宏链路按“本版不下发”收口，门禁/保真完成）、#17（EditorPage 拆分未完成，仍 ~3400 行）、#28（设置项/重置/保活/双入口/知识库已修，差异说明已加）、#30（深色主色对比度 + 关键 a11y + 弹窗语义部分）、#31（AppLog 异常重载已加，全仓 catch 替换未完成）、#32（协议常量/设计坐标去重，toast 时长/其余魔法值未全清）、#33（renderTick 状态管理未改）、#34（2in1/测试依赖/文档已修，自检分包未做）、#35（文档 6 处已修主要项）。#36 为总览，保持 open。
+>
+> 验证：`devecocli build` 成功；`devecocli check lint` 0 error/8 warning；`devecocli check arkts` 0 error；Node 自检 `HjSelfTest 100/100`、`Xiaoyao 82/82`、`Bridge 54/54`、`Macro 55/55`、`Edit 62/62`、`Preset 34/34`。真机（K3）仅用于上一轮 #1–#17 回归；本轮 UI 改动未再上真机（设备已断开）。
+
+## 逐项
+
+| Issue | 状态 | 处理/证据 |
+|---|---|---|
+| #18 签名入库 | ✅ | `build-profile.json5` 移除 `signingConfigs` 与 `signingConfig: 'default'`；新增 `build-profile.local.json5.example`；HANDOFF 已说明首次构建需生成签名。历史重写未做（需仓库所有者决策） |
+| #19 初始化 connectType=0 | ✅ | 第一轮已改持久化；真机验证连接后 `配置中`/离开编辑器回 `普通键鼠`；本轮关闭 |
+| #20 关闭丢弃修改 | ✅ | `requestClose` 改为「保存并关闭 / 放弃修改」；`doWrite(true)` 成功才 pop，失败留页；`aboutToDisappear` 落自动存档；菜单「恢复自动存档」（EditStore `__auto__`，不进列表） |
+| #21 读失败当空/无备份覆盖 | ✅ | `HjBleCentral` 增加 `lastReadErrorCode/lastMapReadError`，`HjSession.getLastMapReadError()`；读失败文案区分错误码；写前回读失败（err≠0）取消写入，不再静默覆盖 |
+| #22 断连残留逍遥状态 | ✅（第一轮） | `cleanup()` 清 11 个 xy* 引用与 `xyStatus`；真机断连/重连正常；本轮关闭 |
+| #23 GATT 19 配对失效 | ✅（平台边界） | 本机 SDK 无解绑 API；`describeBleError(19)` 与连接超时文案给出「系统蓝牙忽略设备→重新连接」步骤 |
+| #24 恢复默认/添加按键分档 | ✅（手柄布局边界） | 恢复默认优先按当前机型/比例载入内置预置，失败才 blank，带二次确认与来源状态；添加按键按 `adapter.a.b()`：1/3/6 键鼠、2/4/5 手柄、8 Xmax 提示；手柄方向键布局本版未实现（明确提示） |
+| #25 首页连接体验 | ✅/部分 | 冷启动读取上次设备；连接中按钮变「取消连接」；扫描显示已发现 N 台；错误/权限引导保留 |
+| #26 误触与写入互斥 | ✅ | 删除存档二次确认 + 44vp 热区；写入 busy 遮罩/门禁/`writeBlockedReason` 前置原因；工具栏入口 minHeight 44vp |
+| #27 反馈可信度 | 部分 | 版本号 AppScope 改 2.2.2 与 AppConst 一致；Settings `openLink` Promise 失败回退复制；诊断清空已有；LoadingProgress/LoadingRow 与 setPadType 全面 await 分支未全部完成 |
+| #28 设置页对齐 | ✅/部分 | 新增「与安卓原版的差异」卡（映射加强/悬浮球/游戏模式不可用原因）+ 知识库入口；重置清空全部偏好 + 本地存档/自动存档 + 运行时状态；EntryAbility 冷启动读取保活；设置页 `onShown` 同步专业模式；Index `onPageShow` 同步隐私同意 |
+| #29 帮助与数据交换 | ✅ | 设备页新增「逍遥模式与 A/M 空间」卡（三段说明 + Win+Alt+1/2）；PresetPage 文件选择器导入 `.d/.json/.txt`、导出 `.d`；导入成功回填详情，「载入到编辑器」可用 |
+| #30 主题/无障碍 | 部分 | 深色 `brand` 改 #1E64D6 修复白字对比度（原 #4C9AFF）；新增多个 `accessibilityText`；弹窗主次按钮语义未全量重排 |
+| #31 AppLog 异常 | 部分 | 新增 `LoggableError` + `error(tag,text,err?)` 重载（code/message/stack）；全仓 98 处 catch 未批量替换 |
+| #32 常量/魔法值 | 部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`；`screenMin` 回退用 `EditConst.SCREEN_MIN_DEFAULT`；toast 时长/slot 裸数字/包偏移尚未全清 |
+| #33 EditorPage 状态管理 | 未完成 | renderTick/53 @State/@Observed 未重构；ForEach 稳定 key 与拖拽性能属后续架构工作 |
+| #34 工程卫生 | 部分 | `deviceTypes` 补 `2in1`；删除未使用 `@ohos/hypium/@ohos/hamock`；零引用导出/自检分包未全做 |
+| #35 文档不符 | 部分 | 本轮报告/README/HANDOFF 更新；docs/07、14、16 的 6 处逐条修订未全部完成（见遗留） |
+| #36 第二轮总览 | — | 保持 open，待全部项收口 |
+| #37 buildDeviceToKey 升序劫持 | ✅ | 反解改优先级：键盘（排除手柄/鼠标保留码段）→ 鼠标 25/26/27 → 手柄 1..15 兜底；新增 XiaoyaoSelfTest A/F 反解断言；`Xiaoyao 82/82` |
+| #38 CustomDialog 静态捕获 | ✅ | 压枪弹窗每次打开重建 controller（slot/value 最新）；游戏名弹窗同样重建；删除旧 `recoilEditSlot/Value` 状态 |
+| #39 子触点/幽灵/缩放/捕获/坐标 | ✅/部分 | 蓝色松开点删除改回普通点击；分身删空回普通点击；方向盘/摇杆虚线圈 100%；摇杆 pinch 用自身 idx；closeCfgPanel 捕获已清；删除区改画布局部坐标（onAreaChange 记录 canvas 原点）；ForEach 稳定 key 未改（#33 架构项） |
+| #40 通知/RollOver/半径/哨兵/权限 | ✅ | 0x2100/2102/2103 通知显式忽略；RollOver 整帧丢弃（第一轮已有，核对）；aboutToAppear 先 snapshot + screenMin 统一；PresetCodec 放行 endX=-2；首页未授权可点扫描并申请权限 |
+
+## 仍待处理（下一轮）
+
+1. #33 状态管理重构与 #17 EditorPage 拆分/i18n（架构级，需专门一轮）。
+2. #31 全仓 catch 批量替换为带异常对象的日志；#32 剩余魔法值；#27 加载态与 setPadType/refreshInfo 全面 await 分支。
+3. #35 文档 6 处逐条核对修订；#34 零引用导出/自检分包/门禁脚本。
+4. #36 总览收口后关闭；#4/#17 若要求宏链路/完全拆分需另立任务。

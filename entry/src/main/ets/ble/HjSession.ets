@@ -511,6 +511,11 @@ export class HjSession {
     return await this.ble.readXiaoyaoMap(slot);
   }
 
+  /** 最近一次回读映射的错误码：0 成功；-1 空/不足；-2 超时；-96 异常（Issue #21 区分“空”与“读失败”） */
+  getLastMapReadError(): number {
+    return this.ble.getLastMapReadError();
+  }
+
   /**
    * 写入整份映射（对应 z1/acv.java 的业务重试层）。
    * **只有 A 空间有写入通道**：原版 `abt.java:111-113` → `adl.java:168-213` 恒定写 `0x2102`，函数内无选槽动作，
