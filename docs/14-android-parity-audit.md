@@ -190,10 +190,12 @@ Get-ChildItem re\jadx\sources -Recurse -Filter *.java |
   Select-String -Pattern "new DragViewSimpleContainer"
 
 # 3) 面板控件真实可见性（XML 初始 + 代码 setVisibility）
-#    见 work/panel_visibility.py、work/field_map.py 的临时脚本思路
+python tools/audit-panel.py visible   # 面板控件真实可见性（XML + 代码交叉）
+#    python tools/audit-panel.py fields    # setVisibility 字段 → 具体控件
 
 # 4) 面板项名称与 type 转换
 #    acj.b(Context,int) 取名称；各 *Utman 的 setType(x) 取设备 type
+#    读嵌套 if 用：python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432
 ```
 
 **门禁**：`devecocli build clean` 0 告警、`devecocli check lint` 0 error、协议自检 42 条断言。

@@ -45,3 +45,31 @@ python tools/overlay-by-hypothesis.py
 ```
 
 说明：脚本只读本地文件，不连设备、不写设备。详见 `docs/13-interaction-redesign.md` §8。
+
+## 复刻对照工具（入库，只读反编译产物）
+
+| 脚本 | 用途 |
+|---|---|
+| `tools/audit-panel.py` | 审计键位设置面板的「真实可见控件」：交叉 XML 初始 `visibility` 与代码 `setVisibility()` |
+| `tools/parse-if-depth.py` | 按括号深度打印反编译方法体，正确阅读 jadx 展开的「排除法」嵌套 `if` |
+
+用法：
+
+```powershell
+# 三个视图：dump=导出控件/文案，visible=交叉可见性，fields=字段→控件映射
+python tools/audit-panel.py dump
+python tools/audit-panel.py visible
+python tools/audit-panel.py fields
+
+# 读嵌套 if 必须带缩进柱（否则容易把 return 归到错误层级）
+python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432
+```
+
+**为什么必须两边交叉核对**：逍遥模式各 `*Utman` 面板里大量控件在 XML 中是
+`visibility="gone"`，只有代码 `setVisibility(0)` 才真正显示；只看 XML 或只看 Java
+都会得出相反结论（`docs/14-android-parity-audit.md` §5/§7 的结论即由此得出）。
+
+**为什么看嵌套 if 要带深度**：jadx 把 `switch`/嵌套判断展开成多层 `if (i != X) {...}`，
+线性阅读会把 `return` 归到错误层级。本仓曾因此把摇杆面板项名读成「弹窗模式」
+（实际 `i==200` 返回「普通点击」，`i==800` 才是「弹窗模式」），被独立复核纠正，
+见 `docs/14-android-parity-audit.md` §7.4。
