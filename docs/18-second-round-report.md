@@ -24,7 +24,7 @@
 | #31 AppLog 异常 | 部分 | 新增 `LoggableError` + `error(tag,text,err?)` 重载（code/message/stack）；全仓 98 处 catch 未批量替换 |
 | #32 常量/魔法值 | ✅/部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`、`screenMin` 回退 `EditConst.SCREEN_MIN_DEFAULT`；`SettingsStore` 槽位判断用 `XyConst.SLOT_M`；新增 `XiaoyaoCodec.decodeHeader()`，页面不再访问 38–41 包偏移；pages 下 5760/3240/1080 字面量已清零；仅 toast 时长尚未统一常量 |
 | #33 EditorPage 状态管理 | 未完成 | renderTick/53 @State/@Observed 未重构；ForEach 稳定 key 与拖拽性能属后续架构工作 |
-| #34 工程卫生 | ✅/部分 | `deviceTypes` 补 `2in1`；删除未使用 `@ohos/hypium/@ohos/hamock`；新增 `tools/check.sh`/`tools/check.ps1` 门禁载体（build+lint+arkts）；零引用导出/自检分包未全做 |
+| #34 工程卫生 | ✅ | `deviceTypes` 补 `2in1`；删除未使用 `@ohos/hypium/@ohos/hamock`；新增 `tools/check.sh`/`tools/check.ps1`；删除 13 个零引用导出/成员；诊断页自检延后到首帧后并显示 LoadingRow |
 | #35 文档不符 | ✅ | docs/07 颜色/字符串声明改为可核对口径；docs/14 固件升级归类/待机键表述修正；docs/16 补第二轮说明；HANDOFF 签名说明对齐 + 示例文件 |
 | #36 第二轮总览 | — | 保持 open，待全部项收口 |
 | #37 buildDeviceToKey 升序劫持 | ✅ | 反解改优先级：键盘（排除手柄/鼠标保留码段）→ 鼠标 25/26/27 → 手柄 1..15 兜底；新增 XiaoyaoSelfTest A/F 反解断言；`Xiaoyao 82/82` |

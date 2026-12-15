@@ -114,9 +114,6 @@ export class XyConst {
    */
   static readonly CONNECT_SETTLE_MS: number = 1400;
   static readonly NOTIFY_SETTLE_MS: number = 1000;
-  /** 历史遗留：原「向 0x2001 写槽位号后等待再读」的等待。原版回读并不写 0x2001（abt.java:82-86 → adl.e(1)/(2) 直接读），
-   *  本常量已无调用，仅为避免外部引用断裂而保留；新代码不要使用 */
-  static readonly READ_SLOT_SETTLE_MS: number = 300;
   /** 原版判定回读数据有效的最小长度（z1/abt.java:80：length > 10） */
   static readonly MIN_READ_BYTES: number = 11;
 }

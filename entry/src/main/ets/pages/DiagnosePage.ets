@@ -18,7 +18,7 @@ import { common } from '@kit.AbilityKit';
 import { AppLog, LogEntry } from '../common/AppLog';
 import { AppConst } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, InfoRow, ActionTile, EmptyTip } from '../view/Widgets';
+import { SectionCard, InfoRow, ActionTile, EmptyTip, LoadingRow } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 
@@ -34,6 +34,9 @@ export struct DiagnosePage {
   @State macroItems: Array<MacroTestItem> = [];
   @State editItems: Array<EditTestItem> = [];
   @State onlyError: boolean = false;
+  /** #34：自检延后到首帧之后执行，并显示 loading，避免进页面卡首帧 */
+  @State selfTestLoading: boolean = true;
+  private selfTestTimer: number = -1;
   @State exportPath: string = '';
 
   private session: HjSession = HjSession.get();
@@ -44,13 +47,23 @@ export struct DiagnosePage {
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    this.runAll();
     this.logs = AppLog.snapshot().reverse();
     AppLog.subscribe(this.logCb);
+    // #34：先让首帧渲染 LoadingRow，再在下一轮事件循环跑全量自检
+    this.selfTestLoading = true;
+    this.selfTestTimer = setTimeout(() => {
+      this.selfTestTimer = -1;
+      this.runAll();
+      this.selfTestLoading = false;
+    }, 50);
   }
 
   aboutToDisappear(): void {
     AppLog.unsubscribe(this.logCb);
+    if (this.selfTestTimer !== -1) {
+      clearTimeout(this.selfTestTimer);
+      this.selfTestTimer = -1;
+    }
     if (this.refreshTimer !== -1) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = -1;
@@ -94,6 +107,9 @@ export struct DiagnosePage {
   build() {
     NavDestination() {
       PageContainer({ tier: this.tier }) {
+        if (this.selfTestLoading) {
+          LoadingRow('正在运行自检…')
+        }
         this.selfTestCard()
         this.presetTestCard()
         this.xiaoyaoTestCard()

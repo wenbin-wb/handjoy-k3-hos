@@ -224,22 +224,8 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.LAYOUT_OVERRIDE, v);
   }
 
-  /** 逍遥模式映射备份（十六进制字符串，空串表示无备份） */
-  static getXyBackup(slot: number): string {
-    return SettingsStore.getStr(slot === XyConst.SLOT_M ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, '');
-  }
-
   static setXyBackup(slot: number, hex: string): void {
     SettingsStore.put(slot === XyConst.SLOT_M ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, hex);
-  }
-
-  /** 写尾包 support（4 字节，来自 0x2011）备份 */
-  static getXySupport(slot: number): string {
-    return SettingsStore.getStr(slot === XyConst.SLOT_M ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, '');
-  }
-
-  static setXySupport(slot: number, hex: string): void {
-    SettingsStore.put(slot === XyConst.SLOT_M ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, hex);
   }
 
   /**

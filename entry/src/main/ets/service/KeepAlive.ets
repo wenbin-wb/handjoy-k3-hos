@@ -22,10 +22,6 @@ export class KeepAlive {
     KeepAlive.enabled = v;
   }
 
-  static isRunning(): boolean {
-    return KeepAlive.running;
-  }
-
   /** 开始长时任务（幂等） */
   static async start(): Promise<void> {
     if (KeepAlive.running || !KeepAlive.enabled) {

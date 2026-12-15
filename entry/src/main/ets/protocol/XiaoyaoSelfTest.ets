@@ -665,17 +665,3 @@ export class XyTestSummary {
   failed: Array<string> = [];
 }
 
-/** 跑一遍并汇总 */
-export function xiaoyaoSelfTestSummary(): XyTestSummary {
-  const items: Array<XyTestItem> = runXiaoyaoSelfTest();
-  const s: XyTestSummary = new XyTestSummary();
-  s.total = items.length;
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].pass) {
-      s.passed++;
-    } else {
-      s.failed.push(`${items[i].name}: 期望 ${items[i].expected} 实际 ${items[i].actual}`);
-    }
-  }
-  return s;
-}

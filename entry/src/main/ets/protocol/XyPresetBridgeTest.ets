@@ -530,16 +530,3 @@ export function xyBridgeTestSummary(): XyBridgeTestSummary {
   return s;
 }
 
-/** 结果文本（便于日志/调试输出；`replaceAll` 仅用于替掉换行，保持单行可读） */
-export function xyBridgeTestText(items: Array<XyBridgeTestItem>): string {
-  let text: string = '';
-  for (let i = 0; i < items.length; i++) {
-    const item: XyBridgeTestItem = items[i];
-    text += `${item.pass ? 'PASS' : 'FAIL'} ${item.name}`;
-    if (!item.pass) {
-      text += ` | 期望 ${replaceAll(item.expected, '\n', ' ')} | 实际 ${replaceAll(item.actual, '\n', ' ')}`;
-    }
-    text += '\n';
-  }
-  return text;
-}
