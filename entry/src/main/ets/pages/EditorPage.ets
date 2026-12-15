@@ -30,6 +30,7 @@ import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SegBtn, DirKeyCell } from '../view/EditorWidgets';
 import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
+import { EditorToolbar, EditorToolbarCallbacks } from '../view/EditorToolbar';
 import { showToast } from '../view/Toast';
 import {
   CfgItem,
@@ -212,6 +213,8 @@ export struct EditorPage {
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
+  /** 顶部工具栏回调绑定（#17 拆分；aboutToAppear 里一次性绑定到本页方法） */
+  private toolbarCb: EditorToolbarCallbacks = new EditorToolbarCallbacks();
   // 尺寸取安卓 dimens.xml（DragViewContainer.java:196-201 读取）：
   //   drag_item_view_width/height = 40dp（普通按键）
   //   drag_dor_view_width/height  = 55dp（方向盘、视角）
@@ -266,6 +269,7 @@ export struct EditorPage {
     this.loadSavedList();
     this.loadPresetNames();
     this.consumePendingPreset();
+    this.bindToolbarCallbacks();
     // #14（独立验收阻断项）：方向/配置模式/标记必须在**第一个 await 之前**完成。
     // 否则 loadBackground 期间用户返回或退后台时，aboutToDisappear 已发 HID/竖屏，
     // 晚到的异步续体又会把设备切回 CONFIG 并重新锁横屏（键鼠停在配置模式 = 死锁风险）。
@@ -629,7 +633,14 @@ export struct EditorPage {
         this.canvasArea()
         // 原版：工具栏顶部居中、topMargin=100px；同时它就是删除区（拖按键进来松手即删）
         Row() {
-          this.toolbarBar()
+          EditorToolbar({
+            deviceLabel: this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3',
+            dragInProgress: this.dragInProgress,
+            showBg: this.bgPixelMap !== undefined,
+            bgVisible: this.bgVisible,
+            bgOpacity: this.bgOpacity,
+            callbacks: this.toolbarCb
+          })
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
@@ -755,196 +766,70 @@ export struct EditorPage {
   // 位置：DragViewContainer.java:525-528 —— leftMargin 居中、topMargin=100px
   // 「添加按键」菜单 = 手柄方向键 / 键鼠方向键；「更多」菜单 = 保存到外设（A 空间） / 恢复默认 / 保存到本地 / 查看包名比例
 
-  @Builder
-  toolbarBar(): void {
-    Row({ space: 6 }) {
-      // dev_denoter（原版第一个设备图标）：拖动任意控件时变为删除图标（KeysMapToolBar.a(boolean)
-      // 换 seeting_bar_icon_delete），把控件拖到它上面松手即删除（DragView.java:296-306）
-      if (this.dragInProgress) {
-        Image($r('app.media.seeting_bar_icon_delete'))
-          .width(34)
-          .height(34)
-          .objectFit(ImageFit.Contain)
-          .draggable(false)
-          .padding(2)
-          .backgroundColor($r('app.color.editor_toolbar_chip_bg'))
-          .borderRadius(8)
-          .onAreaChange((_o: Area, n: Area) => {
-            this.recordDelZone(n);
-          })
-      } else {
-        Text(this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3')
-          .fontSize(12)
-          .fontColor(Color.White)
-          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.editor_toolbar_chip_bg'))
-          .borderRadius(8)
-          .onAreaChange((_o: Area, n: Area) => {
-            this.recordDelZone(n);
-          })
-      }
-
-      // 「添加按键」菜单：KeysMapToolBar.java:247-261 —— K3（deviceType=6）经 adapter/a.b(6) 得 4096，
-      // 只加入「键鼠方向键」一项（没有手柄方向键）。摇杆与视角不在此菜单：
-      // 安卓由摇杆移动 / 鼠标位移事件生成（ControllerAdapter$1.java:190、:417），见 handleInput。
-      Text('添加按键')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-        .backgroundColor($r('app.color.editor_button_bg'))
-        .borderRadius(8)
-        .accessibilityText('添加按键，打开方向键菜单')
-        .bindMenu([
-          { value: '键鼠方向键', action: (): void => { this.addSpecialKey('kbm'); } },
-          // #24：按机型分档（adapter.a.b()：1/3/6=键鼠，2/4/5/8=手柄，Xmax=8 菜单为空）
-          { value: '手柄方向键', action: (): void => { this.addSpecialKey('gamepad'); } },
-          // 以下两项不是安卓的入口，仅作无摇杆/鼠标硬件时的备用入口
-          { value: '添加摇杆（备用入口）', action: (): void => { this.addMotion(); } },
-          { value: '添加视角（备用入口）', action: (): void => { this.toggleMouse(); } }
-        ])
-
-      // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版是编辑器内浮层
-      // （DragViewLoadContainer，DragViewContainer.java:1050-1070），点开后列文件选择载入
-      Text('切换数据')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-        .backgroundColor($r('app.color.editor_button_bg'))
-        .borderRadius(8)
-        .accessibilityText('切换数据：读取 A/M 空间、本地存档或预置')
-        .onClick(() => {
-          // 打开时按「当前数据来源」预选，避免像原版那样一进来没有任何焦点、
-          // 用户不知道在改哪一份（原版是点列表项才产生焦点）；预选在 LoadDataPanel 内完成
-          this.panelTab = 4;
-          this.touch();
-        })
-
-      Text('按键宏')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-        .backgroundColor($r('app.color.editor_button_bg'))
-        .borderRadius(8)
-        .accessibilityText('按键宏：本版不下发宏，仅保留已有宏映射')
-        .onClick(() => {
-          // #4：不再声称「编码器已就绪」；本仓无宏库/宏动作编辑，明确告知不下发宏
-          this.status = '本版不下发按键宏：宏库与宏动作编辑尚未接入，无法录制/写入宏（已有宏映射仍可保存）';
-          showToast(this.getUIContext(), '本版暂不支持按键宏：宏库/宏动作编辑未接入，无法录制或下发宏');
-        })
-
-      Text('更多')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-        .backgroundColor($r('app.color.editor_button_bg'))
-        .borderRadius(8)
-        .accessibilityText('更多操作：保存到外设、恢复默认、保存到本地、设置游戏名称')
-        // 「更多」菜单按 KeysMapToolBar.java:174-200 的顺序与文案：
-        //   保存到外设（原版带子菜单 A/M：keys_map_toolbar_more_0_sub）→ 恢复默认 → 保存到本地 → 查看包名和分辨率
-        // #15：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取；「保存到外设」收敛为 A 空间确认，
-        // 不再提供「保存到 M 空间」假入口（确认弹窗里注明这一限制）。
-        // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
-        .bindMenu([
-          {
-            value: '保存到外设',
-            action: (): void => {
-              this.confirmWrite();
-            }
-          },
-          {
-            value: '恢复默认',
-            action: (): void => {
-              this.confirmRestoreDefault();
-            }
-          },
-          {
-            value: '保存到本地',
-            action: (): void => {
-              // 原版打开另存为浮层（DragViewSaveContainer）：文件名 + 描述 + 已有数据列表 + 保存/返回。
-              // 输入状态由 SaveDataPanel 自己初始化（描述初值取 mapping.desc）。
-              this.panelTab = 5;
-              this.touch();
-            }
-          },
-          {
-            value: '恢复自动存档',
-            action: (): void => {
-              this.restoreAutoSave();
-            }
-          },
-          {
-            value: '设置游戏名称',
-            action: (): void => {
-              this.openGameNameDialog();
-            }
-          },
-          {
-            value: '查看包名和分辨率',
-            action: (): void => {
-              const d: display.Display = display.getDefaultDisplaySync();
-              // 原版格式 pkg_and_ratio：「包名：%s,分辨率比例：%s」
-              this.status = '包名：' + (this.mapping.game.length > 0 ? this.mapping.game : '未设置') +
-                ',分辨率比例：' + d.width + '×' + d.height;
-            }
-          },
-          {
-            value: '导入游戏截图（鸿蒙补充）',
-            action: (): void => {
-              this.importBackground();
-            }
-          },
-          {
-            value: '演示按键（无键盘时验证）',
-            action: (): void => {
-              this.demoKeyPress();
-            }
-          }
-        ])
-
-      // #16：对齐截图快捷显隐 + 透明度滑杆（仅导入了截图时出现；新 UI 走 editor_* 令牌）
-      if (this.bgPixelMap !== undefined) {
-        Text(this.bgVisible ? '背景开' : '背景关')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_primary'))
-          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-          .backgroundColor($r('app.color.editor_button_bg'))
-          .borderRadius($r('app.float.radius_chip'))
-          .accessibilityText(this.bgVisible ? '隐藏对齐截图背景' : '显示对齐截图背景')
-          .onClick(() => {
-            this.bgVisible = !this.bgVisible;
-          })
-        Slider({ value: this.bgOpacity, min: 0, max: 1, step: 0.05, style: SliderStyle.OutSet })
-          .width(84)
-          .selectedColor($r('app.color.editor_highlight'))
-          .trackColor($r('app.color.editor_divider'))
-          .blockColor($r('app.color.editor_text_primary'))
-          .accessibilityText(`截图背景透明度 ${Math.round(this.bgOpacity * 100)}%`)
-          .onChange((v: number) => {
-            this.bgOpacity = v;
-          })
-      }
-
-      Text('关闭')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-        .backgroundColor($r('app.color.editor_close_bg'))
-        .borderRadius(8)
-        .accessibilityText('关闭编辑器，有未保存修改会先确认')
-        .onClick(() => {
-          // #15：有未保存修改时先确认「放弃修改？」
-          this.requestClose();
-        })
-    }
-    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-    .backgroundColor($r('app.color.editor_toolbar_bg'))
-    .borderRadius(10)
+  /** 绑定顶部工具栏回调（#17 拆分：EditorToolbar 只发事件，业务仍在 EditorPage） */
+  private bindToolbarCallbacks(): void {
+    const cb: EditorToolbarCallbacks = this.toolbarCb;
+    cb.onAreaChange = (n: Area): void => {
+      this.recordDelZone(n);
+    };
+    cb.onAddKbm = (): void => {
+      this.addSpecialKey('kbm');
+    };
+    cb.onAddGamepad = (): void => {
+      this.addSpecialKey('gamepad');
+    };
+    cb.onAddMotion = (): void => {
+      this.addMotion();
+    };
+    cb.onAddMouse = (): void => {
+      this.toggleMouse();
+    };
+    cb.onSwitchData = (): void => {
+      this.panelTab = 4;
+      this.touch();
+    };
+    cb.onMacro = (): void => {
+      // #4：不再声称「编码器已就绪」；本仓无宏库/宏动作编辑，明确告知不下发宏
+      this.status = '本版不下发按键宏：宏库与宏动作编辑尚未接入，无法录制/写入宏（已有宏映射仍可保存）';
+      showToast(this.getUIContext(), '本版暂不支持按键宏：宏库/宏动作编辑未接入，无法录制或下发宏');
+    };
+    cb.onSaveExternal = (): void => {
+      this.confirmWrite();
+    };
+    cb.onRestoreDefault = (): void => {
+      this.confirmRestoreDefault();
+    };
+    cb.onSaveLocal = (): void => {
+      this.panelTab = 5;
+      this.touch();
+    };
+    cb.onRestoreAuto = (): void => {
+      this.restoreAutoSave();
+    };
+    cb.onGameName = (): void => {
+      this.openGameNameDialog();
+    };
+    cb.onShowPkgInfo = (): void => {
+      const d: display.Display = display.getDefaultDisplaySync();
+      // 原版格式 pkg_and_ratio：「包名：%s,分辨率比例：%s」
+      this.status = '包名：' + (this.mapping.game.length > 0 ? this.mapping.game : '未设置') +
+        ',分辨率比例：' + d.width + '×' + d.height;
+    };
+    cb.onImportBg = (): void => {
+      this.importBackground();
+    };
+    cb.onDemo = (): void => {
+      this.demoKeyPress();
+    };
+    cb.onToggleBg = (): void => {
+      this.bgVisible = !this.bgVisible;
+    };
+    cb.onBgOpacityChange = (v: number): void => {
+      this.bgOpacity = v;
+    };
+    cb.onClose = (): void => {
+      this.requestClose();
+    };
   }
 
   /** 子触点扁平视图：分身点（type 8 的 points）+ 一键两击的松开点（type 10 的 endX/endY，蓝）。
