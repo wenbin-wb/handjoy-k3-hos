@@ -58,10 +58,19 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    // 应用回前台：恢复 RSSI 轮询；若当前仍在编辑/测试页（configModeRequired=true）则恢复 CONFIG(1)
+    // （Issue #14；Android 由页面 onStart 重新写 1，DragViewActivity.java:167-169）
+    HjSession.get().onAppForeground().catch((e: BusinessError) => {
+      AppLog.warn('ui', `应用回前台生命周期处理失败：${e.code} ${e.message}`);
+    });
   }
 
   onBackground(): void {
     AppLog.info('ui', '应用进入后台');
+    // 应用退后台：已连接则恢复 HID(0)，避免玩家切回游戏时键鼠无响应（Android app/a.java:84-89）
+    HjSession.get().onAppBackground().catch((e: BusinessError) => {
+      AppLog.warn('ui', `应用退后台生命周期处理失败：${e.code} ${e.message}`);
+    });
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {

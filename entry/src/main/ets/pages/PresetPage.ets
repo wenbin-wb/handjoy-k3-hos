@@ -13,6 +13,8 @@ import { PresetLibrary, PresetMeta } from '../mapping/PresetLibrary';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { HjSession } from '../ble/HjSession';
 import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
 
 @Component
 export struct PresetPage {
@@ -80,25 +82,11 @@ export struct PresetPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.listCard()
-          this.detailCard()
-          this.importCard()
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
+      PageContainer({ tier: this.tier }) {
+        this.listCard()
+        this.detailCard()
+        this.importCard()
       }
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
     }
     .title($r('app.string.nav_preset'))
     .onReady((ctx: NavDestinationContext) => {
@@ -292,12 +280,12 @@ export struct PresetPage {
     preset.keys = this.detailKeys;
     preset.rawJson = this.detailJson;
     AppStorage.setOrCreate('editor.pendingPreset', PresetCodec.serialize(preset));
-    this.toast('已载入到编辑器');
+    showToast(this.getUIContext(), '已载入到编辑器');
     if (this.pathStack !== undefined) {
       this.pathStack.pop();
     } else {
       // 无栈可退（直接打开的场景）提示手动返回
-      this.toast('请返回键位设置查看');
+      showToast(this.getUIContext(), '请返回键位设置查看');
     }
   }
 
@@ -334,17 +322,9 @@ export struct PresetPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      this.toast('已复制到剪贴板');
+      showToast(this.getUIContext(), '已复制到剪贴板');
     } catch (e) {
-      this.toast(`复制失败：${(e as BusinessError).code}`);
-    }
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
-    } catch (e) {
-      // 忽略
+      showToast(this.getUIContext(), `复制失败：${(e as BusinessError).code}`);
     }
   }
 }

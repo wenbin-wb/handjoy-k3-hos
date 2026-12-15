@@ -52,6 +52,12 @@ export class StoreKey {
   static readonly GAME_NAMES: string = 'game_names';
   /** 保存到外设成功后是否还显示使用指南（对应安卓 key_show_save_guide，勾「不再提醒」后置 false） */
   static readonly SHOW_SAVE_GUIDE: string = 'key_show_save_guide';
+  /**
+   * 设备连接方式（0=HID 普通键鼠 / 1=CONFIG 配置模式）。
+   * 对应安卓内存态 HjAppDataBean.b（默认 1，app/b.java:7），
+   * 连接初始化时作为 V1 cmd221 与 V2 0xFFF6 的写入值（z1/ade.java:111、z1/adi.java:114-119、z1/adh.java:38）。
+   */
+  static readonly CONNECT_TYPE: string = 'connect_type';
   static readonly XY_BACKUP_A: string = 'xy_backup_A';
   static readonly XY_BACKUP_M: string = 'xy_backup_M';
   static readonly XY_SUPPORT_A: string = 'xy_support_A';

@@ -4,7 +4,7 @@
  * 数据层：protocol/EditModel + EditCodec（编辑器模型 ↔ 设备模型）、common/EditStore（本地保存）
  * 写入：EditCodec.toXy → XiaoyaoCodec.encode → HjSession.writeDeviceConfig（写前自动备份 + 空间检查 + 写后回读比对）
  */
-import { promptAction, display, window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { resourceManager } from '@kit.LocalizationKit';
@@ -13,7 +13,8 @@ import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint } from '../protocol/XiaoyaoModel';
-import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
+import { XiaoyaoCodec, XyOp } from '../protocol/XiaoyaoCodec';
+import { XyPresetBridge } from '../protocol/XyPresetBridge';
 import { XyConst } from '../common/XyUuids';
 import { HjConnectType } from '../common/HjConst';
 import { EditControl, EditMapping } from '../protocol/EditModel';
@@ -26,7 +27,18 @@ import { image } from '@kit.ImageKit';
 import { AppLog } from '../common/AppLog';
 import { RouteName } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+import { SegBtn, DirKeyCell } from '../view/EditorWidgets';
+import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
+import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
+import { showToast } from '../view/Toast';
+import {
+  CfgItem,
+  CfgKind,
+  CFG_ITEM_TYPES,
+  cfgDocByKindAndSel,
+  cfgItemsByKind,
+  cfgSelIndexByKind
+} from '../editor/EditorConfigTable';
 
 /** 画布上的子触点：分身模式的分身点 / 一键两击的「松开点」（蓝） */
 class SubPoint {
@@ -44,77 +56,6 @@ class SubPoint {
     this.idx = idx;
     this.x = x;
     this.y = y;
-  }
-}
-
-/** 设置面板左栏的一行设置项（对应安卓 drag_config_item_view.xml 的 40dp 行） */
-class CfgItem {
-  key: string = '';
-  label: string = '';
-  value: string = '';
-
-  constructor(key: string, label: string, value: string) {
-    this.key = key;
-    this.label = label;
-    this.value = value;
-  }
-}
-
-/** 类型下拉项 */
-class TypeOption {
-  label: string = '';
-  type: number = 1;
-
-  constructor(label: string, type: number) {
-    this.label = label;
-    this.type = type;
-  }
-}
-
-/**
- * 设置面板的三态/两态按钮（原版 SuperTextView）。
- * 必须是 @Component + @Prop：@Builder 的参数按值传递，状态变化后高亮不会刷新
- * （本会话已两次踩这个坑：StatusChip/InfoRow 与此同因改过一次）。
- */
-@Component
-struct SegBtn {
-  @Prop label: string = '';
-  @Prop on: boolean = false;
-  onTap: () => void = (): void => {};
-
-  build() {
-    Text(this.label)
-      .fontSize(12)
-      .fontColor(this.on ? '#1E64D6' : Color.White)
-      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-      .backgroundColor(this.on ? '#99FFFFFF' : '#55222222')
-      .borderRadius(8)
-      .border({ width: 1, color: this.on ? '#1E64D6' : '#66FFFFFF' })
-      .onClick(() => {
-        this.onTap();
-      })
-  }
-}
-
-/** 方向盘十字表格的格子（原版 up/left/down/right_key_denoter，格内只显示键名） */
-@Component
-struct DirKeyCell {
-  @Prop keyName: string = '';
-  onTap: () => void = (): void => {};
-
-  build() {
-    Text(this.keyName)
-      .fontSize(12)
-      .fontColor(Color.White)
-      .textAlign(TextAlign.Center)
-      .layoutWeight(1)
-      .height(56)
-      .backgroundColor('#33222222')
-      .borderRadius(8)
-      .border({ width: 1, color: '#66FFFFFF' })
-      .onClick(() => {
-        this.onTap();
-      })
   }
 }
 
@@ -139,7 +80,6 @@ export struct EditorPage {
   @State presetNames: Array<string> = [];
   @State presetIndex: number = -1;
   @State gameId: number = 0;
-  @State slot: number = 1;
   @State renderTick: number = 0;
   @State busy: boolean = false;
   /**
@@ -151,6 +91,9 @@ export struct EditorPage {
    */
   @State bgPath: string = '';
   @State bgPixelMap: image.PixelMap | undefined = undefined;
+  /** 对齐截图透明度（0..1，默认 1=原图）与显隐开关（#16：工具栏快捷开关 + 滑杆） */
+  @State bgOpacity: number = 1;
+  @State bgVisible: boolean = true;
   /** 上次读取的设备映射（用于对比）。
    * 浮动面板：0=无 1=属性 2=列表 3=存档 */
   @State panelTab: number = 0;
@@ -192,12 +135,17 @@ export struct EditorPage {
     autoCancel: true,
     alignment: DialogAlignment.Center
   });
-  /** 「切换数据」浮层：选中条目的类型（1=A 2=M 3=存档 4=预置）与名称 */
-  @State loadKind: number = 0;
-  @State loadSelName: string = '';
-    /** 「保存到本地」浮层的文件名与描述（原版 dragv_setting_save 的两个输入框） */
-  @State saveDialogName: string = '';
-  @State saveDialogDesc: string = '';
+  /** 「保存到外设成功」引导弹窗（原版说明 + HID 配对确认 + 不再提醒 + 去设备测试） */
+  private saveGuideDialog: CustomDialogController = new CustomDialogController({
+    builder: SaveGuideDialog({
+      onGoTest: (): void => {
+        this.goDeviceTest();
+      }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Center
+  });
+  /** 「切换数据」/「保存到本地」浮层的选中项与输入框状态已收归 view/EditorOverlays.ets 的独立组件 */
   /** 飞行按键的当前中心（vp） */
   @State flyX: number = 0;
   @State flyY: number = 0;
@@ -226,7 +174,19 @@ export struct EditorPage {
   @State lockCapture: boolean = false;
   /** 摇杆「疾跑锁定开关」的界面状态（安卓打开时不写数据，只在关闭时清 lock_run） */
   @State lockUiOn: boolean = false;
+  /** onShown 是否已执行过：首次显示的 CONFIG 由 aboutToAppear 下发，之后每次重新显示在 onShown 补发 */
+  private shownOnce: boolean = false;
+  /**
+   * 编辑器是否被其它页面覆盖（例如保存引导「去设备测试」推入 InputPage）。
+   * 覆盖期间 EditorPage 仍在栈里、监听器仍会收到输入事件，必须忽略，否则测试按键会误添/误改映射。
+   */
+  private pageCovered: boolean = false;
   private pathStack: NavPathStack | undefined = undefined;
+  /**
+   * 未保存变更基线：当前 mapping 的内容指纹（#15）。
+   * 只在「载入替换 / 保存成功 / 写入校验成功 / 恢复默认」后刷新；选中控件、开关面板不改变 mapping，不误报 dirty。
+   */
+  private cleanFingerprint: string = '';
   /** 拖拽基准：记录手势开始时的控件设计坐标与上一次累计偏移，避免累计量被重复相加 */
   private dragUid: string = '';
   private dragBaseX: number = 0;
@@ -236,7 +196,6 @@ export struct EditorPage {
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
-  private static readonly TYPE_OPTIONS: Array<TypeOption> = EditorPage.buildTypes();
   // 尺寸取安卓 dimens.xml（DragViewContainer.java:196-201 读取）：
   //   drag_item_view_width/height = 40dp（普通按键）
   //   drag_dor_view_width/height  = 55dp（方向盘、视角）
@@ -249,11 +208,35 @@ export struct EditorPage {
   private static readonly SUB_POINT_VP: number = 24;
   private static readonly DESIGN_W: number = 5760;
   private static readonly DESIGN_H: number = 3240;
+  /**
+   * 按键宏门禁（#4，对齐 DragViewConfigContainer.java:185-201）：
+   * 固件下限 DeviceVersionBean(8, 2, 846)（`compareTo` 按 major/minor/git 依次比较）；
+   * 已有 type23 数量上限 i3 >= 5（macro_key_reach_limit）。
+   */
+  private static readonly MACRO_MIN_FIRMWARE_MAJOR: number = 8;
+  private static readonly MACRO_MIN_FIRMWARE_MINOR: number = 2;
+  private static readonly MACRO_MIN_FIRMWARE_GIT: number = 846;
+  private static readonly MACRO_KEY_LIMIT: number = 5;
+  /**
+   * 写入策略码（#5）：0=Utman 主策略、3=兼容 Utman；`acj.k()` 在这两个值下走 Utman 面板/写入路径。
+   * 本端只实现 Utman（`acj` 系列面板 + `acv` 写入），故固定写 0；非 0 会让 `supportRepeatSupport` 直接 false。
+   */
+  private static readonly STRATEGY_UTMAN: number = 0;
+  private static readonly STRATEGY_UTMAN_COMPAT: number = 3;
+  /** 连续点击默认频率：DragViewConfigKeyRepeatUtman.java:27 `q = 5`、:135-137 `freq == 0 → setFreq(q)` */
+  private static readonly REPEAT_FREQ_DEFAULT: number = 5;
+  /** 截图比例告警阈值：截图横屏比例与当前屏幕横屏比例相差超过 5% 即提示（#16） */
+  private static readonly BG_RATIO_TOLERANCE: number = 0.05;
+  /** 方向切换请求序号（#14：防止异步 getLastWindow 的晚到回调覆盖「已退出页面」的竖屏恢复） */
+  private orientationSeq: number = 0;
 
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    // 先取一次真实连接快照：新建映射的 deviceType 要用当前设备型号（#5/#9）
+    this.snap = this.session.snapshot();
     this.mapping = EditCodec.blank();
-    this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : 6;
+    this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
+    this.markClean();
     this.listener.onState = (s: ConnSnapshot): void => {
       this.snap = s;
     };
@@ -261,18 +244,22 @@ export struct EditorPage {
       this.handleInput(ev);
     };
     this.session.addListener(this.listener);
-    this.snap = this.session.snapshot();
     this.loadSavedList();
     this.loadPresetNames();
     this.consumePendingPreset();
-    // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）
-    this.bgPath = SettingsStore.getEditorBgUri();
-    await this.loadBackground(this.bgPath);
-    // 进入即横屏全屏，让横屏游戏截图与画布比例一致
+    // #14（独立验收阻断项）：方向/配置模式/标记必须在**第一个 await 之前**完成。
+    // 否则 loadBackground 期间用户返回或退后台时，aboutToDisappear 已发 HID/竖屏，
+    // 晚到的异步续体又会把设备切回 CONFIG 并重新锁横屏（键鼠停在配置模式 = 死锁风险）。
     this.applyOrientation(true);
     // 进入编辑：把设备切到配置模式（connectType=1），按键数据才会上报给 App。
     // 依据 drag/DragViewActivity.java:167-169：onStart 里 f.a().a(f.a().f(), 1)
+    // #14：同时置「需要配置模式」标记，退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG
+    this.session.setConfigModeRequired(true);
     await this.enterConfigMode();
+    // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）。
+    // 这个 await 的续体只更新 bgPixelMap/bgPath，不再包含任何生命周期副作用。
+    this.bgPath = SettingsStore.getEditorBgUri();
+    await this.loadBackground(this.bgPath);
   }
 
   /** 进入键位编辑：设备切到配置模式（connectType=1），否则键盘停在 HID 模式、App 收不到按键 */
@@ -297,7 +284,8 @@ export struct EditorPage {
     this.session.removeListener(this.listener);
     // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
     this.applyOrientation(false);
-    // 退出编辑：设备恢复 HID，键盘继续能操作手机
+    // #14：清除配置模式标记并恢复 HID，避免玩家切回游戏时键鼠无响应
+    this.session.setConfigModeRequired(false);
     this.leaveConfigMode();
     // 清掉未完成的交互状态（飞行动画、按键捕获、删除图标态）
     this.flyActive = false;
@@ -318,7 +306,11 @@ export struct EditorPage {
   private applyOrientation(landscape: boolean): void {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const seq: number = ++this.orientationSeq;
       window.getLastWindow(ctx).then((win: window.Window) => {
+        if (seq !== this.orientationSeq) {
+          return; // 已有更新的方向请求（如页面已退出恢复竖屏），丢弃旧续体
+        }
         const o: window.Orientation = landscape ? window.Orientation.LANDSCAPE : window.Orientation.UNSPECIFIED;
         win.setPreferredOrientation(o).catch((e: BusinessError) => {
           AppLog.warn('ui', `切换方向失败：code=${e.code} message=${e.message}`);
@@ -332,7 +324,9 @@ export struct EditorPage {
           AppLog.warn('ui', `设置系统栏失败：code=${e.code} message=${e.message}`);
         });
       }).catch((e: BusinessError) => {
-        AppLog.warn('ui', `取窗口失败：code=${e.code} message=${e.message}`);
+        if (seq === this.orientationSeq) {
+          AppLog.warn('ui', `取窗口失败：code=${e.code} message=${e.message}`);
+        }
       });
     } catch (e) {
       AppLog.warn('ui', '切换方向异常');
@@ -382,6 +376,11 @@ export struct EditorPage {
    * 导入游戏截图作为对齐背景（零权限）。
    * 官方文档：PhotoViewPicker「应用无需申请权限即可使用该接口」。
    * 用法：在游戏里用系统截图 → 回到本页导入 → 对着截图拖映射点 → 保存到键盘。
+   *
+   * #16：导入前用 ImageSource.getImageInfo() 读取实际像素宽高：
+   * - 竖屏截图（w < h）或与当前屏幕横屏比例相差 > 5%：弹确认说明「会按整屏拉伸、建议横屏重截」，
+   *   用户可选「仍然导入 / 取消」，绝不静默拉伸；
+   * - 状态栏给出截图尺寸与比例信息。
    */
   private async importBackground(): Promise<void> {
     try {
@@ -398,25 +397,22 @@ export struct EditorPage {
         this.status = '导入失败：取不到应用目录';
         return;
       }
-      // 拷贝进沙箱：Picker URI 只有临时权限，退出后台后失效（官方文档明确）
-      let srcFile: fileIo.File | undefined = undefined;
-      try {
-        srcFile = fileIo.openSync(result.photoUris[0], fileIo.OpenMode.READ_ONLY);
-        fileIo.copyFileSync(srcFile.fd, dst);
-      } finally {
-        if (srcFile !== undefined) {
-          fileIo.closeSync(srcFile);
+      // 先读尺寸做比例校验（不拷贝、不覆盖已有截图）
+      const size: image.Size | undefined = await this.readImageSize(result.photoUris[0]);
+      let w: number = 0;
+      let h: number = 0;
+      if (size !== undefined) {
+        w = size.width;
+        h = size.height;
+        const reason: string = this.checkBackgroundRatio(w, h);
+        if (reason.length > 0) {
+          this.confirmImportBackground(result.photoUris[0], dst, w, h, reason);
+          return;
         }
-      }
-      this.bgPath = dst;
-      SettingsStore.setEditorBgUri(dst);
-      await this.loadBackground(dst);
-      if (this.bgPixelMap !== undefined) {
-        this.status = '已导入截图：现在可以对着游戏画面拖动映射点了';
       } else {
-        this.status = '截图已保存，但读取失败（可能不是图片格式）';
+        AppLog.warn('ui', '未能读取截图尺寸，跳过比例校验并继续导入');
       }
-      AppLog.info('ui', '编辑器已导入对齐背景');
+      await this.copyAndLoadBackground(result.photoUris[0], dst, w, h);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       this.status = `导入截图失败：code=${err.code} message=${err.message}`;
@@ -424,9 +420,168 @@ export struct EditorPage {
     }
   }
 
+  /**
+   * 读取相册图片的真实像素宽高（#16）。
+   * 依据本机 SDK：@ohos.multimedia.image.d.ts 中 ImageSource.getImageInfo(index?: number): Promise<ImageInfo>，
+   * 返回 ImageInfo.size { width, height }。失败返回 undefined（调用方继续导入但状态栏注明未校验比例）。
+   */
+  private async readImageSize(uri: string): Promise<image.Size | undefined> {
+    let file: fileIo.File | undefined = undefined;
+    let source: image.ImageSource | undefined = undefined;
+    try {
+      file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+      source = image.createImageSource(file.fd);
+      const info: image.ImageInfo = await source.getImageInfo();
+      return info.size;
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('ui', `读取截图尺寸失败：code=${err.code} message=${err.message}`);
+      return undefined;
+    } finally {
+      if (source !== undefined) {
+        try {
+          await source.release();
+        } catch (e) {
+          AppLog.warn('ui', '释放截图 ImageSource 失败');
+        }
+      }
+      if (file !== undefined) {
+        try {
+          fileIo.closeSync(file);
+        } catch (e) {
+          AppLog.warn('ui', '关闭截图来源失败');
+        }
+      }
+    }
+  }
+
+  /**
+   * 校验截图比例（#16）：竖屏（w < h）或与当前屏幕横屏比例相差超过 5% 时返回提示原因；空串 = 可接受。
+   * 只提示、不静默拉伸：由用户选择「仍然导入」或「取消」。
+   */
+  private checkBackgroundRatio(w: number, h: number): string {
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return '';
+    }
+    let screenW: number = 0;
+    let screenH: number = 0;
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      screenW = d.width;
+      screenH = d.height;
+    } catch (e) {
+      AppLog.warn('ui', '读取屏幕尺寸失败，跳过截图比例校验');
+      return '';
+    }
+    const screenLong: number = Math.max(screenW, screenH);
+    const screenShort: number = Math.min(screenW, screenH);
+    if (screenLong <= 0 || screenShort <= 0) {
+      return '';
+    }
+    if (w < h) {
+      return `截图为竖屏（${w}×${h}），编辑器画布是横屏（屏幕 ${screenW}×${screenH}），导入后会按整屏拉伸并与游戏画面错位，建议在游戏横屏状态下重新截图`;
+    }
+    const shotRatio: number = w / h;
+    const screenRatio: number = screenLong / screenShort;
+    const diff: number = Math.abs(shotRatio - screenRatio) / screenRatio;
+    if (diff > EditorPage.BG_RATIO_TOLERANCE) {
+      return `截图比例 ${shotRatio.toFixed(2)}:1（${w}×${h}）与屏幕横屏比例 ${screenRatio.toFixed(2)}:1` +
+        `（${screenW}×${screenH}）相差 ${(diff * 100).toFixed(0)}%`;
+    }
+    return '';
+  }
+
+  /** 截图比例异常时的确认弹窗（#16）：取消 = 不导入；仍然导入 = 拷贝进沙箱并加载 */
+  private confirmImportBackground(uri: string, dst: string, w: number, h: number, reason: string): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '截图比例和屏幕不一致',
+        message: `${reason}。仍然导入会按整屏拉伸显示，映射点可能与游戏内按钮错位；建议重新截一张横屏游戏截图。`,
+        autoCancel: false,
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+            this.status = `已取消导入截图（${w}×${h}，比例 ${EditorPage.ratioText(w, h)} 与屏幕不一致）`;
+          }
+        },
+        secondaryButton: {
+          value: '仍然导入',
+          action: (): void => {
+            this.copyAndLoadBackground(uri, dst, w, h);
+          }
+        }
+      });
+    } catch (e) {
+      this.status = '截图比例确认弹窗打开失败，已取消导入';
+      AppLog.warn('ui', '截图比例确认弹窗打开失败');
+    }
+  }
+
+  /** 把选中的截图拷贝进沙箱并加载为画布背景（Picker URI 只有临时权限，退出后台后失效） */
+  private async copyAndLoadBackground(uri: string, dst: string, w: number, h: number): Promise<void> {
+    let srcFile: fileIo.File | undefined = undefined;
+    try {
+      srcFile = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+      fileIo.copyFileSync(srcFile.fd, dst);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      this.status = `导入截图失败：code=${err.code} message=${err.message}`;
+      AppLog.warn('ui', `拷贝对齐截图失败：${err.code}`);
+      return;
+    } finally {
+      if (srcFile !== undefined) {
+        try {
+          fileIo.closeSync(srcFile);
+        } catch (e) {
+          AppLog.warn('ui', '关闭截图来源失败');
+        }
+      }
+    }
+    this.bgPath = dst;
+    SettingsStore.setEditorBgUri(dst);
+    await this.loadBackground(dst);
+    if (this.bgPixelMap !== undefined) {
+      // 新截图默认全不透明并显示：避免沿用上次调低的透明度导致导入后看不见
+      this.bgOpacity = 1;
+      this.bgVisible = true;
+      const shotRatio: string = EditorPage.ratioText(w, h);
+      const screenRatio: string = this.screenRatioText();
+      const sizePart: string = w > 0 && h > 0
+        ? `${w}×${h}（${w < h ? '竖屏' : '横屏'}，比例 ${shotRatio}${screenRatio.length > 0 ? '；屏幕 ' + screenRatio : ''}）`
+        : '（未读取到尺寸，未做比例校验）';
+      this.status = `已导入截图 ${sizePart}：现在可以对着游戏画面拖动映射点了`;
+    } else {
+      this.status = '截图已保存，但读取失败（可能不是图片格式）';
+    }
+    AppLog.info('ui', `编辑器已导入对齐背景 ${w}×${h}`);
+  }
+
+  /** 宽高 → 长边/短边比例文字（如 2.23:1）；非法值返回 '-' */
+  private static ratioText(w: number, h: number): string {
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return '-';
+    }
+    const long: number = Math.max(w, h);
+    const short: number = Math.min(w, h);
+    return `${(long / short).toFixed(2)}:1`;
+  }
+
+  /** 当前屏幕横屏比例文字（长边/短边）；读取失败返回空串 */
+  private screenRatioText(): string {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      return EditorPage.ratioText(Math.max(d.width, d.height), Math.min(d.width, d.height));
+    } catch (e) {
+      AppLog.warn('ui', '读取屏幕比例失败');
+      return '';
+    }
+  }
+
   private clearBackground(): void {
     this.bgPath = '';
     this.bgPixelMap = undefined;
+    this.bgOpacity = 1;
+    this.bgVisible = true;
     SettingsStore.setEditorBgUri('');
     const p: string = this.bgFilePath();
     if (p.length > 0) {
@@ -437,20 +592,6 @@ export struct EditorPage {
       }
     }
     this.status = '已清除对齐截图';
-  }
-
-  private static buildTypes(): Array<TypeOption> {
-    const list: Array<TypeOption> = [];
-    list.push(new TypeOption('普通点击', 1));
-    list.push(new TypeOption('MOBA(3)', 3));
-    list.push(new TypeOption('连击', 7));
-    list.push(new TypeOption('分身触点', 8));
-    list.push(new TypeOption('一键两击', 10));
-    list.push(new TypeOption('吃鸡视角', 13));
-    list.push(new TypeOption('按下点击', 17));
-    list.push(new TypeOption('辅助射击', 20));
-    list.push(new TypeOption('按键宏', 23));
-    return list;
   }
 
   build() {
@@ -499,16 +640,38 @@ export struct EditorPage {
           Row({ space: 8 }) {
             Text(this.summaryText())
               .fontSize(11)
-              .fontColor('#CCFFFFFF')
+              .fontColor($r('app.color.editor_text_strong'))
             Text(this.status)
               .fontSize(10)
-              .fontColor('#CCFFD666')
+              .fontColor($r('app.color.editor_text_warning'))
               .constraintSize({ maxWidth: '50%' })
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .width('100%')
           .padding({ left: 10, right: 10, top: 6 })
+        }
+        // #15（独立验收严重项）：写入/读取键盘期间的全屏遮罩，阻断画布手势/工具栏/浮层点击，
+        // 避免异步窗口内修改映射（写完后只按写入前捕获的指纹清 dirty，新编辑仍保持未保存）。
+        if (this.busy) {
+          Column({ space: 10 }) {
+            Text('正在与键盘通信…')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.editor_text_primary'))
+            Text(this.status)
+              .fontSize(11)
+              .fontColor($r('app.color.editor_text_soft'))
+              .textAlign(TextAlign.Center)
+              .padding({ left: 24, right: 24 })
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor($r('app.color.overlay_scrim'))
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => {
+          })
         }
       }
       .width('100%')
@@ -521,9 +684,32 @@ export struct EditorPage {
     })
     // 每次显示都刷新：连接状态可能变了；预置页「载入到编辑器」的暂存也要在这里消费
     .onShown(() => {
+      // 重新显示：恢复处理输入事件（覆盖期间暂停，见 pageCovered）
+      this.pageCovered = false;
       this.snap = this.session.snapshot();
       this.loadSavedList();
       this.consumePendingPreset();
+      // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
+      // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
+      this.session.setConfigModeRequired(true);
+      if (this.shownOnce) {
+        this.enterConfigMode();
+      }
+      this.shownOnce = true;
+    })
+    // 系统返回键：有未保存修改时二次确认「放弃修改？」。
+    // 依据本机 SDK：NavDestination.onBackPressed(callback: () => boolean)，返回 true 拦截默认返回、false 走默认 pop。
+    .onBackPressed(() => {
+      // #15：写入/读取键盘期间禁止离开（异步窗口内的退出会让写入结果与页面生命周期错位）
+      if (this.busy) {
+        this.status = '正在与键盘通信，请稍候再离开';
+        return true;
+      }
+      if (!this.isDirty()) {
+        return false;
+      }
+      this.requestClose();
+      return true;
     })
     .backgroundColor(Color.Black)
   }
@@ -539,7 +725,7 @@ export struct EditorPage {
   //   dev_denoter(设备图标) / add_special_key(添加按键) / select_data(切换数据)
   //   / macro_function(按键宏) / more_function(更多) / exit_btn(关闭)
   // 位置：DragViewContainer.java:525-528 —— leftMargin 居中、topMargin=100px
-  // 「添加按键」菜单 = 手柄方向键 / 键鼠方向键；「更多」菜单 = 保存到外设(A/M) / 重置映射 / 保存到本地 / 查看包名比例
+  // 「添加按键」菜单 = 手柄方向键 / 键鼠方向键；「更多」菜单 = 保存到外设（A 空间） / 恢复默认 / 保存到本地 / 查看包名比例
 
   @Builder
   toolbarBar(): void {
@@ -553,7 +739,7 @@ export struct EditorPage {
           .objectFit(ImageFit.Contain)
           .draggable(false)
           .padding(2)
-          .backgroundColor('#CC222222')
+          .backgroundColor($r('app.color.editor_toolbar_chip_bg'))
           .borderRadius(8)
           .onAreaChange((_o: Area, n: Area) => {
             this.recordDelZone(n);
@@ -563,7 +749,7 @@ export struct EditorPage {
           .fontSize(12)
           .fontColor(Color.White)
           .padding({ left: 8, right: 8, top: 8, bottom: 8 })
-          .backgroundColor('#CC222222')
+          .backgroundColor($r('app.color.editor_toolbar_chip_bg'))
           .borderRadius(8)
           .onAreaChange((_o: Area, n: Area) => {
             this.recordDelZone(n);
@@ -577,7 +763,7 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor('#CC333333')
+        .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         .bindMenu([
           { value: '键鼠方向键', action: (): void => { this.addDirection(); } },
@@ -592,12 +778,11 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor('#CC333333')
+        .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         .onClick(() => {
           // 打开时按「当前数据来源」预选，避免像原版那样一进来没有任何焦点、
-          // 用户不知道在改哪一份（原版是点列表项才产生焦点）
-          this.preselectLoaded();
+          // 用户不知道在改哪一份（原版是点列表项才产生焦点）；预选在 LoadDataPanel 内完成
           this.panelTab = 4;
           this.touch();
         })
@@ -606,47 +791,52 @@ export struct EditorPage {
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor('#CC333333')
+        .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         .onClick(() => {
-          this.status = '宏编辑暂未开放（编码器已就绪）';
+          // #4：不再声称「编码器已就绪」；本仓无宏库/宏动作编辑，明确告知不下发宏
+          this.status = '本版不下发按键宏：宏库与宏动作编辑尚未接入，无法录制/写入宏（已有宏映射仍可保存）';
+          showToast(this.getUIContext(), '本版暂不支持按键宏：宏库/宏动作编辑未接入，无法录制或下发宏');
         })
 
       Text('更多')
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor('#CC333333')
+        .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
         // 「更多」菜单按 KeysMapToolBar.java:174-200 的顺序与文案：
         //   保存到外设（原版带子菜单 A/M：keys_map_toolbar_more_0_sub）→ 恢复默认 → 保存到本地 → 查看包名和分辨率
-        // ArkUI 的 bindMenu 不支持二级子菜单，故「保存到外设」点开后再弹 A/M 二选一对话框，
-        // 等价于原版展开子菜单（文案沿用 keys_map_save_auto / keys_map_save_mannual）。
+        // #15：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取；「保存到外设」收敛为 A 空间确认，
+        // 不再提供「保存到 M 空间」假入口（确认弹窗里注明这一限制）。
         // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
         .bindMenu([
           {
             value: '保存到外设',
             action: (): void => {
-              this.askSaveSlot();
+              this.confirmWrite();
             }
           },
           {
             value: '恢复默认',
             action: (): void => {
               this.mapping = EditCodec.blank();
-              this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : 6;
+              this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
               this.selectedUid = '';
               this.panelTab = 0;
+              // 恢复默认后不再对应当前读入的 A/M/存档/预置来源（独立验收低-6）
+              this.loadedFrom = '';
               this.touch();
+              // 恢复默认即重置为干净基线（#15）
+              this.markClean();
               this.status = '已恢复默认';
             }
           },
           {
             value: '保存到本地',
             action: (): void => {
-              // 原版打开另存为浮层（DragViewSaveContainer）：文件名 + 描述 + 已有数据列表 + 保存/返回
-              this.saveDialogName = '';
-              this.saveDialogDesc = this.mapping.desc;
+              // 原版打开另存为浮层（DragViewSaveContainer）：文件名 + 描述 + 已有数据列表 + 保存/返回。
+              // 输入状态由 SaveDataPanel 自己初始化（描述初值取 mapping.desc）。
               this.panelTab = 5;
               this.touch();
             }
@@ -681,20 +871,42 @@ export struct EditorPage {
           }
         ])
 
+      // #16：对齐截图快捷显隐 + 透明度滑杆（仅导入了截图时出现；新 UI 走 editor_* 令牌）
+      if (this.bgPixelMap !== undefined) {
+        Text(this.bgVisible ? '背景开' : '背景关')
+          .fontSize(12)
+          .fontColor($r('app.color.editor_text_primary'))
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.editor_button_bg'))
+          .borderRadius($r('app.float.radius_chip'))
+          .accessibilityText(this.bgVisible ? '隐藏对齐截图背景' : '显示对齐截图背景')
+          .onClick(() => {
+            this.bgVisible = !this.bgVisible;
+          })
+        Slider({ value: this.bgOpacity, min: 0, max: 1, step: 0.05, style: SliderStyle.OutSet })
+          .width(84)
+          .selectedColor($r('app.color.editor_highlight'))
+          .trackColor($r('app.color.editor_divider'))
+          .blockColor($r('app.color.editor_text_primary'))
+          .accessibilityText(`截图背景透明度 ${Math.round(this.bgOpacity * 100)}%`)
+          .onChange((v: number) => {
+            this.bgOpacity = v;
+          })
+      }
+
       Text('关闭')
         .fontSize(12)
         .fontColor(Color.White)
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor('#CC8B2E2E')
+        .backgroundColor($r('app.color.editor_close_bg'))
         .borderRadius(8)
         .onClick(() => {
-          if (this.pathStack !== undefined) {
-            this.pathStack.pop();
-          }
+          // #15：有未保存修改时先确认「放弃修改？」
+          this.requestClose();
         })
     }
     .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-    .backgroundColor('#99000000')
+    .backgroundColor($r('app.color.editor_toolbar_bg'))
     .borderRadius(10)
   }
 
@@ -759,66 +971,52 @@ export struct EditorPage {
     this.status = '已删除分身 ' + (j + 1) + '（剩 ' + rest.length + ' 个）';
   }
 
-  /** 按当前数据来源预选列表项（切换数据浮层打开时调用） */
-  private preselectLoaded(): void {
-    this.loadKind = 0;
-    this.loadSelName = '';
-    if (this.loadedFrom === 'A空间') {
-      this.loadKind = 1;
+  /**
+   * 底部「载入」（LoadDataPanel 回调）：按选中的条目类型执行（读取外设 / 载入存档 / 导入预置）。
+   * #15：载入会替换当前编辑内容，若存在未保存修改先二次确认「放弃修改？」；取消则保持浮层与当前内容不变。
+   */
+  private doLoadSelection(kind: number, selName: string): void {
+    if (kind === 0) {
+      this.status = '先在上面选一个要载入的条目';
       return;
     }
-    if (this.loadedFrom === 'M空间') {
-      this.loadKind = 2;
+    if (!this.isDirty()) {
+      this.performLoadSelection(kind, selName);
       return;
     }
-    if (this.loadedFrom.startsWith('预置:')) {
-      this.loadKind = 4;
-      this.loadSelName = this.loadedFrom.substring(3);
-      return;
-    }
-    const list: Array<EditedMappingMeta> = this.savedList;
-    const from: string = this.loadedFrom;
-    // 循环里不碰 @State（lint：循环内频繁读写状态变量），先收集结果再赋值
-    let found: boolean = false;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].name === from) {
-        found = true;
-        break;
-      }
-    }
-    if (found) {
-      this.loadKind = 3;
-      this.loadSelName = from;
-    }
+    this.askDiscardChanges('载入会替换当前未保存的编辑内容，确定放弃修改吗？', () => {
+      this.performLoadSelection(kind, selName);
+    }, () => {
+      this.status = '已取消载入：保留当前编辑内容';
+    });
   }
 
-  /** 底部「载入」：按选中的条目类型执行（读取外设 / 载入存档 / 导入预置），然后关浮层 */
-  private doLoadSelection(): void {
-    if (this.loadKind === 1) {
+  /** 真正执行载入（dirty 确认之后 / 无未保存修改时）；kind/selName 由 LoadDataPanel 传入 */
+  private performLoadSelection(kind: number, selName: string): void {
+    if (kind === 1) {
       this.readToEditor(XyConst.SLOT_A);
       this.panelTab = 0;
       return;
     }
-    if (this.loadKind === 2) {
+    if (kind === 2) {
+      // #15：M 空间只读，仍可读取进编辑器；保存时固定写 A 空间
       this.readToEditor(XyConst.SLOT_M);
       this.panelTab = 0;
       return;
     }
-    if (this.loadKind === 3) {
-      this.doLoad(this.loadSelName);
+    if (kind === 3) {
+      this.doLoad(selName);
       this.panelTab = 0;
       return;
     }
-    if (this.loadKind === 4) {
-      const i: number = this.presetNames.indexOf(this.loadSelName);
+    if (kind === 4) {
+      const i: number = this.presetNames.indexOf(selName);
       if (i >= 0) {
         this.presetIndex = i;
         this.importPreset();
       }
       this.panelTab = 0;
-      return;
     }
-    this.status = '先在上面选一个要载入的条目';
   }
 
   /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
@@ -836,14 +1034,61 @@ export struct EditorPage {
   }
   // ---------------- 浮动面板（属性 / 列表 / 存档） ----------------
 
-  /** 设置面板容器：整屏两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入）；
-   *  panelTab=4 时为「切换数据」浮层（原版 DragViewLoadContainer：编辑器内浮层，不是独立页面） */
+  /**
+   * 设置面板容器：整屏两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入）；
+   * panelTab=4 为「切换数据」独立浮层组件、panelTab=5 为「保存到本地」独立浮层组件
+   * （原版 DragViewLoadContainer / DragViewSaveContainer：编辑器内浮层，不是独立页面）。
+   */
   @Builder
   panelOverlay(): void {
     if (this.panelTab === 4) {
-      this.loadPanel()
+      // 淡入过渡保留在条件分支的顶层节点（原 savePanel/loadPanel 根节点上的 transition）；
+      // 浮层内部 UI/状态已收归 LoadDataPanel / SaveDataPanel。
+      Column() {
+        LoadDataPanel({
+          savedList: this.savedList,
+          presetNames: this.presetNames,
+          loadedFrom: this.loadedFrom,
+          onClose: (): void => {
+            this.panelTab = 0;
+          },
+          onLoad: (kind: number, selName: string): void => {
+            this.doLoadSelection(kind, selName);
+          }
+        })
+          .width('100%')
+          .height('100%')
+      }
+      .width('100%')
+      .height('100%')
+      .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
     } else if (this.panelTab === 5) {
-      this.savePanel()
+      Column() {
+        SaveDataPanel({
+          savedList: this.savedList,
+          initialDesc: this.mapping.desc,
+          defaultName: this.defaultSaveName(),
+          onClose: (): void => {
+            this.panelTab = 0;
+          },
+          onSave: (name: string, desc: string): void => {
+            this.doSaveDialog(name, desc);
+          },
+          onDelete: (name: string): void => {
+            EditStore.remove(name);
+            this.loadSavedList();
+            this.status = '已删除存档：' + name;
+          },
+          onSelect: (name: string): void => {
+            this.status = '已选中存档：' + name;
+          }
+        })
+          .width('100%')
+          .height('100%')
+      }
+      .width('100%')
+      .height('100%')
+      .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
     } else {
       Column() {
         this.cfgPanel()
@@ -851,163 +1096,6 @@ export struct EditorPage {
       .width('100%')
       .height('100%')
     }
-  }
-
-  /**
-   * 「保存到本地」浮层（原版 DragViewSaveContainer + dragv_setting_save.xml）：
-   * 左右两栏权重 3:2 —— 左栏 = 数据图标 + 文件名输入 + 已有数据列表（点选填入名字、可删）；
-   * 右栏 = 「模式说明：」标题 + 描述输入 + 底部「保存 / 返回」。
-   * 文件名留空时用自动编号的默认名（原版 hint「默认数据(1)」）。
-   */
-  @Builder
-  savePanel(): void {
-    Row() {
-      // ---- 左栏（weight 3）：文件名 + 已有数据列表 ----
-      Column({ space: 8 }) {
-        Row({ space: 8 }) {
-          Image($r('app.media.toolbarking1'))
-            .width(28)
-            .height(28)
-            .objectFit(ImageFit.Contain)
-            .draggable(false)
-          TextInput({ text: this.saveDialogName, placeholder: this.defaultSaveName() })
-            .layoutWeight(1)
-            .height(40)
-            .fontSize(13)
-            .backgroundColor('#22FFFFFF')
-            .fontColor(Color.White)
-            .placeholderColor('#88FFFFFF')
-            .onChange((v: string) => {
-              this.saveDialogName = v;
-            })
-        }
-        .width('100%')
-
-        List({ space: 4 }) {
-          ForEach(this.savedList, (meta: EditedMappingMeta) => {
-            ListItem() {
-              Row({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text(meta.title.length > 0 ? meta.title : meta.name)
-                    .fontSize(13)
-                    .fontColor(Color.White)
-                  Text(`${meta.controls} 控件 · ${meta.name}` + (meta.desc.length > 0 ? ' · ' + meta.desc : ''))
-                    .fontSize(10)
-                    .fontColor('#99FFFFFF')
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-                Text('删除')
-                  .fontSize(11)
-                  .fontColor('#FF6B6B')
-                  .padding({ left: 8, right: 8 })
-                  .onClick(() => {
-                    EditStore.remove(meta.name);
-                    this.loadSavedList();
-                    this.status = '已删除存档：' + meta.name;
-                  })
-              }
-              .width('100%')
-              .padding({ top: 6, bottom: 6, left: 8, right: 8 })
-              .backgroundColor('#22FFFFFF')
-              .borderRadius(6)
-              .onClick(() => {
-                // 点列表项 = 把该名字填入文件名框（原版：选中后 setText(title)）
-                this.saveDialogName = meta.title.length > 0 ? meta.title : meta.name;
-                this.saveDialogDesc = meta.desc;
-                this.status = '已选中存档：' + meta.name;
-              })
-            }
-          }, (meta: EditedMappingMeta) => `sd-${meta.name}-${meta.updatedAt}`)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
-      }
-      .width('60%')
-      .height('100%')
-      .padding(6)
-
-      // ---- 右栏（weight 2）：模式说明 + 描述 + 保存/返回 ----
-      Column({ space: 8 }) {
-        Text('模式说明：')
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color.White)
-          .width('100%')
-          .padding(8)
-          .backgroundColor('#22FFFFFF')
-        TextArea({ text: this.saveDialogDesc, placeholder: '这里可输入自定义的数据描述' })
-          .layoutWeight(1)
-          .width('100%')
-          .fontSize(12)
-          .backgroundColor('#22FFFFFF')
-          .fontColor(Color.White)
-          .placeholderColor('#88FFFFFF')
-          .onChange((v: string) => {
-            this.saveDialogDesc = v;
-          })
-        Row({ space: 10 }) {
-          Blank()
-          Button('保存')
-            .width(90)
-            .fontSize(13)
-            .backgroundColor('#1E64D6')
-            .fontColor(Color.White)
-            .onClick(() => {
-              this.doSaveDialog();
-            })
-          Button('返回')
-            .width(90)
-            .fontSize(13)
-            .backgroundColor('#555555')
-            .fontColor(Color.White)
-            .onClick(() => {
-              this.panelTab = 0;
-            })
-        }
-        .width('100%')
-      }
-      .width('40%')
-      .height('100%')
-      .padding(6)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor('#000000')
-    .padding(5)
-    .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
-  }
-
-  /**
-   * 「保存到外设」：原版是子菜单（保存到A空间 / 保存到M空间）。ArkUI bindMenu 无二级子菜单，
-   * 用二选一对话框等价实现（文案沿用 keys_map_save_auto / keys_map_save_mannual）。
-   */
-  private askSaveSlot(): void {
-    this.getUIContext().showAlertDialog({
-      title: '保存到外设',
-      message: '选择要保存到的存储空间。',
-      primaryButton: {
-        value: '保存到A空间',
-        action: (): void => {
-          this.slot = 1;
-          this.mapping.slot = 1;
-          this.confirmWrite();
-        }
-      },
-      secondaryButton: {
-        value: '保存到M空间',
-        action: (): void => {
-          this.slot = 2;
-          this.mapping.slot = 2;
-          this.confirmWrite();
-        }
-      },
-      cancel: (): void => {
-      }
-    });
   }
 
   /** 自动编号的默认名：扫描已有「默认数据(N)」取 N 最大值 +1（原版 DragViewSaveContainer.a(list)） */
@@ -1026,215 +1114,29 @@ export struct EditorPage {
     return base + '(' + (maxN + 1) + ')';
   }
 
-  /** 浮层「保存」：名称留空用默认名；写入 title/desc 后存本地（原版 type=5 事件的落库语义） */
-  private doSaveDialog(): void {
-    const name: string = this.saveDialogName.trim().length > 0 ? this.saveDialogName.trim() : this.defaultSaveName();
+  /** 浮层「保存」（SaveDataPanel 回调）：名称留空用默认名；写入 title/desc 后存本地（原版 type=5 事件的落库语义） */
+  private doSaveDialog(rawName: string, desc: string): void {
+    const trimmed: string = rawName.trim();
+    const name: string = trimmed.length > 0 ? trimmed : this.defaultSaveName();
     if (!EditStore.isValidName(name)) {
       this.status = '这个名字不能用，别包含 / \\ .. 等符号';
       return;
     }
     this.mapping.title = name;
-    this.mapping.desc = this.saveDialogDesc;
+    this.mapping.desc = desc;
     const ok: boolean = EditStore.save(name, this.mapping);
     if (ok) {
       this.loadSavedList();
       this.panelTab = 0;
-      this.status = '已保存到本地：' + name + (this.saveDialogDesc.length > 0 ? '（' + this.saveDialogDesc + '）' : '');
+      // 保存到本地成功 = 当前内容已落盘，刷新未保存基线（#15）；「当前」来源随之变为该存档（独立验收低-6）
+      this.loadedFrom = name;
+      this.markClean();
+      this.status = '已保存到本地：' + name + (desc.length > 0 ? '（' + desc + '）' : '');
     } else {
       this.status = '保存失败';
     }
   }
 
-  /**
-   * 「切换数据」浮层（dragv_setting_load.xml）：文件列表 + 模式说明 + 底部「返回/载入」。
-   * 列表内容 = 读取 A/M 空间 + 本地存档（原版的本地布局文件）+ 官方预置（鸿蒙的内置方案）。
-   * 点行只选中，底部「载入」执行——与原版交互一致。
-   */
-  @Builder
-  loadPanel(): void {
-    Column() {
-      // 原版 dragv_setting_load.xml 的结构：列表（config_file_list_view）+ 底部
-      // 「模式说明：」标题 + 选中项描述（config_file_desc）+「返回 / 载入」按钮。
-      // 列表主体是**布局文件**（原版 ParamsFileBean）；「从键盘读取」和「官方预置」是
-      // 鸿蒙端的数据来源分组（原版这些入口在工具栏其它位置），分组呈现避免混淆。
-      Text('模式说明：')
-        .fontSize(14)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Color.White)
-        .width('100%')
-        .padding({ left: 8, right: 8, top: 8 })
-      Text(this.loadDesc())
-        .fontSize(11)
-        .fontColor('#AAAAAA')
-        .width('100%')
-        .padding({ left: 8, right: 8, bottom: 6 })
-
-      List() {
-        // ---- 分组 1：从键盘读取（数据来源）----
-        ListItem() {
-          Text('从键盘读取').fontSize(12).fontColor('#888888').width('100%')
-            .padding({ top: 6, bottom: 4, left: 8 })
-        }
-        ListItem() {
-          this.loadRow('A 空间', this.loadedFrom === 'A空间' ? '当前' : '', 1)
-        }
-        ListItem() {
-          this.loadRow('M 空间', this.loadedFrom === 'M空间' ? '当前' : '', 2)
-        }
-
-        // ---- 分组 2：本地存档（原版列表主体）----
-        ListItem() {
-          Text(`本地存档（${this.savedList.length}）`).fontSize(12).fontColor('#888888').width('100%')
-            .padding({ top: 8, bottom: 4, left: 8 })
-        }
-        if (this.savedList.length === 0) {
-          ListItem() {
-            Text('还没有存档。用「更多 → 保存到本地」可以先存一份。')
-              .fontSize(11).fontColor('#777777').width('100%').padding({ left: 8, top: 4, bottom: 4 })
-          }
-        }
-        ForEach(this.savedList, (meta: EditedMappingMeta) => {
-          ListItem() {
-            this.loadRow(meta.title.length > 0 ? meta.title : meta.name,
-              this.loadedFrom === meta.name ? '当前' : `${meta.controls} 控件`, 3, meta.name)
-          }
-        }, (meta: EditedMappingMeta) => `sa-${meta.name}-${meta.updatedAt}-${this.loadKind}-${this.loadSelName}`)
-
-        // ---- 分组 3：官方预置 ----
-        ListItem() {
-          Text('官方预置').fontSize(12).fontColor('#888888').width('100%')
-            .padding({ top: 8, bottom: 4, left: 8 })
-        }
-        ForEach(this.presetNames, (name: string) => {
-          ListItem() {
-            this.loadRow(this.presetLabel(name),
-              this.loadedFrom === ('预置:' + name) ? '当前' : '', 4, name)
-          }
-        }, (name: string) => `pr-${name}-${this.loadKind}-${this.loadSelName}`)
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .padding(10)
-      .scrollBar(BarState.Auto)
-
-      Row({ space: 10 }) {
-        Button('返回')
-          .width(100)
-          .fontSize(13)
-          .backgroundColor('#555555')
-          .fontColor(Color.White)
-          .onClick(() => {
-            this.panelTab = 0;
-          })
-        Button('载入')
-          .width(100)
-          .fontSize(13)
-          .backgroundColor(this.loadKind > 0 ? '#1E64D6' : '#333333')
-          .fontColor(this.loadKind > 0 ? Color.White : '#777777')
-          // 未选中时置灰并禁用：原版没选中时会静默 return（只打日志），
-          // 用户点了没反应更困惑，这里显式禁用。
-          .enabled(this.loadKind > 0)
-          .onClick(() => {
-            this.doLoadSelection();
-          })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.End)
-      .padding(5)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor('#000000')
-    .padding(5)
-    .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
-  }
-
-  /** 预置的展示名：rawfile 里是 xxx.d 的文件名，去掉扩展名后若太短就补个说明 */
-  private presetLabel(name: string): string {
-    const base: string = name.endsWith('.d') ? name.substring(0, name.length - 2) : name;
-    return base.length > 0 ? base : '未命名预置';
-  }
-
-  /** 选中项的描述（原版 config_file_desc：显示选中布局的 describe） */
-  private loadDesc(): string {
-    if (this.loadKind === 1) {
-      return '把键盘 A 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。';
-    }
-    if (this.loadKind === 2) {
-      return '把键盘 M 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。';
-    }
-    if (this.loadKind === 3) {
-      const list: Array<EditedMappingMeta> = this.savedList;
-      const sel: string = this.loadSelName;
-      for (let i = 0; i < list.length; i++) {
-        const m: EditedMappingMeta = list[i];
-        if (m.name === sel) {
-          const t: string = m.title.length > 0 ? m.title : m.name;
-          const d: string = m.desc.length > 0 ? m.desc : '（无描述）';
-          return `${t}：${m.controls} 个控件，${d}`;
-        }
-      }
-      return '选一个本地存档来载入。';
-    }
-    if (this.loadKind === 4) {
-      return `官方内置方案「${this.loadSelName}」，载入后可再编辑。`;
-    }
-    return '先在下面选一项，再点右下角「载入」。';
-  }
-
-  /** 载入列表的一行（40dp，选中高亮；点行只选中不执行，底部「载入」执行） */
-  /**
-   * 「切换数据」列表的一行。
-   * 注意：**不能把 selected 当参数传**——@Builder 的参数按值传递、状态变化不会让
-   * Builder 重算（本仓已因此踩坑 5 次：StatusChip/InfoRow、SegBtn、InputPage.axisItem、
-   * KeyCap ForEach 键、这里）。改为在 Builder 内直接读 this.loadKind / this.loadSelName
-   * 生成依赖，才会随点击刷新。
-   */
-  @Builder
-  loadRow(label: string, note: string, kind: number, selName: string = ''): void {
-    Row({ space: 8 }) {
-      Row()
-        .width(3)
-        .height(20)
-        .backgroundColor(this.isLoadSelected(kind, selName) ? '#7FD3FF' : '#00000000')
-        .borderRadius(2)
-      Text(label)
-        .fontSize(14)
-        .fontWeight(this.isLoadSelected(kind, selName) ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.isLoadSelected(kind, selName) ? Color.White : '#DDDDDD')
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (note.length > 0) {
-        Text(note)
-          .fontSize(11)
-          .fontColor(note === '当前' ? '#7FD3FF' : '#888888')
-      }
-      if (this.isLoadSelected(kind, selName)) {
-        Text('✓')
-          .fontSize(13)
-          .fontColor('#7FD3FF')
-      }
-    }
-    .width('100%')
-    .height(44)
-    .padding({ left: 8, right: 12 })
-    .margin({ bottom: 5 })
-    .backgroundColor(this.isLoadSelected(kind, selName) ? '#2E4FA8' : '#1A1A1A')
-    .borderRadius(8)
-    .onClick(() => {
-      this.loadKind = kind;
-      this.loadSelName = selName;
-    })
-  }
-
-  /** 某一行是否被选中（1/2 = A/M 空间按 kind 判定；3/4 = 按名字判定） */
-  private isLoadSelected(kind: number, selName: string): boolean {
-    if (this.loadKind !== kind) {
-      return false;
-    }
-    return kind === 1 || kind === 2 || this.loadSelName === selName;
-  }
   // ---------------- 画布 ----------------
 
   @Builder
@@ -1245,20 +1147,22 @@ export struct EditorPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor('#1A1A1A')
+      .backgroundColor($r('app.color.editor_surface'))
 
-      // 游戏截图铺满整屏（不透明度 100%，与安卓一致：窗口背景就是截图原图）
-      if (this.bgPixelMap !== undefined) {
+      // 游戏截图铺满整屏（ImageFit.Fill 与安卓「窗口背景=截图」一致；#16：显隐开关 + 透明度滑杆，
+      // 默认 1 即原图。无截图或手动隐藏时露出底色）
+      if (this.bgPixelMap !== undefined && this.bgVisible) {
         Image(this.bgPixelMap)
           .width('100%')
           .height('100%')
+          .opacity(this.bgOpacity)
           .objectFit(ImageFit.Fill)
           .draggable(false)
           .interpolation(ImageInterpolation.High)
-      } else {
+      } else if (this.bgPixelMap === undefined) {
         Text('请在键盘上按一个键，画面上会出现对应的按键\n把它拖到游戏里的按钮位置，再点它可以改功能')
           .fontSize(12)
-          .fontColor('#888888')
+          .fontColor($r('app.color.editor_text_tertiary'))
           .textAlign(TextAlign.Center)
       }
 
@@ -1274,7 +1178,7 @@ export struct EditorPage {
           Circle()
             .width(EditorPage.DOR_SIZE_VP)
             .height(EditorPage.DOR_SIZE_VP)
-            .fill('#22000000')
+            .fill($r('app.color.editor_fill_scrim'))
             .stroke(Color.White)
             .strokeWidth(1)
             .strokeDashArray([1, 2])
@@ -1356,8 +1260,11 @@ export struct EditorPage {
                 if (this.mapping.direction === null) {
                   return;
                 }
-                // 缩放改半径（安卓视图尺寸=r*2，捏合缩放即调 r）
+                // 缩放改半径（安卓视图尺寸=r*2，捏合缩放即调 r）；UI 改动半径后必须清 hasRDevice/rDevice，
+                // 否则编码仍用回读的旧 rDevice（#3，EditModel 约定由 EditorPage 负责）
                 this.mapping.direction.r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
+                this.mapping.direction.hasRDevice = false;
+                this.mapping.direction.rDevice = 0;
                 this.touch();
               })
           )
@@ -1371,7 +1278,7 @@ export struct EditorPage {
           Circle()
             .width(EditorPage.MOTION_SIZE_VP)
             .height(EditorPage.MOTION_SIZE_VP)
-            .fill('#22000000')
+            .fill($r('app.color.editor_fill_scrim'))
             .stroke(Color.White)
             .strokeWidth(1)
             .strokeDashArray([1, 2])
@@ -1469,6 +1376,9 @@ export struct EditorPage {
                   return;
                 }
                 ms[this.motionSel].r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
+                // 同方向盘：UI 改动半径后清回显，避免编码仍写旧 rDevice（#3）
+                ms[this.motionSel].hasRDevice = false;
+                ms[this.motionSel].rDevice = 0;
                 this.touch();
               })
           )
@@ -1487,7 +1397,7 @@ export struct EditorPage {
             Circle()
               .width('100%')
               .height('100%')
-              .fill('#4A2E86FF')
+              .fill($r('app.color.editor_point_fill'))
               .stroke(Color.Blue)
               .strokeWidth(1.5)
             Text('松')
@@ -1569,7 +1479,7 @@ export struct EditorPage {
           Circle()
             .width(EditorPage.MOUSE_SIZE_VP)
             .height(EditorPage.MOUSE_SIZE_VP)
-            .fill('#22000000')
+            .fill($r('app.color.editor_fill_scrim'))
             .stroke(Color.White)
             .strokeWidth(1)
             .strokeDashArray([1, 2])
@@ -1764,7 +1674,7 @@ export struct EditorPage {
         .width('100%')
         .height(80)
         .padding(4)
-        .backgroundColor('#0DFFFFFF')
+        .backgroundColor($r('app.color.editor_header_bg'))
 
         // 设置项列表（每行 40dp；对应原版 drag_config_item_view.xml：40dp、点击切换）
         List() {
@@ -1778,14 +1688,14 @@ export struct EditorPage {
                 Blank()
                 Text(it.value)
                   .fontSize(13)
-                  .fontColor('#7FD3FF')
+                  .fontColor($r('app.color.editor_highlight'))
               }
               .width('100%')
               .height(40)
               .padding({ left: 12, right: 12 })
               .margin({ bottom: 5 })
               // 当前功能项高亮（原版 drag_config_item_view.xml 的 state_drawable：drag_config_item_foc）
-              .backgroundColor(this.cfgItems()[this.cfgSel()].key === it.key ? '#3355CC' : '#33000000')
+              .backgroundColor(this.cfgItems()[this.cfgSel()].key === it.key ? $r('app.color.editor_item_selected_bg') : $r('app.color.editor_item_bg'))
               .borderRadius(8)
               .onClick(() => {
                 this.onCfgItem(it.key);
@@ -1810,7 +1720,7 @@ export struct EditorPage {
           .padding(8)
         Text(this.cfgDoc())
           .fontSize(12)
-          .fontColor('#CCCCCC')
+          .fontColor($r('app.color.editor_text_soft'))
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 6 })
         // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
@@ -1836,7 +1746,7 @@ export struct EditorPage {
               // drag_view_config_int_slowly_mode_key_description：「%s将作为静步触发键」
               Text(this.keyName(this.mapping.direction.walkKey) + '将作为静步触发键')
                 .fontSize(11)
-                .fontColor('#7FD3FF')
+                .fontColor($r('app.color.editor_highlight'))
                 .width('100%')
             }
             // 自定义方向键（drag_view_config_direction_key_setting_reminder）：
@@ -1851,7 +1761,7 @@ export struct EditorPage {
               Blank()
             }
             .width('100%')
-            Divider().color('#FF333333').strokeWidth(1)
+            Divider().color($r('app.color.editor_divider_soft')).strokeWidth(1)
             Row() {
               DirKeyCell({ keyName: this.dirLeftName(), onTap: (): void => {
                 this.startDirKeyCapture(1);
@@ -1887,19 +1797,19 @@ export struct EditorPage {
               // drag_config_dor_lock「锁定键：」
               Text('锁定键：' + this.keyName(this.selLockRun()))
                 .fontSize(12)
-                .fontColor('#7FD3FF')
+                .fontColor($r('app.color.editor_highlight'))
                 .width('100%')
               // drag_config_dor_run_fast_tips「请点击按钮并按设备按键进行设置，当前：」
               Row({ space: 8 }) {
                 Text(this.lockCapture ? '请按设备按键…' : '请点击按钮并按设备按键进行设置，当前：' +
                   this.keyName(this.selLockRun()))
                   .fontSize(11)
-                  .fontColor('#CCCCCC')
+                  .fontColor($r('app.color.editor_text_soft'))
                   .layoutWeight(1)
                 Button('设置')
                   .height(30)
                   .fontSize(11)
-                  .backgroundColor('#1E64D6')
+                  .backgroundColor($r('app.color.editor_accent'))
                   .fontColor(Color.White)
                   .onClick(() => {
                     this.lockCapture = true;
@@ -1916,7 +1826,7 @@ export struct EditorPage {
             // 同面板的「FPS 移动速度」「半径」「滚轮」等容器在 Utman 版里全部隐藏（:106-109）。
             Text('鼠标速度：').fontSize(12).fontColor(Color.White).width('100%')
             Row({ space: 8 }) {
-              Text('慢').fontSize(11).fontColor('#CCCCCC')
+              Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
               Slider({ value: this.cfgMoveSpeed(), min: 1, max: 255, step: 1, style: SliderStyle.OutSet })
                 .layoutWeight(1)
                 .onChange((v: number) => {
@@ -1925,14 +1835,14 @@ export struct EditorPage {
                     this.touch();
                   }
                 })
-              Text('快').fontSize(11).fontColor('#CCCCCC')
+              Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
             }
             .width('100%')
-            Text(`${this.cfgMoveSpeed()}`).fontSize(11).fontColor('#7FD3FF').width('100%')
+            Text(`${this.cfgMoveSpeed()}`).fontSize(11).fontColor($r('app.color.editor_highlight')).width('100%')
             // drag_config_container_icon_speed_desc（:110 设为可见）
             Text('速度建议设置成【32】，如果鼠标速度过慢，建议调整鼠标自身DPI。32为鼠标原始速度，平滑度最好。超过32会在原始速度上增加倍速，影响平滑度。')
               .fontSize(10)
-              .fontColor('#CCCCCC')
+              .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           } else if (this.current() !== null) {
             // ---- 普通点击（DragViewConfigKeyNormalUtman）----
@@ -1957,7 +1867,7 @@ export struct EditorPage {
               // drag_config_normal_avoid_eye_not_work_desc（strings.xml:392-395 原文，K3 上可见）
               Text('防失灵设置建议： 禁止开启：开火、跳跃、卧倒、跳跃、小眼睛、人物移动 需要开启：物品拾取等 仅在遇到因为点击某个按键导致视角无法转动时，启用防失灵')
                 .fontSize(10)
-                .fontColor('#CCCCCC')
+                .fontColor($r('app.color.editor_text_soft'))
                 .width('100%')
             }
             // ---- 连续点击（DragViewConfigKeyRepeatUtman + repeat_view_utman.xml）----
@@ -1965,7 +1875,7 @@ export struct EditorPage {
               Text('速度设置：').fontSize(12).fontColor(Color.White).width('100%')
               // drag_config_container_center_below_seekbar：范围 1..10，默认 5
               Row({ space: 8 }) {
-                Text('慢').fontSize(11).fontColor('#CCCCCC')
+                Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
                 Slider({ value: this.cfgFreq() < 1 ? 5 : this.cfgFreq(), min: 1, max: 10, step: 1,
                   style: SliderStyle.OutSet })
                   .layoutWeight(1)
@@ -1976,7 +1886,7 @@ export struct EditorPage {
                       this.touch();
                     }
                   })
-                Text('快').fontSize(11).fontColor('#CCCCCC')
+                Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
               }
               .width('100%')
               // 开关键（全局）：key_global_on_off + 设置按键 / 清除按键
@@ -1985,11 +1895,11 @@ export struct EditorPage {
                 Blank()
                 Text(this.repeatCapture ? '点击键鼠/手柄输入按键' : this.cfgRepeatSwitchText())
                   .fontSize(12)
-                  .fontColor('#7FD3FF')
+                  .fontColor($r('app.color.editor_highlight'))
                 Button('设置按键')
                   .height(30)
                   .fontSize(11)
-                  .backgroundColor('#1E64D6')
+                  .backgroundColor($r('app.color.editor_accent'))
                   .fontColor(Color.White)
                   .onClick(() => {
                     // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
@@ -2000,7 +1910,7 @@ export struct EditorPage {
                 Button('恢复默认')
                   .height(30)
                   .fontSize(11)
-                  .backgroundColor('#555555')
+                  .backgroundColor($r('app.color.editor_divider'))
                   .fontColor(Color.White)
                   .onClick(() => {
                     // 原版 sbtn_assist_clear（文案 keys_map_btn_reset「恢复默认」）：
@@ -2085,10 +1995,17 @@ export struct EditorPage {
             else if (this.currentType() === 13) {
               Text('适用于吃鸡类游戏小眼睛自由查看视角功能。')
                 .fontSize(10)
-                .fontColor('#CCCCCC')
+                .fontColor($r('app.color.editor_text_soft'))
                 .width('100%')
             }
-            // 按键宏（type23）依赖宏库数据，本仓无宏数据，只有说明文字
+            // 按键宏（type23，来自回读/预置）：本仓无宏库，没有可编辑的宏动作；
+            // 回读得到的宏索引可原样写回；预置/无宏数据时不写宏引用记录（独立验收低-7 文案修正）
+            else if (this.currentType() === XyOp.TYPE_MACRO_UTMAN) {
+              Text('本版不编辑宏动作；回读得到的宏索引会原样写回（无宏库数据时不写宏引用记录，记录数仍按原版 +1）。')
+                .fontSize(10)
+                .fontColor($r('app.color.editor_text_soft'))
+                .width('100%')
+            }
           }
         }
         .width('100%')
@@ -2102,7 +2019,7 @@ export struct EditorPage {
           Button('保存')
             .width(100)
             .fontSize(13)
-            .backgroundColor('#1E64D6')
+            .backgroundColor($r('app.color.editor_accent'))
             .fontColor(Color.White)
             .onClick(() => {
               this.closeCfgPanel();
@@ -2115,14 +2032,14 @@ export struct EditorPage {
       }
       .width('75%')
       .height('100%')
-      .backgroundColor('#0DFFFFFF')
+      .backgroundColor($r('app.color.editor_header_bg'))
       .margin({ left: 4 })
       .padding(5)
     }
     .width('100%')
     .height('100%')
     // 根背景 = 原版 black_test（纯黑不透明）：面板打开整屏盖住游戏截图与工具栏，杜绝文字透底重叠
-    .backgroundColor('#000000')
+    .backgroundColor($r('app.color.editor_bg'))
     .padding(5)
     // 面板淡入 / 淡出（原版 alpha 0↔1，300ms，DragViewConfigContainer.java:326、:343）
     .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
@@ -2158,7 +2075,7 @@ export struct EditorPage {
         Circle()
           .width(40)
           .height(40)
-          .fill('#22000000')
+          .fill($r('app.color.editor_fill_scrim'))
           .stroke(Color.White)
           .strokeWidth(1)
           .strokeDashArray([1, 2])
@@ -2206,6 +2123,13 @@ export struct EditorPage {
 
   /** 「保存」：按键飞回画布原位（i():337-341）、面板淡出（:343-349） */
   private closeCfgPanel(): void {
+    // 独立验收中-3：关闭面板时清掉所有「等待按键捕获」状态；否则下一次按键会在面板外
+    // 写入 repeatSwitch/lockRun/方向键，或下次打开面板时被残留捕获吞掉。
+    this.capturing = false;
+    this.repeatCapture = false;
+    this.lockCapture = false;
+    this.lockUiOn = false;
+    this.dirCaptureSlot = -1;
     if (this.flyActive) {
       // 浮层重新接管显示（徽标隐藏），从徽标位飞回画布
       this.flyLanded = false;
@@ -2224,73 +2148,31 @@ export struct EditorPage {
 
   
   /**
-   * 左栏「功能项」列表 —— 原样对应安卓 acj.b(int)（SettingConfigTypesUtils）在逍遥模式下的列表，
-   * 名称取 acj.b(Context,int)，说明取 acj.a(Context,int) 的原文：
-   *   19 普通点击 / 16 按下点击 / 21 按下抬起点击 / 23 连续点击 / 24 分身模式 / 20 吃鸡视角 / 27 按键宏
-   * 「辅助射击(22)」在 K3 上不出现：条件 !a.b() && i.f(key) 对键盘键不成立（a.b(): deviceType 4 或 8；i.f(): 键码 25-29/34-38）
-   * 「MOBA模式(25)」在 K3 上不出现：条件 a.a() 为 deviceType==4
+   * 当前设置项类别（决定左栏功能项列表与说明文档）：方向盘 / 摇杆 / 视角 / 普通按键。
+   * 原版 DragViewConfigContainer.java:379-544 按 instanceof 分支：Key / Motion / Mouse / Dor。
    */
-  private cfgItems(): Array<CfgItem> {
-    const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
-    // 左栏功能项按控件种类取（DragViewConfigContainer.java:379-544 的 instanceof 分支（Key 379 / Motion 492 / Mouse 512 / Dor 536））：
-    //   DragViewMotion 摇杆 → acj.j()   逍遥模式 = [200]，项名 acj.b(ctx,200) = 「普通点击」
-    //   DragViewMouse  视角 → acj.g()   逍遥模式 = [102]，项名 acj.b(ctx,102) = 「普通点击」
-    //   DragViewDor    方向盘 → acj.i() 逍遥模式 = [502]，项名 acj.b(ctx,502) = 「基本设置」
-    // 名称出处（acj.b 的嵌套 if 按括号深度实算，z1/acj.java:331-431）：
-    //   i==200 → :431 TIP_OF_KEY_NORMAL「普通点击」；i==700 → :429 同上；
-    //   i==800 → :427 drag_view_config_one_key_two_clicking_mode_tag「弹窗模式」；
-    //   switch 内 case 27 → break 落到 :425 TIP_KEY_RECORD_MACRO_UTMAN「按键宏」。
-    // 即摇杆项的原版名称就是「普通点击」（其说明文案 acj.a(ctx,200)=DOC_OF_MOTION_NORMAL
-    // 「摇杆普通设置。」能把两者区分开），按 1:1 复刻照抄。
+  private cfgKind(): number {
+    if (this.isDirectionSelected()) {
+      return CfgKind.DIRECTION;
+    }
     if (this.isMotionSelected()) {
-      const ml: Array<CfgItem> = [new CfgItem('200', '普通点击', '')];
-      return ml;
+      return CfgKind.MOTION;
     }
     if (this.isMouseSelected()) {
-      const el: Array<CfgItem> = [new CfgItem('102', '普通点击', '')];
-      return el;
+      return CfgKind.MOUSE;
     }
-    if (this.isDirectionSelected()) {
-      const dl: Array<CfgItem> = [new CfgItem('502', '基本设置', '')];
-      return dl;
-    }
-    const list: Array<CfgItem> = [
-      new CfgItem('19', '普通点击', ''),
-      new CfgItem('16', '按下点击', ''),
-      new CfgItem('21', '按下抬起点击', ''),
-      new CfgItem('23', '连续点击', ''),
-      new CfgItem('24', '分身模式', ''),
-      new CfgItem('20', '吃鸡视角', ''),
-      new CfgItem('27', '按键宏', '')
-    ];
-    return list;
+    return CfgKind.KEY;
+  }
+
+  /** 左栏「功能项」列表（纯表在 editor/EditorConfigTable.ets） */
+  private cfgItems(): Array<CfgItem> {
+    const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
+    return tick >= 0 ? cfgItemsByKind(this.cfgKind()) : cfgItemsByKind(CfgKind.KEY);
   }
 
   /** 选中项的索引（按当前 KeyBean.type 映射到功能项，映射关系取 acj.c(int)） */
   private cfgSelIndex(): number {
-    if (this.isDirectionSelected()) {
-      return 0;
-    }
-    const ty: number = this.currentType();
-    if (ty === 17) {
-      return 1;
-    }
-    if (ty === 10) {
-      return 2;
-    }
-    if (ty === 7) {
-      return 3;
-    }
-    if (ty === 8) {
-      return 4;
-    }
-    if (ty === 13) {
-      return 5;
-    }
-    if (ty === 23) {
-      return 6;
-    }
-    return 0;
+    return cfgSelIndexByKind(this.cfgKind(), this.currentType());
   }
 
   /** 当前选中的功能项索引 */
@@ -2304,46 +2186,10 @@ export struct EditorPage {
     return items[this.cfgSel()].label;
   }
 
-  /** 说明文字（原版 drag_config_stv_doc，取 acj.a(Context,int) 原文；安卓无文案的项返回空串） */
+  /** 说明文字（原版 drag_config_stv_doc；纯文案表在 editor/EditorConfigTable.ets） */
   private cfgDoc(): string {
     const tick: number = this.renderTick; // 建立 @State 依赖
-    if (this.isDirectionSelected()) {
-      // acj.a(ctx,502) → drag_view_config_direction_basic_setting
-      return '方向键，可在映射界面双指放大。';
-    }
-    if (this.isMotionSelected()) {
-      // acj.a(ctx,200) → DOC_OF_MOTION_NORMAL
-      return '摇杆普通设置。';
-    }
-    if (this.isMouseSelected()) {
-      // acj.a(ctx,102) → DOC_OF_MOUSE_NORMAL（与 100 共用）
-      return '鼠标滑动方式，FPS移动速度，指针速度设置';
-    }
-    switch (this.cfgSel()) {
-      case 0:
-        // acj.a(ctx,19) → DOC_OF_KEY_NORMAL
-        return '普通模式，模拟一次在屏幕上的点击。';
-      case 1:
-        // acj.a(ctx,16) → DOC_OF_PRESS_CLICK
-        return '按下按钮点击';
-      case 2:
-        // acj.a(ctx,21) → drag_view_config_one_key_two_clicking_mode
-        return '弹窗模式：按下当前键点击红色区域，松开点击蓝色区域。';
-      case 3:
-        // acj.a(ctx,23) → DOC_OF_KEY_REPEAT
-        return '连击模式，表示在屏幕上某一个点进行固定频率的点击。';
-      case 4:
-        // acj.a(ctx,24) → DOC_OF_KEY_DIVIDE
-        return '点击设置区域，即可生成分身，最多可拥有两个分身，点击分身即可删除分身。';
-      case 5:
-        // acj.a(ctx,20) → DOC_OF_LOCAL_MOUSE
-        return '适用于吃鸡类游戏小眼睛自由查看视角功能';
-      case 6:
-        // acj.a(ctx,27) 无返回值，安卓此处说明为空
-        return '';
-      default:
-        return '';
-    }
+    return tick >= 0 ? cfgDocByKindAndSel(this.cfgKind(), this.cfgSel()) : '';
   }
 
   /**
@@ -2368,10 +2214,16 @@ export struct EditorPage {
     //   23 连续点击 → 7      （DragViewConfigKeyRepeatUtman setType(7)）
     //   24 分身模式 → 8      （DragViewConfigKeyDivideUtman:57 setType(8)）
     //   20 吃鸡视角 → 13     （DragViewConfigKeyLocalMUtman setType(13)）
-    //   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)）
+    //   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)；本版被门禁拦截，不置 23）
     // acd.java 的主循环直接用 next.getType() 判断（case 1/10/17/20/…），没有归一化步骤，
     // 所以写进设备的必须是右列那套值。
-    const types: Array<number> = [1, 17, 10, 7, 8, 13, 23];
+    // #4 按键宏前置门禁（对齐 DragViewConfigContainer.java:185-201）：必须放在改 type 之前，
+    // 只提示并 return，绝不把 c.type 置为 23（否则本仓无宏库会导致整份映射无法编码/保存）。
+    if (key === '27') {
+      this.blockMacroItem(c);
+      return;
+    }
+    const types: Array<number> = CFG_ITEM_TYPES;
     let idx: number = -1;
     const items: Array<CfgItem> = this.cfgItems();
     for (let i = 0; i < items.length; i++) {
@@ -2384,22 +2236,91 @@ export struct EditorPage {
       // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.d(int):176 就是
       // points.add(new PointBeanPercent(getX(), getY()))，所以多个分身初始完全重叠，
       // 原版也如此、靠用户拖动分开）。下面给出提示，避免用户以为只生成了一个。
-      if (c.type === 8 && c.points.length < 2) {
+      if (c.type === XyOp.TYPE_MUTIPOINT && c.points.length < 2) {
         this.initDividePoints(c, 2);
       }
-      // 切到一键两击：第二触点（松开点）默认在主键右侧 400 设计像素处
-      if (c.type === 10 && c.endX <= 0) {
-        c.endX = this.clamp(c.x + 400, 0, EditorPage.DESIGN_W);
+      // #12：切到连续点击（type7）时若 freq 未设（<=0）置默认 5
+      // （DragViewConfigKeyRepeatUtman.java:27 q=5、:135-137 `freq == 0 → setFreq(q)`）
+      if (c.type === XyOp.TYPE_AUTO_CLICK && c.freq <= 0) {
+        c.freq = EditorPage.REPEAT_FREQ_DEFAULT;
+      }
+      // #12：切到一键两击（type10）时松开点每次重置为按下点（DoubleClickUtman.java:189-191
+      // setEndX(getX())/setEndY(getY())；去掉此前错误的 +400 设计像素偏移）
+      if (c.type === XyOp.TYPE_DOUBLE_POINT) {
+        c.endX = c.x;
         c.endY = c.y;
       }
       this.touch();
-      if (c.type === 8) {
+      if (c.type === XyOp.TYPE_MUTIPOINT) {
         this.status = '已切换为：' + items[idx].label + '（' + c.points.length +
           ' 个分身重叠在主键位置，拖动其中一个可分开）';
       } else {
         this.status = '已切换为：' + items[idx].label;
       }
     }
+  }
+
+  /**
+   * 按键宏功能项拦截（#4）：按原版 DragViewConfigContainer.java:185-201 的顺序检查：
+   *   1) 固件 < 8.2.846 且 acj.k()（Utman 策略 0/3）→ macro_no_support_tips；
+   *   2) 已有 type23 控件 ≥ 5 且当前不是 type23 → macro_key_reach_limit；
+   *   3) 本仓无宏库/宏动作编辑数据 → 明确提示本版不下发宏。
+   * 所有分支都只提示、不改 c.type；已有 type23（回读/预置）保持原样可保存。
+   */
+  private blockMacroItem(c: EditControl): void {
+    const utman: boolean = this.mapping.strategyCode === EditorPage.STRATEGY_UTMAN ||
+      this.mapping.strategyCode === EditorPage.STRATEGY_UTMAN_COMPAT;
+    if (utman && this.isFirmwareBelowMacroMin()) {
+      this.macroBlocked('该功能需要升级固件到 8.2.846 或以上的版本，请先升级固件。');
+      return;
+    }
+    if (c.type !== XyOp.TYPE_MACRO_UTMAN && this.countMacroControls() >= EditorPage.MACRO_KEY_LIMIT) {
+      this.macroBlocked('当前宏按键数量已达上限（最多 5 个），无法设置更多宏按键，请删除一些宏按键再设置');
+      return;
+    }
+    if (c.type === XyOp.TYPE_MACRO_UTMAN) {
+      this.macroBlocked('该按键已是按键宏（来自回读/预置）：本版不编辑宏动作，宏索引原样保留，可继续保存');
+      return;
+    }
+    this.macroBlocked('本版不下发按键宏：宏库与宏动作编辑尚未接入，无法新增宏按键（已有宏映射仍可保存）');
+  }
+
+  /**
+   * 固件是否低于 8.2.846（DeviceVersionBean.compareTo：major → minor → git 依次比较）。
+   * 版本号不完整（任一 <0，如未连接/未读到固件）时不算「低于下限」，避免误报不支持。
+   */
+  private isFirmwareBelowMacroMin(): boolean {
+    const major: number = this.snap.firmwareMajor;
+    const minor: number = this.snap.firmwareMinor;
+    const git: number = this.snap.firmwareGit;
+    if (major < 0 || minor < 0 || git < 0) {
+      return false;
+    }
+    if (major !== EditorPage.MACRO_MIN_FIRMWARE_MAJOR) {
+      return major < EditorPage.MACRO_MIN_FIRMWARE_MAJOR;
+    }
+    if (minor !== EditorPage.MACRO_MIN_FIRMWARE_MINOR) {
+      return minor < EditorPage.MACRO_MIN_FIRMWARE_MINOR;
+    }
+    return git < EditorPage.MACRO_MIN_FIRMWARE_GIT;
+  }
+
+  /** 当前映射中 type23 控件数量（DragViewConfigContainer.java:192-194 的 i3 计数） */
+  private countMacroControls(): number {
+    let n: number = 0;
+    const cs: Array<EditControl> = this.mapping.controls;
+    for (let i = 0; i < cs.length; i++) {
+      if (cs[i].type === XyOp.TYPE_MACRO_UTMAN) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** 宏门禁提示统一走状态栏 + toast（状态栏 maxLines=1 会截断长文案） */
+  private macroBlocked(msg: string): void {
+    this.status = msg;
+    showToast(this.getUIContext(), msg);
   }
 
   /** 用主键坐标生成分身点（不足时补齐；同 DivideUtman.d(int) 增加分支） */
@@ -2661,13 +2582,6 @@ export struct EditorPage {
     return type !== 4 && type !== 8;
   }
 
-  /** 当前按键的 r（视角范围标记：-2 无边框 / -3 全屏 / >0 半径） */
-  private currentR(): number {
-    const tick: number = this.renderTick;
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.r;
-  }
-
   private setUpmouse(v: number): void {
     const c: EditControl | null = this.current();
     if (c !== null) {
@@ -2701,43 +2615,9 @@ export struct EditorPage {
     return c === null ? 1 : c.type;
   }
 
-  private typeIndex(type: number): number {
-    for (let i = 0; i < EditorPage.TYPE_OPTIONS.length; i++) {
-      if (EditorPage.TYPE_OPTIONS[i].type === type) {
-        return i;
-      }
-    }
-    return 0;
-  }
-
   private currentKeyRaw(): number {
     const c: EditControl | null = this.current();
     return c === null ? 0 : c.keyRaw;
-  }
-
-  private currentX(): number {
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.x;
-  }
-
-  private currentY(): number {
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.y;
-  }
-
-  private currentEndX(): number {
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.endX;
-  }
-
-  private currentEndY(): number {
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.endY;
-  }
-
-  private currentFreq(): number {
-    const c: EditControl | null = this.current();
-    return c === null ? 0 : c.freq;
   }
 
   private keyName(code: number): string {
@@ -2768,18 +2648,44 @@ export struct EditorPage {
     if (pending === undefined || pending.length === 0) {
       return;
     }
+    // #15：当前有未保存修改时先二次确认；取消则保留当前编辑内容（并丢弃暂存，避免下次显示再弹）
+    if (this.isDirty()) {
+      this.askDiscardChanges('载入预置会替换当前未保存的编辑内容，确定放弃修改吗？', () => {
+        AppStorage.setOrCreate<string>('editor.pendingPreset', '');
+        this.applyPendingPreset(pending);
+      }, () => {
+        AppStorage.setOrCreate<string>('editor.pendingPreset', '');
+        this.status = '已取消载入预置：保留当前编辑内容';
+      });
+      return;
+    }
     AppStorage.setOrCreate<string>('editor.pendingPreset', '');
-    this.mapping = EditCodec.fromPresetText(pending, this.gameId, this.slot);
-    this.selectedUid = '';
+    this.applyPendingPreset(pending);
+  }
+
+  /** 真正载入暂存预置（#9：传当前设备类型与屏幕比例选行；#15：成功后刷新 dirty 基线；失败不替换当前内容） */
+  private applyPendingPreset(pending: string): void {
+    const loaded: EditMapping = EditCodec.fromPresetText(pending, this.gameId, XyConst.SLOT_A,
+      this.currentDeviceType(), this.currentRatio());
     if (EditCodec.lastPresetError.length > 0) {
       this.status = '预置载入失败：' + EditCodec.lastPresetError;
-    } else {
-      this.touch();
-      this.status = '已载入预置：' + EditCodec.summary(this.mapping);
+      return;
     }
+    this.mapping = loaded;
+    this.selectedUid = '';
+    // 来源是预置页的暂存文本（列表里没有对应文件名），不保留旧来源标记（独立验收低-6）
+    this.loadedFrom = '';
+    this.markClean();
+    this.touch();
+    this.status = '已载入预置：' + EditCodec.summary(this.mapping);
   }
 
   private handleInput(ev: HjInputEvent): void {
+    // 被其它页面覆盖（如「去设备测试」）期间不处理输入：EditorPage 还在栈里、监听器仍在，不能误改映射。
+    // #15：写入/读取键盘期间同样忽略输入，避免「写入期间的新编辑被写完后的基线刷新误标为已保存」。
+    if (this.pageCovered || this.busy) {
+      return;
+    }
     // 按下态跟踪（DragViewItem.b(boolean)：按下 alpha 0.5 / 抬起恢复）——任何状态下都更新
     if (ev.kind === HjEventKind.KEY) {
       const i: number = this.pressedCodes.indexOf(ev.code);
@@ -2794,14 +2700,16 @@ export struct EditorPage {
       }
     }
     if (ev.kind === HjEventKind.JOYSTICK) {
-      // K3（V2）的摇杆帧 0xFFF2 只带一组 X/Y，协议里没有第二个摇杆，所以只对应摇杆 1
-      if (this.panelTab !== 1 && (ev.x !== 0 || ev.y !== 0) && this.mapping.motions.length === 0) {
-        this.addMotion();
+      // #14：只在无浮层（panelTab===0）时自动新建摇杆；切换数据/保存浮层打开时不误添控件。
+      // 130 帧左右摇杆各发一路（motionId 1=左 2=右）；V2/HY 摇杆帧恒为左摇杆（motionId=1）。
+      // 新建摇杆的 motionId 取事件值，保证「按右摇杆生成的是右摇杆」。
+      if (this.panelTab === 0 && (ev.x !== 0 || ev.y !== 0) && this.mapping.motions.length === 0) {
+        this.addMotion(ev.motionId);
       }
       return;
     }
     if (ev.kind === HjEventKind.MOUSE_MOVE) {
-      if (this.panelTab !== 1 && (ev.x !== 0 || ev.y !== 0) && this.mapping.mouse === null) {
+      if (this.panelTab === 0 && (ev.x !== 0 || ev.y !== 0) && this.mapping.mouse === null) {
         this.toggleMouse();
       }
       return;
@@ -2811,7 +2719,8 @@ export struct EditorPage {
     }
     // 连续点击的「开关键（全局）」捕获：写入映射对象的 repeatSwitch（原版 a(int,int) :146-156 → setRepeatClickSwitch）。
     // 必须排在「重绑定当前键」之前，否则会被当成给当前按键换键。
-    if (this.repeatCapture) {
+    // 仅在设置面板打开时生效（关闭面板已清标记，这里再加一道 panelTab 门禁，防残留标志吞键）。
+    if (this.repeatCapture && this.panelTab === 1) {
       if (ev.action !== 1) {
         return;
       }
@@ -2829,18 +2738,19 @@ export struct EditorPage {
       this.status = '已设置开关键：' + this.keyName(ev.code);
       return;
     }
-    if (this.panelTab === 1 && this.capturing && this.dirCaptureSlot >= 0) {
+    // 捕获分支统一只认「按下帧」（ev.action === 1），防止松手抬起帧误绑定（#14）
+    if (this.panelTab === 1 && this.capturing && this.dirCaptureSlot >= 0 && ev.action === 1) {
       this.applyDirKey(ev.code);
       return;
     }
-    // 摇杆的疾跑锁定键捕获
-    if (this.lockCapture) {
+    // 摇杆的疾跑锁定键捕获（同样只认按下帧，且仅设置面板打开时生效）
+    if (this.lockCapture && this.panelTab === 1 && ev.action === 1) {
       this.setMotionLockRun(ev.code);
       this.lockCapture = false;
       this.status = '已设置疾跑锁定键：' + this.keyName(ev.code);
       return;
     }
-    if (this.panelTab === 1 && this.capturing) {
+    if (this.panelTab === 1 && this.capturing && ev.action === 1) {
       const cur: EditControl | null = this.current();
       if (cur !== null) {
         cur.keyRaw = ev.code;
@@ -2922,14 +2832,19 @@ export struct EditorPage {
     d.right = 109;
     d.down = 108;
     d.left = 107;
-    d.walkOn = 0;
+    // #8：静步开关默认开（DirectionBean.java:150-154 无参构造器 walk_on = 1；与 XyDirection 默认值一致）
+    d.walkOn = EditConst.WALK_ON;
     d.walkKey = 0;
     return d;
   }
 
-  private addMotion(): void {
+  /**
+   * 新建摇杆。
+   * @param motionId 事件携带的摇杆编号（1=左 2=右）；<=0 时（「添加摇杆」备用入口）按已有数量顺延
+   */
+  private addMotion(motionId: number = 0): void {
     const m: XyMotion = new XyMotion();
-    m.motionId = this.mapping.motions.length + 1;
+    m.motionId = motionId > 0 ? motionId : this.mapping.motions.length + 1;
     m.centerX = 4320;
     m.centerY = 1620;
     // 默认半径 = 安卓新建摇杆视图 60dp（MotionBean r=半宽；换算到 1080 短边域 ≈ 82）
@@ -2943,7 +2858,7 @@ export struct EditorPage {
     this.selectedUid = EditConst.UID_MOTION;
     this.panelTab = 0;
     this.touch();
-    this.status = `已添加摇杆 ${m.motionId}：拖到游戏里的摇杆位置，点它可改设置`;
+    this.status = `已添加${m.motionId === 2 ? '右' : '左'}摇杆：拖到游戏里的摇杆位置，点它可改设置`;
   }
 
   private toggleMouse(): void {
@@ -3010,18 +2925,6 @@ export struct EditorPage {
     }
   }
 
-  private canWrite(): boolean {
-    if (!this.snap.connected || !this.snap.xyAvailable) {
-      return false;
-    }
-    return EditCodec.validate(this.mapping).length === 0;
-  }
-
-  private doValidate(): void {
-    const issues: Array<string> = EditCodec.validate(this.mapping);
-    this.status = issues.length === 0 ? '检查通过，可以保存到键盘' : `发现 ${issues.length} 个问题：${issues[0]}`;
-  }
-
   private loadSavedList(): void {
     try {
       this.savedList = EditStore.list();
@@ -3059,9 +2962,18 @@ export struct EditorPage {
       const rm: resourceManager.ResourceManager = ctx.resourceManager;
       const bytes: Uint8Array = rm.getRawFileContentSync(`presets_raw/${name}.d`);
       const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
-      this.mapping = EditCodec.fromPresetText(text, this.gameId, this.slot);
+      // #9：传当前设备类型与屏幕比例，走 XyPresetBridge.fromDotTextAt 多行选行
+      const loaded: EditMapping = EditCodec.fromPresetText(text, this.gameId, XyConst.SLOT_A,
+        this.currentDeviceType(), this.currentRatio());
+      if (EditCodec.lastPresetError.length > 0) {
+        this.status = `导入预置失败：${EditCodec.lastPresetError}`;
+        return;
+      }
+      this.mapping = loaded;
       this.loadedFrom = '预置:' + name;
       this.selectedUid = '';
+      // 载入替换后刷新未保存基线（#15）
+      this.markClean();
       this.touch();
       this.status = `已导入预置 ${name}：${EditCodec.summary(this.mapping)}`;
     } catch (e) {
@@ -3079,6 +2991,13 @@ export struct EditorPage {
       this.status = '未连接或设备不支持逍遥模式';
       return;
     }
+    if (this.busy) {
+      this.status = '正在与键盘通信，请稍候';
+      return;
+    }
+    // #15（独立验收严重项）：读取期间置 busy（UI 遮罩 + handleInput/返回门禁），
+    // 并在 finally 复位；否则读取窗口内的编辑会在读取完成时被整份替换而丢失。
+    this.busy = true;
     this.status = '正在读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间…';
     try {
       const bytes: Uint8Array = await this.session.readDeviceMap(slot);
@@ -3113,10 +3032,13 @@ export struct EditorPage {
       // 用旧 mapping 的默认 1080 会让半径还原偏小 ≈15%，读→写往返持续漂移——复核抓到的真 bug）
       const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
       this.mapping = EditCodec.fromXy(cfg, this.screenMin());
-      this.mapping.slot = slot;
-      this.slot = slot;
+      // #15：编辑器产物固定写 A 空间（设备仅 0x2102 可写）；M 空间来源只记在 loadedFrom，
+      // 任何路径都不把 slot 写成 2（读 M 后保存会写入 A 并覆盖 A，confirmWrite 已注明）。
+      this.mapping.slot = XyConst.SLOT_A;
       this.selectedUid = '';
       this.panelTab = 0;
+      // 读取替换后刷新未保存基线（#15）
+      this.markClean();
       this.touch();
       this.loadedFrom = slot === XyConst.SLOT_A ? 'A空间' : 'M空间';
       // A/M「配置名」等效（原版 DeviceInfoActivity.onReadDeviceInfoReady：
@@ -3130,6 +3052,8 @@ export struct EditorPage {
       const err: BusinessError = e as BusinessError;
       this.status = '读取失败：' + err.code + ' ' + err.message;
       AppLog.warn('xy', `读取槽位 ${slot} 失败：${err.code} ${err.message}`);
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -3137,35 +3061,41 @@ export struct EditorPage {
   private doLoad(name: string): void {
     const m: EditMapping | null = EditStore.load(name);
     if (m === null) {
-      this.toast('加载失败');
+      showToast(this.getUIContext(), '加载失败');
       return;
     }
     this.mapping = m;
+    // 旧存档可能带 slot=2；编辑器只写 A，载入后统一归一为 A（#15，保证任何路径不会把 slot 写成 2）
+    this.mapping.slot = XyConst.SLOT_A;
     this.loadedFrom = name;
     this.selectedUid = '';
+    // 载入替换后刷新未保存基线（#15）
+    this.markClean();
     this.touch();
     this.status = `已加载存档：${name}（${EditCodec.summary(m)}）`;
   }
 
+  /**
+   * 「保存到外设」确认（#15）：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取，
+   * 因此删除「保存到 M 空间」入口并收敛为 A 空间确认；任何路径都不会设置 slot=2。
+   */
   private confirmWrite(): void {
-    // M 空间没有写入通道：设备只提供 0x2102（A），继续会覆盖 A 空间里的映射。
-    // 不改 slot（菜单点「保存到M空间」被拒后保持原空间，复核指出残留问题）
-    if (this.slot === 2) {
-      this.status = '暂不支持保存到 M 空间：设备只有 A 空间的写入通道，保存会覆盖 A 空间的映射（M 空间仍可读取）。';
+    // #15：写入进行中禁止再次弹确认/重入
+    if (this.busy) {
+      this.status = '正在与键盘通信，请稍候';
       return;
     }
-    // 「保存到A空间」入口已把 slot 置 1；保险起见这里按 A 处理
-    this.slot = 1;
-    this.mapping.slot = 1;
-    const issues: Array<string> = EditCodec.validate(this.mapping);
+    // 与 doWrite 用同一份「已同步当前设备画像」的副本校验：如连接 Tmax(type=4) 时能提示鼠标段会被丢弃
+    const issues: Array<string> = EditCodec.validate(this.syncDeviceProfile());
     if (issues.length > 0) {
       this.status = `无法写入：${issues[0]}`;
       return;
     }
     try {
       this.getUIContext().showAlertDialog({
-        title: '保存到键盘',
-        message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到 ${this.slot === 1 ? 'A' : 'M'} 空间，会覆盖键盘里原来的内容。继续吗？`,
+        title: '保存到键盘（A 空间）',
+        message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 A 空间，` +
+          `会覆盖 A 空间里原来的内容。设备仅支持写入 A 空间，M 空间仅支持读取。继续吗？`,
         primaryButton: {
           value: '取消',
           action: (): void => {
@@ -3185,11 +3115,37 @@ export struct EditorPage {
   }
 
   private async doWrite(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    // #15（独立验收严重项）：记录「本次要写入的内容」指纹；写入期间即使发生编辑，
+    // 成功后也只把这一份指纹记为干净基线，不会把未写入的新编辑误标为已保存。
+    const writeFp: string = this.mappingFingerprint();
     this.busy = true;
     this.status = '正在保存到键盘…';
     try {
-      const cfg: XyConfig = EditCodec.toXy(this.mapping, this.screenMin());
-      cfg.slot = this.slot;
+      // #5：写入前把当前连接设备的真实画像（deviceType/firmware/strategyCode）写到 clone 上再编码，
+      // 不改 this.mapping（不污染 #15 未保存指纹；写失败也不会留下脏画像）。
+      const profiled: EditMapping = this.syncDeviceProfile();
+      // 确认弹窗打开期间设备画像可能变化：编码前用同一份画像副本再校验一次（独立验收低-5）。
+      const issues: Array<string> = EditCodec.validate(profiled);
+      if (issues.length > 0) {
+        this.status = `无法写入：${issues[0]}`;
+        this.busy = false;
+        return;
+      }
+      // 固件未知/不完整（任一字段 <0）：保留 mapping 默认画像（8.5.884），在状态/日志注明「按最新固件拼包」
+      const fwUnknown: boolean = this.snap.firmwareMajor < 0 || this.snap.firmwareMinor < 0 ||
+        this.snap.firmwareGit < 0;
+      if (fwUnknown) {
+        AppLog.warn('xy', `未读到完整设备固件版本，按最新固件拼包（${profiled.firmwareMajor}.` +
+          `${profiled.firmwareMinor}.${profiled.firmwareGit}）`);
+      }
+      AppLog.info('xy', `写入画像：deviceType=${profiled.deviceType} firmware=${profiled.firmwareMajor}.` +
+        `${profiled.firmwareMinor}.${profiled.firmwareGit} strategyCode=${profiled.strategyCode}`);
+      const cfg: XyConfig = EditCodec.toXy(profiled, this.screenMin());
+      // #15：写包槽位恒为 A（acv.java:114 恒传 1；设备只有 0x2102 可写），任何路径不会把 slot 写成 2
+      cfg.slot = XyConst.SLOT_A;
       cfg.gameId = this.gameId;
       const blob: Uint8Array = XiaoyaoCodec.encode(cfg, this.screenMin());
       if (XiaoyaoCodec.lastEncodeTruncated) {
@@ -3210,26 +3166,30 @@ export struct EditorPage {
         this.busy = false;
         return;
       }
-      const before: Uint8Array = await this.session.readDeviceMap(this.slot);
+      // 备份目标恒为 A 空间（向 0x2102 写入前回读 A）
+      const before: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
       let backupNote: string = '';
       if (before.length > 0) {
-        SettingsStore.setXyBackup(this.slot, this.bytesToHex(before));
-        AppLog.info('xy', `编辑器写入前已备份槽位 ${this.slot}（${before.length} 字节）`);
+        SettingsStore.setXyBackup(XyConst.SLOT_A, this.bytesToHex(before));
+        AppLog.info('xy', `编辑器写入前已备份 A 空间（${before.length} 字节）`);
       } else {
         backupNote = '；注意：保存前没能读到键盘原有内容，建议先手动读取一次做备份';
         AppLog.warn('xy', '编辑器写入前回读为空，跳过备份');
       }
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
+      const rcText: string = XyConst.describeError(rc);
       if (rc !== 0) {
-        this.status = `写入失败，返回码 ${rc}`;
+        // 失败提示用 XyConst.describeError(rc)（#10/#15），保留返回码方便排障
+        this.status = `写入失败（返回码 ${rc}）：${rcText}`;
         this.busy = false;
         return;
       }
-      // 写后回读比对
-      const after: Uint8Array = await this.session.readDeviceMap(this.slot);
+      // 写后回读比对（A 空间）
+      const after: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
       let diff: number = 0;
+      const fwNote: string = fwUnknown ? '；固件版本未知，按最新固件拼包' : '';
       if (after.length === 0) {
-        this.status = '保存完成，但读回来是空的（可能没真的写进去）';
+        this.status = `写入${rcText}，但读回来是空的（可能没真的写进去）` + backupNote + fwNote;
       } else {
         const n: number = Math.min(after.length, blob.length);
         for (let i = 0; i < n; i++) {
@@ -3239,50 +3199,176 @@ export struct EditorPage {
         }
         diff += Math.abs(after.length - blob.length);
         this.status = (diff === 0
-          ? `写入成功并校验一致（${blob.length} 字节）✅`
-          : `写入完成但回读不一致：差异 ${diff} 字节`) + backupNote;
+          ? `写入${rcText}并校验一致（${blob.length} 字节）✅`
+          : `写入完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`) + backupNote + fwNote;
         if (diff === 0) {
+          // 写入校验一致：用**写入前捕获的指纹**刷新干净基线（#15），而非当前 mapping；
+          // 若写入期间仍有编辑，当前 mapping 与 writeFp 不同，仍保持 dirty。
+          this.cleanFingerprint = writeFp;
+          // A 空间内容已与当前（写入时）内容一致，切换数据列表里的「当前」来源随之更新
+          this.loadedFrom = 'A空间';
           // 与原版一致：写入成功后显示使用指南（DragViewContainer.java:624-640，
           // 由 key_show_save_guide 控制；勾「不再提醒」后不再显示）
           this.showSaveSuccessGuide();
         }
       }
-      AppLog.info('xy', `编辑器写入槽位 ${this.slot}：rc=${rc}，${blob.length} 字节，diff=${diff}`);
+      AppLog.info('xy', `编辑器写入 A 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
     } catch (e) {
-      this.status = `写入异常：${(e as BusinessError).code}`;
+      if (XiaoyaoCodec.lastEncodeTruncated) {
+        // 编码溢出：XiaoyaoCodec.encode 现在与 Java 一致地抛错并置 lastEncodeTruncated
+        this.status = '内容太长，已停止（避免写坏键盘）';
+      } else {
+        const err: BusinessError = e as BusinessError;
+        this.status = `写入异常：code=${err.code} ${err.message}`;
+        AppLog.warn('xy', `编辑器写入异常：code=${err.code} message=${err.message}`);
+      }
     }
     this.busy = false;
   }
 
   /**
    * 保存到外设成功后的使用指南（原版 DragViewContainer.java:624-640）：
-   * 标题「保存到外设成功」、正文说明可脱离大厅使用，按钮「关闭 / 不再提醒」。
-   * 「不再提醒」置 key_show_save_guide=false（原版是对话框 checkbox 的 onChecked 语义）。
+   * 保留「保存到外设成功」原版说明与「不再提醒」复选框，并补充：
+   * - 确认系统蓝牙已配对键盘 HID；
+   * - 「去设备测试」入口（RouteName.INPUT，经 pushPath；配置模式由页面生命周期与 HjSession 维护）。
+   * 勾过「不再提醒」后按原版改为轻提示「保存成功」（touch_data_m_save_success）。
    */
   private showSaveSuccessGuide(): void {
     if (!SettingsStore.getShowSaveGuide()) {
+      showToast(this.getUIContext(), '保存成功');
       return;
     }
     try {
+      this.saveGuideDialog.open();
+    } catch (e) {
+      AppLog.warn('ui', '保存成功引导弹窗打开失败');
+    }
+  }
+
+  /** 去设备测试（保存成功引导入口）：经同一 NavPathStack 推入 InputPage，返回后由 EditorPage.onShown 恢复 CONFIG */
+  private goDeviceTest(): void {
+    if (this.pathStack !== undefined) {
+      // 覆盖期间暂停编辑器输入处理，并清掉残留按下态；返回时 onShown 复位
+      this.pageCovered = true;
+      this.pressedCodes = [];
+      this.pathStack.pushPath({ name: RouteName.INPUT });
+    } else {
+      this.status = '无法打开设备测试：未取得导航栈';
+    }
+  }
+
+  // ---------------- 未保存变更（dirty）与设备画像（#15 / #5） ----------------
+
+  /** 当前映射内容指纹：字段顺序稳定（对象均由类构造器/编解码层创建），直接 JSON.stringify 即可稳定比较 */
+  private mappingFingerprint(): string {
+    return JSON.stringify(this.mapping);
+  }
+
+  /** 把当前内容记为干净基线（载入替换 / 保存成功 / 写入校验一致 / 恢复默认后调用） */
+  private markClean(): void {
+    this.cleanFingerprint = this.mappingFingerprint();
+  }
+
+  /** 是否有未保存修改（只比较映射内容；选中控件、开关面板不改变映射，不误报） */
+  private isDirty(): boolean {
+    if (this.cleanFingerprint.length === 0) {
+      return false;
+    }
+    return this.mappingFingerprint() !== this.cleanFingerprint;
+  }
+
+  /**
+   * 二次确认「放弃修改？」（#15）：系统返回 / 关闭按钮 / 切换数据载入 / 暂存预置替换共用。
+   * primary=继续编辑（取消），secondary=放弃修改（危险色）。autoCancel=false：点遮罩或返回不算确认。
+   */
+  private askDiscardChanges(message: string, onDiscard: () => void, onCancel: () => void): void {
+    try {
       this.getUIContext().showAlertDialog({
-        title: '保存到外设成功',
-        message: '映射配置已成功保存到外设中，下次使用外设玩该游戏时，可以脱离大厅使用' +
-          '（打开外设电源，等待系统蓝牙自动连接，桌面启动游戏）。',
+        title: '放弃修改？',
+        message: message,
+        autoCancel: false,
         primaryButton: {
-          value: '关闭',
+          value: '继续编辑',
           action: (): void => {
+            onCancel();
           }
         },
         secondaryButton: {
-          value: '不再提醒',
+          value: '放弃修改',
+          fontColor: $r('app.color.danger'),
           action: (): void => {
-            SettingsStore.setShowSaveGuide(false);
+            onDiscard();
           }
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '保存成功提示失败');
+      AppLog.warn('ui', '未保存修改确认弹窗打开失败');
+      onCancel();
     }
+  }
+
+  /** 「关闭」按钮 / 系统返回统一出口：有未保存修改先确认，确认后才 pop */
+  private requestClose(): void {
+    // #15：与系统返回一致，写入/读取期间不允许离开
+    if (this.busy) {
+      this.status = '正在与键盘通信，请稍候再离开';
+      showToast(this.getUIContext(), this.status);
+      return;
+    }
+    if (!this.isDirty()) {
+      this.doPop();
+      return;
+    }
+    this.askDiscardChanges('当前有未保存的修改，离开后将丢失。确定放弃修改吗？', () => {
+      this.doPop();
+    }, () => {
+    });
+  }
+
+  private doPop(): void {
+    if (this.pathStack !== undefined) {
+      this.pathStack.pop();
+    }
+  }
+
+  /** 当前编码目标机型（#9）：已连接且识别到型号时用实测型号，否则用映射现有值 */
+  private currentDeviceType(): number {
+    return this.snap.capability.type >= 0 ? this.snap.capability.type : this.mapping.deviceType;
+  }
+
+  /** 当前屏幕比例档位（#9）：XyPresetBridge.ratioOfScreen（长/短边 → 16:9 / 18:9 / 19.5:9）；失败回退默认 */
+  private currentRatio(): string {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      return XyPresetBridge.ratioOfScreen(d.width, d.height);
+    } catch (e) {
+      AppLog.warn('ui', '读取屏幕比例失败，按默认比例选预置行');
+      return EditConst.RATIO_DEFAULT;
+    }
+  }
+
+  /**
+   * 设备真实画像 → 写入用映射副本（#5）。返回 clone，不修改 this.mapping（保持 #15 指纹稳定）：
+   * - deviceType：snap.capability.type >= 0 时覆盖，否则保留 mapping.deviceType；
+   * - firmwareMajor/Minor/Git：对应 snap 字段 >= 0 时覆盖；snap.firmwareMajor < 0（未读到固件）时保留
+   *   mapping 默认（8/5/884），由 doWrite 在状态/日志注明「按最新固件拼包」；
+   * - strategyCode：固定 0。依据 acj.k()（strategy == 0 || 3 才走 Utman 面板与写入）与 acv.java 写入路径，
+   *   本端只实现 Utman（acj 系列面板 + acv 写入），其它策略没有对应面板/编码实现。
+   */
+  private syncDeviceProfile(): EditMapping {
+    const profiled: EditMapping = EditCodec.clone(this.mapping);
+    if (this.snap.capability.type >= 0) {
+      profiled.deviceType = this.snap.capability.type;
+    }
+    // 固件三字段必须都读到才覆盖；任一缺失则整套保留 mapping 默认（8/5/884），
+    // 避免拼出「9.5.884」这类混合版本（独立验收低-9）。doWrite 的 fwUnknown 据此提示。
+    if (this.snap.firmwareMajor >= 0 && this.snap.firmwareMinor >= 0 && this.snap.firmwareGit >= 0) {
+      profiled.firmwareMajor = this.snap.firmwareMajor;
+      profiled.firmwareMinor = this.snap.firmwareMinor;
+      profiled.firmwareGit = this.snap.firmwareGit;
+    }
+    profiled.strategyCode = EditorPage.STRATEGY_UTMAN;
+    return profiled;
   }
 
   private bytesToHex(bytes: Uint8Array): string {
@@ -3292,72 +3378,5 @@ export struct EditorPage {
       s += (h.length < 2 ? '0' + h : h) + (i === bytes.length - 1 ? '' : ' ');
     }
     return s;
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
-    } catch (e) {
-      AppLog.warn('ui', msg);
-    }
-  }
-}
-
-
-/**
- * 「设置游戏名称」弹窗：登记 gameId → 游戏名。
- * 对应安卓 A/M 配置名的来源（设备只存 gameId 第 5 字节，原版用本地游戏库反查，
- * 查不到显示 game_other「其他」，见 abt.java:180-198）。鸿蒙无游戏库，改为手动登记。
- */
-@CustomDialog
-struct GameNameDialog {
-  controller?: CustomDialogController;
-  gameId: number = 0;
-  @Prop name: string = '';
-  onSave: (gameId: number, name: string) => void = (id: number, n: string): void => {
-  };
-
-  build() {
-    Column({ space: 14 }) {
-      Text(`游戏名称（编号 ${this.gameId}）`)
-        .fontSize(16)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.text_primary'))
-      TextInput({ text: this.name, placeholder: '例如：和平精英' })
-        .width('100%')
-        .height(40)
-        .fontSize(14)
-        .onChange((v: string) => {
-          this.name = v;
-        })
-      Text('留空并保存 = 清除名称（读取时显示「其他」）')
-        .fontSize(10)
-        .fontColor($r('app.color.text_tertiary'))
-        .width('100%')
-      Row({ space: 12 }) {
-        Button('取消')
-          .layoutWeight(1)
-          .height($r('app.float.touch_min'))
-          .backgroundColor($r('app.color.btn_secondary_bg'))
-          .fontColor($r('app.color.text_primary'))
-          .onClick(() => {
-            this.controller?.close();
-          })
-        Button('保存')
-          .layoutWeight(1)
-          .height($r('app.float.touch_min'))
-          .backgroundColor($r('app.color.brand'))
-          .fontColor(Color.White)
-          .onClick(() => {
-            this.onSave(this.gameId, this.name.trim());
-            this.controller?.close();
-          })
-      }
-      .width('100%')
-    }
-    .width('86%')
-    .padding(20)
-    .borderRadius($r('app.float.radius_card'))
-    .backgroundColor($r('app.color.bg_card'))
   }
 }

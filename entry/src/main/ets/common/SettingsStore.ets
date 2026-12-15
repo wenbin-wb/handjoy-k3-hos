@@ -6,6 +6,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { StoreKey } from './AppConst';
+import { HjConnectType } from './HjConst';
 import { AppLog } from './AppLog';
 
 export class SettingsStore {
@@ -222,6 +223,21 @@ export class SettingsStore {
 
   static setXySupport(slot: number, hex: string): void {
     SettingsStore.put(slot === 2 ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, hex);
+  }
+
+  /**
+   * 设备连接方式（HjConnectType.HID=0 / CONFIG=1）。
+   * 默认 CONFIG(1)：对应安卓 HjAppDataBean.b 的初始值 1（app/b.java:7）。
+   * 连接初始化与切换连接方式时使用（ade.java:111、adi.java:114-119、adh.java:38；f.java:134-145）。
+   */
+  static getConnectType(): number {
+    const v: number = SettingsStore.getNum(StoreKey.CONNECT_TYPE, HjConnectType.CONFIG);
+    // 只接受 0/1，异常存档回退到安卓默认值 CONFIG
+    return v === HjConnectType.HID ? HjConnectType.HID : HjConnectType.CONFIG;
+  }
+
+  static setConnectType(v: number): void {
+    SettingsStore.put(StoreKey.CONNECT_TYPE, v);
   }
 
   static getLastDeviceId(): string {

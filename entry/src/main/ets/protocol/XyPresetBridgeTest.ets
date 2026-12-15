@@ -11,6 +11,13 @@
  * 覆盖：5 样本解析、抽样键、direction/mouse/motions、9 种 KeyBean.type（1/3/7/8/10/13/17/20/23）、
  *       support 4 字节、repeatClickSwitch、缺字段容错、非法比例/型号、空 JSON、纯 `.d` 前缀（JSON 内带 `/`）、
  *       多行 `.d`、紧凑写法、入参 gameId/slot、默认设备画像、编码后包长/记录数上限 291。
+ *
+ * 本轮新增（#8/#9/#3）：
+ * - 缺 type/x/y 与 PresetCodec 一致拒收（缺 endX/endY 按 Gson 默认 0）；
+ * - 多行 `.d` 按 `aky.java:106-153` 选行：`fromDotTextAt` + `ratioOfScreen`（比例过滤/回退、device 选行、
+ *   custom.d 三段行优先、无匹配 device 降级首行）；3 段与 4 段自动判别；
+ * - `bridge → encode → decode → encode` 逐字节相等（不再只验键数守恒）；
+ * - type23 macroValid=false（无宏库不写 136 记录）、support1..4 填到键上。
  */
 import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyPoint } from './XiaoyaoModel';
 import { XiaoyaoCodec } from './XiaoyaoCodec';
@@ -105,6 +112,25 @@ class XyBridgeFixture {
   /** 紧凑写法（内置 `resources/rawfile/presets/*.json` 形态） */
   static readonly COMPACT_JSON: string =
     '{"keys":[{"id":1,"keyCode":134,"type":1,"x":4266,"y":2817,"endX":-101,"endY":0}]}';
+
+  /** 多行 default.d 合成样本：每行用不同的 x 区分选中行（3/16:9→1，6/16:9→3，3/18:9→5，6/18:9→7） */
+  static readonly MULTI_DOT: string =
+    '3/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":1,"y":2}]}' + '\r\n' +
+    '6/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":3,"y":4}]}' + '\r\n' +
+    '3/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":5,"y":6}]}' + '\r\n' +
+    '6/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":7,"y":8}]}' + '\r\n';
+
+  /** custom.d 三段行（device/title/{json}，无比例段） */
+  static readonly CUSTOM_3SEG_LINE: string =
+    '6/我的预设/{"keys":[{"keyCode":25,"type":1,"x":10,"y":20}]}';
+
+  /** custom 行 + default 行混合（custom 优先；custom 只有 device=6） */
+  static readonly MULTI_DOT_WITH_CUSTOM: string =
+    '6/我的预设/{"keys":[{"keyCode":25,"type":1,"x":9,"y":9}]}' + '\r\n' +
+    '3/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":1,"y":2}]}' + '\r\n' +
+    '6/16:9/官方预设/{"keys":[{"keyCode":110,"type":1,"x":3,"y":4}]}' + '\r\n' +
+    '3/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":5,"y":6}]}' + '\r\n' +
+    '6/18:9/官方预设-全面屏手机/{"keys":[{"keyCode":110,"type":1,"x":7,"y":8}]}' + '\r\n';
 }
 
 // ═══════════════════════════════════════════════════════════════ 断言原语
@@ -163,6 +189,19 @@ function mouseSig(cfg: XyConfig): string {
 /** 文本替换（不用 String.replaceAll，兼容性更稳） */
 function replaceAll(text: string, from: string, to: string): string {
   return text.split(from).join(to);
+}
+
+/** 逐字节比较两个字节数组（长度 + 内容） */
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // ═══════════════════════════════════════════════════════════════ 自检主体
@@ -267,24 +306,35 @@ export function runXyBridgeTest(): Array<XyBridgeTestItem> {
       `${all.cfg.keys[5].upmouse}/${all.cfg.keys[6].upmouse}`);
     const k20: XyKey = all.cfg.keys[7];
     equal(items, 'type20：freq/switchKey', '4/110', `${k20.freq}/${k20.switchKey}`);
+    // #8 abw.e()：support1..4 要如实落到按键上（编码器据此推导 cfg.support）
+    equal(items, 'type20 → 按键 support1..4', '1,2,3,4',
+      `${k20.support1},${k20.support2},${k20.support3},${k20.support4}`);
     // abw.e()：cfg.support = 第一个 type20 按键的 support1..4
     equal(items, 'type20 → cfg.support 4 字节', '1,2,3,4', [
       `${all.cfg.support[0]}`, `${all.cfg.support[1]}`, `${all.cfg.support[2]}`, `${all.cfg.support[3]}`
     ].join(','));
     const k23: XyKey = all.cfg.keys[8];
-    equal(items, 'type23：macroId 如实填 + macroIndex 交给编码器（-1）', '7/-1',
-      `${k23.macroId}/${k23.macroIndex}`);
+    equal(items, 'type23：macroId 如实填 + macroIndex=-1 + macroValid=false（无宏库）', '7/-1/false',
+      `${k23.macroId}/${k23.macroIndex}/${k23.macroValid}`);
     equal(items, 'globalConfigBean.repeatClickSwitch', '25', `${all.cfg.repeatSwitch}`);
   } else {
     equalCheck(items, '9 类型样本可解析', 'ok=true, 9 键', `ok=${all.ok}, ${all.cfg.keys.length} 键`, false);
   }
 
-  // ── 7. 缺字段容错：x/y/keyCode 缺省给 0 + 至少 1 条 warning，不拒收 ──
+  // ── 7. 缺 type/x/y：与 PresetCodec 一致直接拒收（Gson 虽然会给 0，但 0 坐标/0 类型是坏数据） ──
   const miss: XyBridgeResult = XyPresetBridge.fromJsonText(XyBridgeFixture.MISSING_FIELDS_JSON, 1, 1);
-  const missSig: string = miss.cfg.keys.length === 1 ? keySig(miss.cfg.keys[0]) : 'no-key';
-  equalCheck(items, '缺字段容错（只给 type，缺 x/y/keyCode）', 'ok=true, 0/0/0/0/0/1, warnings≥1',
-    `ok=${miss.ok}, ${missSig}, warnings=${miss.warnings.length}`,
-    miss.ok && missSig === '0/0/0/0/0/1' && miss.warnings.length >= 1);
+  errorCheck(items, '缺字段：键位缺 x（只给 type）', 'keys[0] 缺少字段 x', miss);
+  const missType: XyBridgeResult =
+    XyPresetBridge.fromJsonText('{"keys":[{"attribute":{"onDown":{"x":1,"y":2}}}]}', 1, 1);
+  errorCheck(items, '缺字段：键位缺 type', 'keys[0] 缺少字段 type', missType);
+  // 缺 endX/endY → Gson 默认 0（不是编辑器哨兵 -101）；type10 第二点为 (0,0)
+  const noEnd: XyBridgeResult =
+    XyPresetBridge.fromJsonText('{"keys":[{"keyCode":110,"type":10,"x":1,"y":2}]}', 1, 1);
+  equalCheck(items, '缺 endX/endY → Gson 默认 0（不报错，warning 提示）', 'ok=true, 0/0, warning≥1',
+    `ok=${noEnd.ok}, ${noEnd.cfg.keys.length === 1 ? `${noEnd.cfg.keys[0].endX}/${noEnd.cfg.keys[0].endY}` : '-'}, ` +
+      `warning=${noEnd.warnings.length >= 1}`,
+    noEnd.ok && noEnd.cfg.keys.length === 1 && noEnd.cfg.keys[0].endX === 0 &&
+      noEnd.cfg.keys[0].endY === 0 && noEnd.warnings.length >= 1);
 
   // ── 8. 非法比例 / 非法型号 ──
   const badRatio: XyBridgeResult =
@@ -359,11 +409,101 @@ export function runXyBridgeTest(): Array<XyBridgeTestItem> {
   equalCheck(items, 'encode(9 类型样本, 1080) 包长 0 < len ≤ 291', '41~291 之间',
     `${allPacket.length}`, allPacket.length > 0 && allPacket.length <= PACKET_LIMIT);
 
-  // ── 17. 编码器可回读（bridge → encode → decode 不炸、键数守恒）──
+  // ── 17. 编码器可回读：bridge → encode → decode → encode 逐字节相等（#3 硬回归，不再只验键数）──
   const decoded: XyConfig = XiaoyaoCodec.decode(packet);
-  equalCheck(items, 'bridge → encode → decode：无解码错误且键数一致', '无错误, 21 键',
-    `err=「${decoded.decodeError}」, keys=${decoded.keys.length}`,
-    decoded.decodeError.length === 0 && decoded.keys.length === pubgm.cfg.keys.length);
+  decoded.device = XyPresetBridge.defaultProfile();
+  const reEncoded: Uint8Array = XiaoyaoCodec.encode(decoded, SCREEN_MIN);
+  equalCheck(items, 'bridge → encode → decode → encode 逐字节相等（pubgm 21 键）', '无错误, 21 键, 字节一致',
+    `err=「${decoded.decodeError}」, keys=${decoded.keys.length}, equal=${bytesEqual(packet, reEncoded)}`,
+    decoded.decodeError.length === 0 && decoded.keys.length === pubgm.cfg.keys.length &&
+      bytesEqual(packet, reEncoded));
+  // 9 类型样本（含 type20/type23/type8/type7/type3/type10）同样逐字节往返
+  const allDecoded: XyConfig = XiaoyaoCodec.decode(allPacket);
+  allDecoded.device = XyPresetBridge.defaultProfile();
+  const allReEncoded: Uint8Array = XiaoyaoCodec.encode(allDecoded, SCREEN_MIN);
+  equalCheck(items, 'bridge → encode → decode → encode 逐字节相等（9 类型样本）', '无错误, 字节一致',
+    `err=「${allDecoded.decodeError}」, equal=${bytesEqual(allPacket, allReEncoded)}`,
+    allDecoded.decodeError.length === 0 && allDecoded.unknownOps.length === 0 &&
+      bytesEqual(allPacket, allReEncoded));
+
+  // ── 18. #9 多行 .d 选行（aky.java:106-153）：比例过滤 → device 选行 → 回退 ──
+  // 每行 x 区分：3/16:9→1, 6/16:9→3, 3/18:9→5, 6/18:9→7
+  const pick169d6: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT, 6, '16:9', 1, 1);
+  equalCheck(items, '多行选行：16:9 + device=6 → 6/16:9 行（x=3）', 'x=3, title=官方预设',
+    `x=${pick169d6.ok && pick169d6.cfg.keys.length > 0 ? pick169d6.cfg.keys[0].x : '-'}, ` +
+      `title=${pick169d6.presetTitle}`,
+    pick169d6.ok && pick169d6.cfg.keys.length === 1 && pick169d6.cfg.keys[0].x === 3 &&
+      pick169d6.presetTitle === '官方预设' && pick169d6.presetRatio === '16:9');
+  const pick189d3: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT, 3, '18:9', 1, 1);
+  equalCheck(items, '多行选行：18:9 + device=3 → 3/18:9 行（x=5，title=全面屏）', 'x=5, ratio=18:9',
+    `x=${pick189d3.ok && pick189d3.cfg.keys.length > 0 ? pick189d3.cfg.keys[0].x : '-'}, ` +
+      `ratio=${pick189d3.presetRatio}`,
+    pick189d3.ok && pick189d3.cfg.keys.length === 1 && pick189d3.cfg.keys[0].x === 5 &&
+      pick189d3.presetRatio === '18:9' && pick189d3.presetTitle === '官方预设-全面屏手机');
+  // 19.5:9 没有对应行 → 按 aky.java:121 回退为全部 default 行，再按 device=6 取第一条 6 行（6/16:9，x=3）
+  const pick195d6: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT, 6, '19.5:9', 1, 1);
+  equalCheck(items, '多行选行：19.5:9 无匹配行 → 回退全部 default 行再按 device=6 → 6/16:9（x=3）',
+    'x=3', `x=${pick195d6.ok && pick195d6.cfg.keys.length > 0 ? pick195d6.cfg.keys[0].x : '-'}`,
+    pick195d6.ok && pick195d6.cfg.keys.length === 1 && pick195d6.cfg.keys[0].x === 3);
+  // device=4 无匹配行 → Java 返回空；本接口降级为首个候选（比例过滤后首行 = 3/18:9，x=5）并给 warning
+  const pick189d4: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT, 4, '18:9', 1, 1);
+  let pickWarn: boolean = false;
+  for (let i = 0; i < pick189d4.warnings.length; i++) {
+    if (pick189d4.warnings[i].indexOf('没有 device=4 的行') >= 0) {
+      pickWarn = true;
+    }
+  }
+  equalCheck(items, '多行选行：device=4 无匹配 → 降级 18:9 首行（x=5）+ warning', 'x=5, warning=true',
+    `x=${pick189d4.ok && pick189d4.cfg.keys.length > 0 ? pick189d4.cfg.keys[0].x : '-'}, warning=${pickWarn}`,
+    pick189d4.ok && pick189d4.cfg.keys.length === 1 && pick189d4.cfg.keys[0].x === 5 && pickWarn);
+  // device<0（未连接）→ 不按机型筛，按比例取候选首行
+  const pick189none: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT, -1, '18:9', 1, 1);
+  equalCheck(items, '多行选行：device=-1 且 18:9 → 候选首行 3/18:9（x=5）', 'x=5',
+    `x=${pick189none.ok && pick189none.cfg.keys.length > 0 ? pick189none.cfg.keys[0].x : '-'}`,
+    pick189none.ok && pick189none.cfg.keys.length === 1 && pick189none.cfg.keys[0].x === 5);
+  // ratio 非法/空 → 不按比例筛，device=6 命中 6/16:9（x=3）
+  const pickNoRatio: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT, 6, '', 1, 1);
+  equalCheck(items, '多行选行：ratio 空 → 不按比例筛，device=6 → 6/16:9（x=3）', 'x=3',
+    `x=${pickNoRatio.ok && pickNoRatio.cfg.keys.length > 0 ? pickNoRatio.cfg.keys[0].x : '-'}`,
+    pickNoRatio.ok && pickNoRatio.cfg.keys.length === 1 && pickNoRatio.cfg.keys[0].x === 3);
+
+  // ── 19. custom.d 三段行（device/title/{json}，z=true）与 4 段自动判别 ──
+  const custom3: XyBridgeResult = XyPresetBridge.fromDotText(XyBridgeFixture.CUSTOM_3SEG_LINE, 1, 1);
+  equalCheck(items, 'custom.d 三段行解析：device=6, title=我的预设, ratio 空', '6/我的预设/|x=10',
+    `${custom3.presetDevice}/${custom3.presetTitle}/${custom3.presetRatio}|` +
+      `x=${custom3.ok && custom3.cfg.keys.length > 0 ? custom3.cfg.keys[0].x : '-'}`,
+    custom3.ok && custom3.presetDevice === 6 && custom3.presetTitle === '我的预设' &&
+      custom3.presetRatio === '' && custom3.cfg.keys.length === 1 && custom3.cfg.keys[0].x === 10);
+  const customAt: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT_WITH_CUSTOM, 6, '16:9', 1, 1);
+  equalCheck(items, '多行混合：custom 行优先（device=6 命中 custom 的 x=9）', 'x=9, title=我的预设',
+    `x=${customAt.ok && customAt.cfg.keys.length > 0 ? customAt.cfg.keys[0].x : '-'}, title=${customAt.presetTitle}`,
+    customAt.ok && customAt.cfg.keys.length === 1 && customAt.cfg.keys[0].x === 9 &&
+      customAt.presetTitle === '我的预设');
+  const customAt3: XyBridgeResult =
+    XyPresetBridge.fromDotTextAt(XyBridgeFixture.MULTI_DOT_WITH_CUSTOM, 3, '18:9', 1, 1);
+  equalCheck(items, '多行混合：device=3 跳过 custom（device=6）→ 3/18:9（x=5）', 'x=5',
+    `x=${customAt3.ok && customAt3.cfg.keys.length > 0 ? customAt3.cfg.keys[0].x : '-'}`,
+    customAt3.ok && customAt3.cfg.keys.length === 1 && customAt3.cfg.keys[0].x === 5);
+
+  // ── 20. ratioOfScreen（aky.java:124-129）：<=1.9→16:9；1.9~2.1→18:9；>=2.1→19.5:9 ──
+  equal(items, 'ratioOfScreen 边界（1.9 / 2.1 归两端）',
+    '16:9|16:9|18:9|19.5:9|19.5:9|16:9|16:9|18:9', [
+      XyPresetBridge.ratioOfScreen(1920, 1080), // 1.777…
+      XyPresetBridge.ratioOfScreen(2052, 1080), // 1.9 整
+      XyPresetBridge.ratioOfScreen(2160, 1080), // 2.0
+      XyPresetBridge.ratioOfScreen(2268, 1080), // 2.1 整
+      XyPresetBridge.ratioOfScreen(2340, 1080), // 2.166…
+      XyPresetBridge.ratioOfScreen(1080, 1920), // 竖屏取长边/短边
+      XyPresetBridge.ratioOfScreen(0, 1080), // 非法 → 默认 16:9
+      XyPresetBridge.ratioOfScreen(2200, 1080) // 2.037
+    ].join('|'));
 
   return items;
 }

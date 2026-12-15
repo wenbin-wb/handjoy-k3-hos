@@ -20,7 +20,9 @@ import { AppLog } from '../common/AppLog';
 import { SettingsStore } from '../common/SettingsStore';
 import { HjSession } from '../ble/HjSession';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
+import { SectionCard, InfoRow } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
 
 /** 版本号连击打开隐藏调试开关：原版 600ms 内的 5 次点击（AboutActivity:73-97） */
 const TAP_WINDOW_MS: number = 600;
@@ -46,24 +48,12 @@ export struct AboutPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.brandCard()
-          this.linksCard()
-          this.copyrightCard()
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
+      // 关于页内容不足一屏时保持原版居中效果（Scroll.align 默认 Alignment.Center）
+      PageContainer({ tier: this.tier, scrollBarState: BarState.Auto, alignTop: false }) {
+        this.brandCard()
+        this.linksCard()
+        this.copyrightCard()
       }
-      .width('100%')
-      .height('100%')
-      .scrollBar(BarState.Auto)
     }
     .title('关于')
     .onReady((ctx: NavDestinationContext) => {
@@ -213,7 +203,7 @@ export struct AboutPage {
     const next: boolean = !this.devMode;
     HjSession.get().setDeveloperMode(next);
     this.devMode = next;
-    this.toast(next ? '已开启专业模式' : '已关闭专业模式');
+    showToast(this.getUIContext(), next ? '已开启专业模式' : '已关闭专业模式', 1600);
     AppLog.info('ui', `关于页版本号连击：专业模式=${next}`);
   }
 
@@ -236,18 +226,10 @@ export struct AboutPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      this.toast('已复制：' + text);
+      showToast(this.getUIContext(), '已复制：' + text, 1600);
     } catch (e) {
       AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
-      this.toast('复制失败');
-    }
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1600 });
-    } catch (e) {
-      AppLog.warn('ui', msg);
+      showToast(this.getUIContext(), '复制失败', 1600);
     }
   }
 }

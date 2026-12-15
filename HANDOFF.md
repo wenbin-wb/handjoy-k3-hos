@@ -2,7 +2,7 @@
 
 > 本仓库是「HandJoy K3 键鼠 → 鸿蒙端工具」的完整工程与文档。
 > 目标：在一台**能连真机**的电脑上继续完成「逍遥模式写入」的真机验证与编辑器开发。
-> 最后更新：2026-12-13（v2.2.2：真机验证 P0-1～P0-3 完成，界面去术语；**写入未执行**）
+> 最后更新：2026-12-15（Issue #1–#17 修复轮：静态对齐 + 自检/构建完成，**真机未复测**；详见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)）
 
 ---
 
@@ -197,23 +197,32 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 
 ## 6. 接下来该做什么（建议顺序）
 
+> **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（协议 100、逍遥 80、预置桥接 54、
+> 宏 55、编辑器 62、预置 33）与 225B 回读夹具逐字节回归；`devecocli build` 成功、`check lint` 0 error、`check arkts` 0 error。
+> **本轮没有真机/模拟器**——以下真机项仍须按原顺序验证。逐项说明见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)。
+> 关键待真机回归：V1 写通道/通知、V2 按型号通知（K3 仅 FFF3，Tmax/Xmax 仅 FFF2）、写入超时与重试、K3 压枪写入、
+> 退后台切 HID/回前台恢复 CONFIG、编辑器 dirty（返回/切换数据确认）、截图透明度与比例提示、保存成功引导的「去设备测试」往返。
+> 宏：**本版仍不下发宏**（无宏库/宏动作编辑），已在前端明示并拦截新建 type23；已有宏映射可原样保存（回读 `macroIndex` 写回）。
+
 > 真机验证已完成 P0-1～P0-3（详见 [docs/12-realdevice-verification.md](docs/12-realdevice-verification.md)）。
 > **写入类操作一项都还没执行**，A 空间备份已就绪（225 字节）。
 
 | 优先级 | 任务 | 说明 |
 |---|---|---|
-| **P0** | 写回同包（最低风险首次写入） | 备份已就绪；写入后自动回读比对，差异须为 0。见 docs/12 §9.1 |
+| **P0** | 写回同包（最低风险首次写入） | 备份已就绪；写入后自动回读比对，差异须为 0。见 docs/12 §9.1。修复轮后写包改用真实设备画像（deviceType/固件/策略），写入失败会显示中文原因 |
 | P0 | 查清 M 空间读不到的原因 | 返回 `2900099`；先用安卓原版确认 M 是否有内容，再决定是否排查读法 |
 | P0 | 真机复测编辑器（键盘事件生成按键） | 真机已验证「进入编辑切配置模式、按键帧到达 App、4 键生成 4 控件」；外观与面板后续重写过，需真机复走一遍（模拟器已全量验证） |
-| P1 | 宏编辑器 UI | 编码器（55 项自检）与写通道（`writeXiaoyaoMacro`）已就绪，缺动作编辑界面；按键宏设置面板因此只有说明文字（安卓原版依赖宏文件+云端，见 docs/13 §11.5） |
-| P1 | 键位槽写入回执 | 源实现 CMD152 有回包（`z1/aey.java`，`payload[1]`=槽位），当前未解析 |
+| P0 | 真机回归本轮改动 | V1/V2 通道与通知、5s 超时/重试、压枪门禁、退后台/回前台 CONFIG、编辑器 dirty 与保存引导、截图比例弹窗；清单见 docs/17 §5 |
+| P1 | 宏编辑器 UI | 编码器（55 项自检）与写通道（`writeXiaoyaoMacro`）已就绪，缺动作编辑界面；**本版明确不下发宏**，按键宏面板有门禁说明（安卓原版依赖宏文件+云端，见 docs/13 §11.5） |
+| P1 | 键位槽写入回执 | 源实现 CMD152 有回包（`z1/aey.java`，`payload[1]`=槽位）；现在已解析为 `CJZC_SET_ACK`，设备页显示槽位写入回执（真机待验） |
 | P0 | M 空间读取复测 | 读法已修（直接读）且 A 空间真机验证通过（22 控件载入编辑器）；M 空间待下次连真机复测 |
-| P2 | 写入前空间检查 | 真机恒不生效（原版从不主动读空间），建议改为依赖设备返回码 `-1` 或移除 |
+| P2 | 写入前空间检查 | 0x2006 已按 SINT16 解析（2 字节）；原版从不主动读空间，真机值仍可能为 -1，写入失败以返回码为准 |
 | P2 | 固件升级 | 协议已逆向，风险高，需断电/CRC 保护联调；**不要做** |
 | P3 | 2in1 真机版式 | 手机真机已验，2in1 未验 |
 
 **已完成的里程碑**：真机连接与设备信息、通道探测、A 空间回读（含完整 225 字节十六进制取证）、
-12 项真机缺陷修复、界面去术语 + 专业模式开关、门禁（build 0 告警 / lint 0 error / 自检全绿）。
+12 项真机缺陷修复、界面去术语 + 专业模式开关、门禁（build 0 告警 / lint 0 error / 自检全绿）、
+Issue #1–#17 静态对齐修复轮（构建/自检通过，真机未复测）。
 
 ### 6.1 编辑器复刻现状（2026-12-13，两轮独立复核后）
 
@@ -223,9 +232,9 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 - 关键根因修复：连接方式 0/1 语义此前标反（0=HID、1=配置模式），进入编辑器现在写 1、退出写 0，
   真机日志验证按键帧（FFF3）到达 App。
 - ArkUI 大坑（已两次踩到，**写面板必看**）：`@Builder` 参数按值传递，状态变化后不刷新；
-  需要刷新的必须用 `@Component + @Prop`（见 EditorPage.ets 的 SegBtn/DirKeyCell 与 Widgets.ets 注释）。
+  需要刷新的必须用 `@Component + @Prop`（见 `view/EditorWidgets.ets` 的 SegBtn/DirKeyCell 与 `view/Widgets.ets` 注释）。
   面板读嵌套对象字段的方法必须手动读 `renderTick` 建依赖，否则不重算。
-- lint warning 13 条（新增 2 条是 SegBtn/DirKeyCell 的「建议用 @Builder」，但此处必须 @Component 才能刷新，有意为之）。
+- 2026-12-15 修复轮后 lint warning 8 条（`Widgets` 5、`EditorWidgets` 2、`PageContainer` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）。
 
 ---
 ## 7. 代码地图（改代码从这里进）
@@ -235,22 +244,24 @@ entry/src/main/ets/
 ├── protocol/
 │   ├── HjProtocol.ets        # 0x67 帧 + 22 条命令解析
 │   ├── XiaoyaoModel.ets      # 逍遥模式数据模型
-│   ├── XiaoyaoCodec.ets      # 指令流编解码（58 项自检内嵌说明）
-│   ├── XyPresetBridge.ets    # .d 预置 → 设备模型（40 项自检）
+│   ├── XiaoyaoCodec.ets      # 指令流编解码（80 项自检内嵌说明）
+│   ├── XyPresetBridge.ets    # .d 预置 → 设备模型（54 项自检）
 │   └── *_SelfTest/Test.ets   # 自检（诊断页直接展示）
 ├── ble/
-│   ├── HjBleCentral.ets      # GATT + 逍遥通道（写 0x2102 / 读 0x2001+0x2102 / 空间 0x2006）
-│   └── HjSession.ets         # 状态中枢（多页订阅）
+│   ├── HjBleCentral.ets      # GATT + 逍遥通道（写 0x2102 / 读 0x2102·0x2103 / 空间 0x2006 SINT16）
+│   └── HjSession.ets         # 状态中枢（多页订阅 + 前后台 CONFIG/HID 生命周期）
 ├── pages/
 │   ├── Index.ets             # Navigation 宿主 + 首页（安卓式：选设备 → 连接 → 键位设置）
-│   ├── DevicePage.ets        # 设备信息 / HID 切换 / 键位槽读+录制写入
+│   ├── DevicePage.ets        # 设备信息 / HID 切换 / 键位槽读+录制写入 / 压枪（仅 V2 type 3/6）
 │   ├── EditorPage.ets        # ← 键位编辑器（安卓 1:1：按键盘生成按键/拖拽/两栏设置面板/飞行删除交互/
-│   │                         #    切换数据=读取A/M+存档载入+官方预置/更多=保存到A·M等）
+│   │                         #    切换数据=读取A/M+存档载入+官方预置/更多=保存到A（M 只读）等）
 │   ├── InputPage.ets         # 设备测试（对照 HjDevTestActivity，进出切配置模式）
 │   ├── PresetPage.ets        # 预置浏览与导入导出
 │   ├── DiagnosePage.ets      # 全部自检 + 日志（入口在设置页高级选项，仅专业模式）
 │   └── SettingsPage.ets      # 主题/保活/开发者选项
 │   （MappingPage 已删除：自创的读写工作台，功能并入编辑器，见 docs/13 §11.7）
+├── view/                     # 公共 UI：Widgets / Toast / PageContainer / EditorWidgets / Dialogs / EditorOverlays
+├── editor/                   # 编辑器纯逻辑表（EditorConfigTable）
 ├── common/                   # 常量、日志、设置、断点、权限、能力矩阵、EditStore（映射存档）
 └── service/KeepAlive.ets     # 蓝牙长时任务
 ```

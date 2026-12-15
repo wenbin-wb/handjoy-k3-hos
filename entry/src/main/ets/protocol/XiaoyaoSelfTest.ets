@@ -4,11 +4,20 @@
  *
  * 覆盖：包头字节、记录数/总长位置、方向盘、鼠标、摇杆、acd 各 type 的完整 opcode 序列
  * （type 1/3/7/8/10/13/17/20/23）、鼠标键分支 vs 键盘分支、type20 两套 repeatSupport 输出、
- * switchKey 两种前缀、type23 宏槽位、重复点击尾、USB 尾、`keyToDevice` 抽查、
- * `devicePoint` 旋转、`rScaled` 边界，以及 `encode→decode→encode` 字节一致。
+ * switchKey 两种前缀、type23 宏槽位（含 macroValid/5 槽/重复 macroId）、重复点击尾、USB 尾、
+ * `keyToDevice` 抽查、`devicePoint` 旋转、`rScaled` 边界，以及 `encode→decode→encode` 字节一致。
+ *
+ * 本轮新增硬回归（#3/#8/#12）：
+ * - **真机 225B 回读夹具**（`docs/shots/realdevice/slot-A-readback-225B.txt`，`decode→encode` 逐字节相等）；
+ *   所需画像：K3（deviceType=6）+ 固件 8.5.884 + Utman 策略 0（夹具里有 type20 且是「支持 repeatSupport」
+ *   的 mode3 形态，故画像必须让 `supportRepeatSupport()=true`；若固件 < 8.5.884 会改写成 mode16 导致不等）；
+ *   `screenMin=1080`（夹具里方向盘 rDevice=810，810*1080/3240=270 恰好整除；其实回显 rDevice 后任意短边都相等）。
+ * - 合成回显往返（含 `forceNoRepeat`/`periodRaw`/`switchKeyDevice`+`switchKeyMouseForm`/`macroIndex`/
+ *   非整除 `rDevice=101 @ screenMin=1440`），断言 `decode→encode` 逐字节相等。
+ * - support 由 keys 推导、macroValid 默认 false、walkOn 默认 1、编码溢出抛错（不返回损坏包）。
  */
 import { K } from './HjKeyEvent';
-import { XyConfig, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
+import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
 import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
 
 /** 单条自检结果（契约类型） */
@@ -21,6 +30,23 @@ export class XyTestItem {
 
 /** 屏幕短边（测试固定用 1080：1920x1080） */
 const SCREEN_MIN: number = 1080;
+
+/** 回显/非整除半径用例的短边：rDevice=101 在 3240 设备域下，1440 短边反解 px=44 再缩放=99 ≠ 101 */
+const SCREEN_ECHO: number = 1440;
+
+/**
+ * 真机 A 槽回读 225 字节（`docs/shots/realdevice/slot-A-readback-225B.txt` 逐字节，十六进制空白分隔）。
+ * 来源：K3 真机 `readDeviceMap(slot A)`；夹具本身 slot=0/gameId=0、27 条记录、键 22 个（类型序列
+ * 20,1,8,13,1×16,17,17）、方向盘 walk_on=1/rDevice=810、鼠标 moveSpeed=32。
+ */
+const REAL_225B_HEX: string =
+  '02 01 02 00 02 00 64 65 73 63 72 69 70 74 69 6F 6E 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 ' +
+  '1B B8 00 81 00 01 70 08 E6 06 20 00 81 01 03 81 83 1A 07 16 04 02 21 03 16 04 2A 03 84 00 82 ' +
+  '81 01 01 03 14 4E 06 71 01 81 01 02 00 06 06 51 15 B1 09 35 07 8E 10 B1 09 DA 04 44 0B B1 09 53 07 ' +
+  'F4 03 85 E2 83 70 0B DB 04 90 0A D6 05 8C 10 80 2C DB 03 3C 15 80 2B 17 01 8E 01 80 E1 2D 09 0C 13 80 ' +
+  '14 CE 07 1A 03 80 08 E3 07 A6 04 80 15 A8 00 D7 11 80 17 E2 0B 69 15 80 1E 68 01 11 0A 81 01 05 00 B4 ' +
+  '06 64 14 80 1D 5F 01 09 15 80 1B 7D 01 1C 0B 80 06 E1 00 68 13 80 19 BD 00 05 07 80 05 D8 00 85 0E 80 ' +
+  '1F 53 01 73 0C 81 01 04 02 6D 08 40 14 81 01 04 02 6D 08 40 14';
 
 // ────────────────────────────────────────────── 构造辅助
 
@@ -57,6 +83,8 @@ function mkDir(): XyDirection {
   d.centerX = 1098;
   d.centerY = 2376;
   d.r = 115;
+  // 注意：`XyDirection.walkOn` 缺省为 1（DirectionBean 构造器默认）；这里显式 0，保持既有「不写静步尾」断言
+  d.walkOn = 0;
   return d;
 }
 
@@ -110,6 +138,27 @@ function hexRange(bytes: Uint8Array, from: number, len: number): string {
     out[i] = bytes[from + i];
   }
   return hex(out);
+}
+
+/** 十六进制空白串 → 字节数组（真机夹具内嵌用） */
+function hexToBytes(text: string): Uint8Array {
+  const parts: Array<string> = text.trim().split(/\s+/);
+  const out: Uint8Array = new Uint8Array(parts.length);
+  for (let i = 0; i < parts.length; i++) {
+    out[i] = Number.parseInt(parts[i], 16) & 0xFF;
+  }
+  return out;
+}
+
+/** K3 真机画像（deviceType=6 / 8.5.884 / Utman 0） */
+function k3Profile(): XyDeviceProfile {
+  const d: XyDeviceProfile = new XyDeviceProfile();
+  d.deviceType = 6;
+  d.versionMajor = 8;
+  d.versionMinor = 5;
+  d.versionGit = 884;
+  d.strategyCode = 0;
+  return d;
 }
 
 /** 只取指令流（跳过 41 字节固定前缀） */
@@ -285,10 +334,46 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   check(items, 'type20 switchKey 键盘前缀', '81 01 01 03 0C D8 04 E8 03 84 09 84', streamOf(t20s2));
 
   // 15. acd type23（按键宏）：88 k idx
+  //     acv.java:259-265 只有「宏存在且 actions.size()>0」才占槽；本仓无宏库 → macroValid 默认 false。
+  //     这里显式 macroValid=true 模拟「宏库证实存在」，验证槽位编号逻辑本身。
   const t23: XyConfig = baseCfg();
   t23.keys = [mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000)];
   t23.keys[0].macroId = 7;
-  check(items, 'type23 宏槽位（单宏 → idx 0）', '88 09 00', streamOf(t23));
+  t23.keys[0].macroValid = true;
+  check(items, 'type23 宏槽位（单宏 → idx 0，macroValid=true）', '88 09 00', streamOf(t23));
+  // 缺省（无宏库）：macroValid=false → 不写 136 记录，但记录数仍按 acd.java:225 +1
+  const t23none: XyConfig = baseCfg();
+  t23none.keys = [mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000)];
+  t23none.keys[0].macroId = 7;
+  check(items, 'type23 无宏（macroValid=false）不写 136 记录', '', streamOf(t23none));
+  checkNum(items, 'type23 无宏记录数仍为 1', 1, countOf(t23none));
+  // 解码回显 macroIndex>=0：即使 macroValid=false 也原样写回 [88 k idx]（读回→写回保真）
+  const t23echo: XyConfig = baseCfg();
+  t23echo.keys = [mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000)];
+  t23echo.keys[0].macroIndex = 2;
+  t23echo.keys[0].macroValid = false;
+  check(items, 'type23 显式 macroIndex=2 → 88 09 02（macroValid=false 不影响回显写回）',
+    '88 09 02', streamOf(t23echo));
+  // 6 个有效宏：槽位 0..4，第 6/7 个仍写 5（acv 先 put(size) 后判 <5；acd 查 map 命中即写）
+  const t23six: XyConfig = baseCfg();
+  for (let i = 0; i < 7; i++) {
+    const mk: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000);
+    mk.macroId = 100 + i;
+    mk.macroValid = true;
+    t23six.keys.push(mk);
+  }
+  check(items, 'type23 7 个有效宏 → 槽位 0..4,5,5',
+    '88 09 00 88 09 01 88 09 02 88 09 03 88 09 04 88 09 05 88 09 05', streamOf(t23six));
+  // 同一 macroId 重复：acd.a.put 后者覆盖前者 → 两个键都写最后槽位（这里是 1）
+  const t23dup: XyConfig = baseCfg();
+  for (let i = 0; i < 2; i++) {
+    const mk: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000);
+    mk.macroId = 55;
+    mk.macroValid = true;
+    t23dup.keys.push(mk);
+  }
+  check(items, 'type23 重复 macroId → 两个键都写后写入的槽位 1',
+    '88 09 01 88 09 01', streamOf(t23dup));
 
   // 16. acd type3（MOBA）：87 k M 00 X Y R
   const t3: XyConfig = baseCfg();
@@ -409,6 +494,7 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   big.keys[8].freq = 4;
   big.keys[8].switchKey = 110;
   big.keys[9].macroId = 7;
+  big.keys[9].macroValid = true; // 宏库证实存在才写 88 记录
   big.repeatSwitch = 25;
   const first: Uint8Array = XiaoyaoCodec.encode(big, SCREEN_MIN);
   const decoded: XyConfig = XiaoyaoCodec.decode(first);
@@ -416,6 +502,140 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   check(items, 'encode→decode→encode 字节一致', hex(first), hex(second));
   check(items, '往返解码无未知 opcode / 无错误', '', decoded.decodeError + decoded.unknownOps.join(','));
   checkNum(items, '往返解码记录数一致', first[XiaoyaoCodec.RECORD_COUNT_INDEX], decoded.recordCount);
+
+  // 26. #8 support：由 keys 推导（abw.e:105-114），调用方预填的 cfg.support 会被覆盖
+  const supCfg: XyConfig = baseCfg();
+  const supK1: XyKey = mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 25, 1000, 2000);
+  supK1.support1 = 7;
+  supK1.support2 = 8;
+  supK1.support3 = 9;
+  supK1.support4 = 10;
+  const supK2: XyKey = mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 26, 1100, 2100);
+  supK2.support1 = 1;
+  supK2.support2 = 2;
+  supK2.support3 = 3;
+  supK2.support4 = 4;
+  supCfg.keys = [supK1, supK2];
+  supCfg.support = new Uint8Array([1, 2, 3, 4]); // 调用方乱填，必须被 keys 推导覆盖
+  XiaoyaoCodec.encode(supCfg, SCREEN_MIN);
+  check(items, 'support 由第一个 type20 的 support1..4 推导并覆盖调用方预填值',
+    '7,8,9,10', `${supCfg.support[0]},${supCfg.support[1]},${supCfg.support[2]},${supCfg.support[3]}`);
+  const supNone: XyConfig = baseCfg();
+  supNone.support = new Uint8Array([5, 5, 5, 5]);
+  supNone.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
+  XiaoyaoCodec.encode(supNone, SCREEN_MIN);
+  check(items, '无 type20 → support 全 0（调用方预填被覆盖）',
+    '0,0,0,0', `${supNone.support[0]},${supNone.support[1]},${supNone.support[2]},${supNone.support[3]}`);
+
+  // 27. walkOn 缺省 1（DirectionBean.java:150-154 构造器默认）：新 XyDirection 直接写静步尾 [84 00 82]
+  checkNum(items, 'XyDirection.walkOn 缺省值 = 1（DirectionBean 构造器）', 1, new XyDirection().walkOn);
+  const walkDefault: XyConfig = baseCfg();
+  const wd: XyDirection = new XyDirection();
+  wd.up = 94; wd.right = 109; wd.down = 108; wd.left = 107;
+  wd.centerX = 1098; wd.centerY = 2376; wd.r = 115;
+  walkDefault.direction = wd;
+  check(items, '缺省 walkOn=1 且 walkKey=0 → 写静步尾 84 00 82（原版同样如此）',
+    '83 1A 07 16 04 02 60 03 4A 04 59 01 84 00 82', streamOf(walkDefault));
+  checkNum(items, '缺省 walkOn=1 记录数=3', 3, countOf(walkDefault));
+
+  // 28. #3 合成回显往返（decode→encode 逐字节相等，screenMin=1440 让 rDevice=101 无法整除）
+  const echoCfg: XyConfig = baseCfg();
+  echoCfg.gameId = 3;
+  echoCfg.device = k3Profile();
+  echoCfg.direction = mkDir();
+  echoCfg.direction.walkOn = 1;
+  echoCfg.direction.walkKey = 94;
+  echoCfg.direction.hasRDevice = true;
+  echoCfg.direction.rDevice = 101; // 101*1440/3240=44.88 → px=44 → 再缩放 99 ≠ 101（必须靠回显）
+  echoCfg.mouse = mkMouse(3645, 1449, 0);
+  const echoMotion: XyMotion = mkMotion(1, 94);
+  echoMotion.hasRDevice = true;
+  echoMotion.rDevice = 103;
+  echoCfg.motions = [echoMotion];
+  // type20：forceNoRepeat=true（mode16）+ EX1 鼠标键 switchKey（k 表查不到 → 0，靠回显字节）
+  const e20: XyKey = mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 25, 800, 800);
+  e20.freq = 1;
+  e20.forceNoRepeat = true;
+  e20.switchKey = 34; // HJMOUSE_EX1：isMouseKey=true、keyToDevice=0
+  // type20：键盘形态 switchKey 且设备字节为 0（回显 switchKeyDevice=0/mouseForm=false）
+  const e20b: XyKey = mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 26, 810, 810);
+  e20b.freq = 2;
+  e20b.switchKey = 110;
+  e20b.switchKeyDevice = 0;
+  e20b.switchKeyMouseForm = false;
+  // type7（键盘分支）非标准周期 99：解码不能反解成 freq，靠 periodRaw 原样写回
+  const e7: XyKey = mkKey(XyOp.TYPE_AUTO_CLICK, 110, 820, 820);
+  e7.periodRaw = 99;
+  // type23：macroIndex 回显（macroValid=false 也能写回）
+  const e23: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 830, 830);
+  e23.macroIndex = 0;
+  // type3 MOBA：非整除 rDevice=101
+  const e3: XyKey = mkKey(XyOp.TYPE_MOBA_NORMAL, 110, 840, 840);
+  e3.mobaController = 1;
+  e3.hasRDevice = true;
+  e3.rDevice = 101;
+  echoCfg.keys = [e20, e20b, e7, e23, e3];
+  echoCfg.support = new Uint8Array([0, 0, 0, 0]);
+  const echoBytes: Uint8Array = XiaoyaoCodec.encode(echoCfg, SCREEN_ECHO);
+  const echoDecoded: XyConfig = XiaoyaoCodec.decode(echoBytes);
+  echoDecoded.device = k3Profile(); // 设备档位不在字节里，按原画像回填
+  const echoAgain: Uint8Array = XiaoyaoCodec.encode(echoDecoded, SCREEN_ECHO);
+  check(items, '合成回显 decode→encode 字节一致（forceNoRepeat/periodRaw/switchKey 回显/macroIndex/rDevice@1440）',
+    hex(echoBytes), hex(echoAgain));
+  check(items, '合成回显解码无错误/无未知 opcode', '', echoDecoded.decodeError + echoDecoded.unknownOps.join(','));
+  check(items, '合成回显字段保留（e20.fnr / e7.periodRaw / e23.macroIndex / e3.rDevice）',
+    'true/99/0/101',
+    `${echoDecoded.keys[0].forceNoRepeat}/${echoDecoded.keys[2].periodRaw}/` +
+      `${echoDecoded.keys[3].macroIndex}/${echoDecoded.keys[4].rDevice}`);
+  check(items, '合成回显 switchKey（鼠标形态设备字节 0 / 键盘形态设备字节 0）',
+    '0/true/0/false',
+    `${echoDecoded.keys[0].switchKeyDevice}/${echoDecoded.keys[0].switchKeyMouseForm}/` +
+      `${echoDecoded.keys[1].switchKeyDevice}/${echoDecoded.keys[1].switchKeyMouseForm}`);
+  checkNum(items, '回显 rDevice 101 在 1440 短边不被 px 往返截断（direction/key）',
+    101, echoDecoded.direction !== null ? echoDecoded.direction.rDevice : -1);
+  checkNum(items, '回显 rDevice 103 在 1440 短边保留（motion）',
+    103, echoDecoded.motions.length > 0 ? echoDecoded.motions[0].rDevice : -1);
+
+  // 29. #12 缓冲溢出：Java aej.a(byte[]) 抛 AIOOBE → 本移植抛 Error + lastEncodeTruncated=true，不返回损坏包
+  const fit: XyConfig = baseCfg();
+  for (let i = 0; i < 43; i++) {
+    fit.keys.push(mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)); // 每键 6 字节 → 258B 指令流
+  }
+  const fitBytes: Uint8Array = XiaoyaoCodec.encode(fit, SCREEN_MIN);
+  check(items, '指令流 258B（整包 299B）仍可编码', '299/false',
+    `${fitBytes.length}/${XiaoyaoCodec.lastEncodeTruncated}`);
+  const over: XyConfig = baseCfg();
+  for (let i = 0; i < 44; i++) {
+    over.keys.push(mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)); // 264B → 整包 305B > 300
+  }
+  let overThrew: boolean = false;
+  let overMsg: string = '';
+  let overFlag: boolean = false;
+  try {
+    XiaoyaoCodec.encode(over, SCREEN_MIN);
+  } catch (e) {
+    overThrew = true;
+    overFlag = XiaoyaoCodec.lastEncodeTruncated;
+    const err: Error = e as Error;
+    overMsg = err.message;
+  }
+  check(items, '指令流 264B（整包 305B）抛错且 lastEncodeTruncated=true（不返回截断包）',
+    'threw=true/flag=true/含=true', `threw=${overThrew}/flag=${overFlag}/含=${overMsg.indexOf('缓冲区溢出') >= 0}`);
+
+  // 30. #3 真机 225B 回读夹具：decode→encode 逐字节相等
+  //     画像：K3（deviceType=6）+ 8.5.884 + Utman 0（夹具 type20 是 mode3，需要 supportRepeatSupport=true）；screenMin=1080
+  const fixture: Uint8Array = hexToBytes(REAL_225B_HEX);
+  checkNum(items, '真机 225B 夹具长度', 225, fixture.length);
+  const fxDecoded: XyConfig = XiaoyaoCodec.decode(fixture);
+  fxDecoded.device = k3Profile();
+  const fxAgain: Uint8Array = XiaoyaoCodec.encode(fxDecoded, SCREEN_MIN);
+  check(items, '真机 225B 夹具 decode→encode 逐字节相等（K3/8.5.884/Utman0，screenMin=1080）',
+    hex(fixture), hex(fxAgain));
+  check(items, '真机 225B 夹具解码无错误/无未知 opcode', '', fxDecoded.decodeError + fxDecoded.unknownOps.join(','));
+  checkNum(items, '真机 225B 夹具解码记录数 27 / 键 22 / 方向 rDevice 810',
+    27 * 1000 + 22 * 10 + 810,
+    fxDecoded.recordCount * 1000 + fxDecoded.keys.length * 10 +
+      (fxDecoded.direction !== null ? fxDecoded.direction.rDevice : 0));
 
   return items;
 }

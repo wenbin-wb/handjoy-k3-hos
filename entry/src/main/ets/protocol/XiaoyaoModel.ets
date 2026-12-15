@@ -34,7 +34,10 @@
  * ── 显式化说明 ────────────────────────────────────────────────────────────
  * 源实现的若干分支来自全局单例（当前设备型号/固件版本/策略），ArkTS 侧无此全局，
  * 故把它们收进 `XyDeviceProfile`，由 UI 侧按真实连接设备填写；默认值取
- * 「Kmax/D3/King1/K3 系 + 8.5.884 + Utman 策略（acv）」，即工厂预设最常见的组合。
+ * 「Kmax/STK M/D3/D4 系（deviceType=3）+ 8.5.884 + Utman 策略（acv）」。
+ * ⚠ 注意：King1 与 K3 的 `deviceType` 是 **6**（`hjdevice/a.java:91-93`），不是 3；
+ * deviceType=3 对应的是 `HJ kmax`/`STK M`/`HJ D3`/`HJ D4`（`hjdevice/a.java:85-87`）。
+ * `XyPresetBridge.defaultProfile()` 才默认 K3（6）；底座默认保持 3 仅为既有自检/默认画像兼容。
  * 这不是猜测：每条默认值都在注释里给出来源，UI 侧可用 `HjSession` 的设备信息覆盖。
  */
 
@@ -75,6 +78,15 @@ export class XyKey {
   /** 辅助射击切换键（`KeyBean.KeyAttribute.support.switchKey`），内部键码 */
   switchKey: number = 0;
   /**
+   * 辅助射击能力位（`KeyBean.KeyAttribute.SupportAttribute.support1..4`）。
+   * `abw.e():105-114` 取**第一个 type==20** 按键的这四个字段作为写尾包 0x2011 的 4 字节；
+   * 本仓没有 `support` 的独立 UI，桥接层按预设 JSON 如实填入，编码器用 `deriveSupport(keys)` 推导。
+   */
+  support1: number = 0;
+  support2: number = 0;
+  support3: number = 0;
+  support4: number = 0;
+  /**
    * 仅 type 20 有效：强制写「不支持 repeatSupport」的标记形态（opcode 16）。
    * 源实现按设备能力二选一（`acd.java:106-111`），本移植默认跟随
    * `XyDeviceProfile.supportRepeatSupport()`；解码遇到 16 时置 true 以保证往返一致。
@@ -92,8 +104,13 @@ export class XyKey {
    * `-1`（默认）= 让编码器按上述规则自动推导；`>=0` = 直接使用该索引（解码时回填）。
    */
   macroIndex: number = -1;
-  /** 源实现里的「宏存在且 actions.size()>0」判定结果（`acv.java:259`），默认 true */
-  macroValid: boolean = true;
+  /**
+   * 源实现里的「宏存在且 actions.size()>0」判定结果（`acv.java:259-265`）。
+   * 默认 **false**：本仓无宏库（`macro/macro_touch.d` 读取/编辑未接入），type23 缺宏时
+   * 不占宏槽、不写 `[136][key][idx]`（仍按 acd 规则给记录数 +1，见 `acd.java:225`）。
+   * 只有能确认宏确实存在（如后续接入宏库）或读回显式 `macroIndex>=0` 时才写 136 记录。
+   */
+  macroValid: boolean = false;
   /** 解码回显：原样周期字节（`-1` = 由 freq 换算） */
   periodRaw: number = -1;
   /** 解码回显：半径已是设备坐标单位（短边=3240），编码时不再做 rScaled */
@@ -122,8 +139,12 @@ export class XyDirection {
   centerY: number = 0;
   /** 半径 px（`DirectionBean.getR()` = attribute.radius） */
   r: number = 0;
-  /** 静步开关：1=开（`DirectionBean.walk_on`，注意源里有同名 attribute 字段，序列化只读外层） */
-  walkOn: number = 0;
+  /**
+   * 静步开关：1=开（`DirectionBean.walk_on`，注意源里有同名 attribute 字段，序列化只读外层）。
+   * 缺省 1：`DirectionBean.java:150-154` 无参构造器写 `this.walk_on = 1`，Gson 会走该构造器，
+   * 所以预设缺 `walk_on` 时反序列化结果是 1（不是 0）；桥接层 `readInt(raw.walk_on, 1)` 同语义。
+   */
+  walkOn: number = 1;
   /** 静步键内部键码（`DirectionBean.keycode_walk`） */
   walkKey: number = 0;
 
@@ -205,13 +226,16 @@ export class XyConfig {
   repeatSwitch: number = 0;
   /** 解码回显：重复点击尾里 **实际写入的字节**（`k.a(repeatSwitch)` 可能为 0），`>=0` 时编码直接写它 */
   repeatSwitchDevice: number = -1;
-  /** `abw.e()` 的 4 字节 support（type==20 按键的 support1..4，无 type20 则全 0） */
+  /**
+   * `abw.e()` 的 4 字节 support：取**第一个 type==20** 按键的 `support1..4`，没有 type20 则全 0
+   * （`abw.java:105-114`）。**不写进 225B 配置包**，由传输层在写完配置后单独写 0x2011（`adl.java:207`）。
+   * 唯一权威来源是 `keys[].support1..4`：`XiaoyaoCodec.encode` 会用 `deriveSupport(keys)` 覆盖本字段
+   * （即使调用方事先填了别的值），保证与 Java 一样「由按键推导」而不是「调用方自说自话」；
+   * 本字段保留为「推导结果回显」，供写尾包时读取。
+   */
   support: Uint8Array = new Uint8Array(4);
   /** 设备判定输入（默认值见 `XyDeviceProfile` 注释） */
   device: XyDeviceProfile = new XyDeviceProfile();
-  // 说明：`support` 由调用方直接给，是因为原版 `abw.e()` 读的是 type==20 按键的
-  // `support1..4` 四个字段，而本契约模型（`XyKey`）没有这 4 个字段 —— 不是本移植遗漏，
-  // 复制这 4 个字节时请与按键数据保持一致（`abw.java:105-114`）。
 
   // ── 解码回显（encode 忽略）──
   /** 解码：包头里的记录数字节 */

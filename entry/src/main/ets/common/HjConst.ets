@@ -5,16 +5,34 @@
 
 /** GATT UUID（统一大写 128 位形式，便于大小写无关比较） */
 export class HjUuid {
+  /** 电池服务（标准 0x180F）/ 电量特征值（0x2A19）：原版只读，不开通知（d.java:433-436，仅订阅 FF01/FF04 或 FFF3） */
   static readonly BATT_SERVICE: string = '0000180F-0000-1000-8000-00805F9B34FB';
   static readonly BATT_LEVEL: string = '00002A19-0000-1000-8000-00805F9B34FB';
 
-  /** V1：主服务 0xFF00，数据 0xFF01，命令 0xFF04，快速通道 0xFF02 */
+  /**
+   * V1（0xFF00 服务）。通道语义依据 z1/ade.java:36-38（g.java:10-13 的 c/d/e/f）：
+   * - 0xFF01 = 数据通知：ade.java:36 `this.d`，:48-50 收到后送入帧解码；
+   * - 0xFF02 = **写通道**：ade.java:38 `this.f`，:147-149 所有 `a(packet, 2)` 都写这里；
+   * - 0xFF04 = 高速通知：ade.java:37 `this.e`，:51-57 收到后送入帧解码，:90-94 开通知。
+   * 早先把 0xFF04 当写通道、0xFF02 当通知，正好与安卓相反（Issue #1）。
+   */
   static readonly V1_SERVICE: string = '0000FF00-0000-1000-8000-00805F9B34FB';
+  /** 0xFF01 数据通知（notify） */
   static readonly V1_DATA: string = '0000FF01-0000-1000-8000-00805F9B34FB';
+  /** 0xFF02 写通道（write）；旧名 V1_FAST 语义有误，仅为兼容保留 */
   static readonly V1_FAST: string = '0000FF02-0000-1000-8000-00805F9B34FB';
+  /** 0xFF04 高速通知（notify）；旧名 V1_CMD 语义有误，仅为兼容保留 */
   static readonly V1_CMD: string = '0000FF04-0000-1000-8000-00805F9B34FB';
+  /** 语义化别名（新代码使用）：V1 写通道 = 0xFF02（ade.java:38/147-149） */
+  static readonly V1_WRITE: string = '0000FF02-0000-1000-8000-00805F9B34FB';
+  /** 语义化别名（新代码使用）：V1 高速通知 = 0xFF04（ade.java:37/90-94） */
+  static readonly V1_NOTIFY_FAST: string = '0000FF04-0000-1000-8000-00805F9B34FB';
 
-  /** V2：服务 0xFFF0 下的语义化特征值 */
+  /**
+   * V2（0xFFF0 服务）语义化特征值（g.java:14-21、adi.java:35-40）：
+   * 订阅规则按型号策略区分：K3/D3 系（adh/adj，type 3/6）只订阅 0xFFF3（adi.java:60-64、adh.java:16-19）；
+   * Tmax/Xmax 系（adk/adn，type 4/8）只订阅 0xFFF2（adn.java:48-51、adk.java:5）；0xFFF2 从不被写入。
+   */
   static readonly V2_SERVICE: string = '0000FFF0-0000-1000-8000-00805F9B34FB';
   static readonly V2_KEYMOTION: string = '0000FFF2-0000-1000-8000-00805F9B34FB';
   static readonly V2_DATA: string = '0000FFF3-0000-1000-8000-00805F9B34FB';

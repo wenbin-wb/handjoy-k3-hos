@@ -18,7 +18,9 @@ import { common } from '@kit.AbilityKit';
 import { AppLog, LogEntry } from '../common/AppLog';
 import { AppConst } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+import { SectionCard, InfoRow, ActionTile, EmptyTip } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
 
 @Component
 export struct DiagnosePage {
@@ -91,30 +93,16 @@ export struct DiagnosePage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.selfTestCard()
-          this.presetTestCard()
-          this.xiaoyaoTestCard()
-          this.bridgeTestCard()
-          this.macroTestCard()
-          this.editTestCard()
-          this.envCard()
-          this.logCard()
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
+      PageContainer({ tier: this.tier }) {
+        this.selfTestCard()
+        this.presetTestCard()
+        this.xiaoyaoTestCard()
+        this.bridgeTestCard()
+        this.macroTestCard()
+        this.editTestCard()
+        this.envCard()
+        this.logCard()
       }
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
     }
     .title($r('app.string.nav_diagnose'))
     .backgroundColor($r('app.color.bg_page'))
@@ -138,7 +126,7 @@ export struct DiagnosePage {
             primary: true,
             onTap: (): void => {
               this.runAll();
-              this.toast(`自检完成：${this.report.passed}/${this.report.total}`);
+              showToast(this.getUIContext(), `自检完成：${this.report.passed}/${this.report.total}`);
             }
           })
             .layoutWeight(1)
@@ -271,6 +259,11 @@ export struct DiagnosePage {
       subtitle: `${this.macroItems.filter((i: MacroTestItem) => i.pass).length}/${this.macroItems.length}`
     }) {
       Column({ space: 3 }) {
+        // #4：本仓无宏库/宏动作编辑，这里只验证编码器；明确提示避免用户以为可以下发宏
+        Text('仅编码器自检；本版不下发宏（宏库与宏动作编辑未接入，已有宏映射原样保留）。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
         if (this.macroItems.length === 0) {
           EmptyTip('暂无自检项')
         } else {
@@ -466,10 +459,10 @@ export struct DiagnosePage {
       fileIo.writeSync(f.fd, AppLog.exportText());
       fileIo.closeSync(f);
       this.exportPath = path;
-      this.toast('已导出日志文件');
+      showToast(this.getUIContext(), '已导出日志文件');
       AppLog.info('biz', `诊断日志已导出：${path}`);
     } catch (e) {
-      this.toast(`导出失败：${(e as BusinessError).code}`);
+      showToast(this.getUIContext(), `导出失败：${(e as BusinessError).code}`);
     }
   }
 
@@ -477,18 +470,10 @@ export struct DiagnosePage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, AppLog.exportText());
       await pasteboard.getSystemPasteboard().setData(data);
-      this.toast('日志已复制到剪贴板');
+      showToast(this.getUIContext(), '日志已复制到剪贴板');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      this.toast(`复制失败：${err.code}`);
-    }
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
-    } catch (e) {
-      // 忽略
+      showToast(this.getUIContext(), `复制失败：${err.code}`);
     }
   }
 }

@@ -13,7 +13,9 @@ import { AppConst, RouteName } from '../common/AppConst';
 import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, InfoRow, ActionTile, StatusChip } from '../view/Widgets';
+import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
 
 @Component
 export struct SettingsPage {
@@ -48,29 +50,15 @@ export struct SettingsPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.appearanceCard()
-          this.connectionCard()
-          this.modelCard()
-          this.helpCard()
-          this.dataCard()
-          this.developerCard()
-          this.aboutCard()
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
+      PageContainer({ tier: this.tier }) {
+        this.appearanceCard()
+        this.connectionCard()
+        this.modelCard()
+        this.helpCard()
+        this.dataCard()
+        this.developerCard()
+        this.aboutCard()
       }
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
     }
     .title($r('app.string.nav_settings'))
     .onReady((ctx: NavDestinationContext) => {
@@ -179,15 +167,7 @@ export struct SettingsPage {
     this.modelOverrideName = type < 0 ? '自动识别' : label;
     SettingsStore.setDeviceTypeOverride(type);
     SettingsStore.setDeviceTypeOverrideName(type < 0 ? '' : label);
-    this.toastMsg(type < 0 ? '已改为自动识别设备型号' : `已指定型号：${label}（重新连接后生效）`);
-  }
-
-  private toastMsg(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1600 });
-    } catch (e) {
-      AppLog.warn('ui', msg);
-    }
+    showToast(this.getUIContext(), type < 0 ? '已改为自动识别设备型号' : `已指定型号：${label}（重新连接后生效）`, 1600);
   }
 
   @Builder
@@ -301,7 +281,7 @@ export struct SettingsPage {
       tid = 979; // Tmax（官方 id 9）
     }
     if (tid === 0) {
-      this.toastMsg('该设备暂无设置教程');
+      showToast(this.getUIContext(), '该设备暂无设置教程', 1600);
       return;
     }
     this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=' + tid + '&extra=');
@@ -350,7 +330,7 @@ export struct SettingsPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      this.toastMsg('链接已复制，可在浏览器打开');
+      showToast(this.getUIContext(), '链接已复制，可在浏览器打开', 1600);
     } catch (e) {
       AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
     }
@@ -432,7 +412,7 @@ export struct SettingsPage {
             .onChange((on: boolean) => {
               this.developerMode = on;
               HjSession.get().setDeveloperMode(on);
-              this.toast(on ? '专业模式已开启' : '专业模式已关闭');
+              showToast(this.getUIContext(), on ? '专业模式已开启' : '专业模式已关闭');
             })
             .accessibilityText('专业模式开关')
         }
@@ -469,7 +449,7 @@ export struct SettingsPage {
                   this.layoutOverride = mode;
                   BreakpointUtil.setOverride(mode);
                   SettingsStore.setLayoutOverride(mode);
-                  this.toast('已切换布局档位，重新进入页面生效');
+                  showToast(this.getUIContext(), '已切换布局档位，重新进入页面生效');
                 })
             }, (mode: number) => `lo-${mode}`)
           }
@@ -558,7 +538,7 @@ export struct SettingsPage {
     this.layoutOverride = -1;
     this.developerMode = false;
     HjSession.get().setDeveloperMode(false);
-    this.toast('已重置，重新进入应用生效');
+    showToast(this.getUIContext(), '已重置，重新进入应用生效');
   }
 
   private setColorMode(mode: number): void {
@@ -582,17 +562,9 @@ export struct SettingsPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, AppLog.exportText());
       await pasteboard.getSystemPasteboard().setData(data);
-      this.toast('日志已复制');
+      showToast(this.getUIContext(), '日志已复制');
     } catch (e) {
-      this.toast('复制失败');
-    }
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 1500 });
-    } catch (e) {
-      // 忽略
+      showToast(this.getUIContext(), '复制失败');
     }
   }
 }

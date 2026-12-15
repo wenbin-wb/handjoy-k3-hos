@@ -4,7 +4,7 @@
 >
 > 原 Android 配置工具（`zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
 
-- 当前版本：**v2.2.1**（API 26 / HarmonyOS 7.0）
+- 当前版本：**v2.2.2**（API 26 / HarmonyOS 7.0）
 - 安装包：[dist/entry-default-signed.hap](dist/entry-default-signed.hap)
 - 目标设备：HJ K3（King 系，deviceType=6），同时兼容同协议族的 Kmax / Tmax / Xmax / Nano / nPro / HY01 等
 
@@ -30,7 +30,7 @@
 | 实时输入测试（键盘高亮 / 鼠标 / 摇杆 / 触摸板 / 事件流 / 原始帧 / 演示数据） | ✅ | 无硬件可用「演示数据」按钮验证解析链路 |
 | 映射预置（5 个出厂预设，解析 / 校验 / 导入 / 导出 `.d`） | ✅ | 与原版配置格式互通 |
 | 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（见 `docs/archive/08-firmware-oad.md`），写入需真机联调后才开放 |
-| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 26 + 31 + 55 + 41 项；日志可复制或导出文件 |
+| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 100 + 预置 33 + 内置预设库 + 逍遥编码 80 + 预置桥接 54 + 宏 55 + 编辑器 62 项；日志可复制或导出文件 |
 | 深浅色 / 中英双语 / 手机-平板-2in1 自适应 | ✅ | 断点三档 + 资源令牌 |
 | 首启隐私声明 / **运行时权限申请** / 权限最小化 / 后台保活 | ✅ | 未授权时扫描置灰并引导申请；蓝牙长时任务可开关 |
 | 键鼠映射注入 / 宏执行 | ❌ | 平台限制，见 docs/04 |
@@ -45,7 +45,7 @@
 |---|---|
 | ![输入](docs/shots/v2-input-light.png) | ![预置](docs/shots/v2-preset-light.png) |
 
-| 诊断（自检 22/22） | 设置 |
+| 诊断（历史截图，当前自检项已扩充） | 设置 |
 |---|---|
 | ![诊断](docs/shots/v2-diagnose-light.png) | ![设置](docs/shots/v2-settings-light.png) |
 
@@ -77,6 +77,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 |---|---|
 | [docs/14-android-parity-audit.md](docs/14-android-parity-audit.md) | **功能迁移盘点**：已实现 9 域逐项对照、平台不可行 8 类、原版死代码 9 处、已知差异 8 条 —— 回答「功能有没有搬全」 |
 | [docs/15-android-alignment-audit.md](docs/15-android-alignment-audit.md) | **代码级对齐审核**：编码器已逐字节等于安卓，但发现 12 项接线缺陷（高 5 中 7，已建 Issue）—— 回答「逻辑是否等于原版」 |
+| [docs/17-fix-round-report.md](docs/17-fix-round-report.md) | **Issue #1–#17 修复轮报告**：逐项修复内容、Java 依据、自检/构建验证、225B 回读夹具回归与真机待验清单 |
 | [docs/13-interaction-redesign.md](docs/13-interaction-redesign.md) | **编辑器 1:1 复刻全记录**：四轮复核、面板控件实证、已知偏差速查、过程截图索引 |
 | [docs/12-realdevice-verification.md](docs/12-realdevice-verification.md) | **K3 真机验证（P0）**：实测值、完整十六进制、返回码、缺陷修复、未通过项 |
 
@@ -120,14 +121,20 @@ python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432   # 按括号
 
 ## 六、验证状态
 
-- 全量清理构建 **0 告警**；`devecocli check lint` **0 error / 7 warning**（均为有意为之的
-  `@Component` vs `@Builder` 取舍，见 `docs/14` §7）
-- 协议自检 **42 项断言全部通过**
-- **真机已验证**（Pura 80 Pro+ / API 26）：连接、设备信息、回读 A 空间（225 字节）、
+- 全量清理构建 **0 error / 0 告警**；`devecocli check lint` **0 error / 8 warning**（均为有意为之的
+  `@Component` vs `@Builder` 取舍，见 `docs/14` §7 与 `view/PageContainer.ets` 注释）；
+  `devecocli check arkts` **0 error**（仅 21 条权限声明提示）。
+- 自检（Node 24 以源码转译运行，2026-12-15）：协议 **100/100**（deviceType 2/3/4/6/8 均通过）、逍遥编码 **80/80**、
+  预置桥接 **54/54**、宏编码 **55/55**、编辑器 **62/62**、预置解析 **33/33**；
+  225B 真机回读夹具 `decode → encode` 逐字节相等；#3 回显字段合成往返旧实现 36 字节差异、新实现 0 差异。
+- **真机已验证**（Pura 80 Pro+ / API 26，修复轮之前）：连接、设备信息、回读 A 空间（225 字节）、
   压枪配置读取（0x2010/0x2011）、扫描过滤、连接超时、编辑器面板与分身模式、
   切换数据浮层、官方预置载入（16 控件渲染）
-- 真机**未验证**：写入类操作（P0-4~7，键盘映射至今零改动，A 空间 225 字节备份在
-  `docs/shots/realdevice/slot-A-readback-225B.txt`）、M 空间回读（设备返回 2900099，与安卓原版一致）
+- 真机**未验证**：本轮改动全部为源码对齐 + Node 自检/构建验证，**无真机/模拟器复测**。写入类操作（P0-4~7，
+  A 空间 225 字节备份在 `docs/shots/realdevice/slot-A-readback-225B.txt`）、M 空间回读（设备返回 2900099，
+  与安卓原版一致）、V1 通道、V2 按型号通知、退后台 HID/回前台 CONFIG、编辑器 dirty 与截图比例提示等
+  需真机回归，清单见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)；本轮只保证
+  「与 Java 源码一手的静态对齐 + 夹具/自检/构建」。
 
 ## 七、重要提示
 

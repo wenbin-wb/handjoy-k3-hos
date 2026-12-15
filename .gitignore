@@ -49,6 +49,7 @@ local.properties
 .clang-tidy
 **/.test/
 .appanalyzer/
+.cache/
 *.log
 *.swp
 .DS_Store

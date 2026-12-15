@@ -4,16 +4,15 @@
  * 首启隐私声明，全量资源化字符串/颜色。
  */
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
-import { HjSession, ConnSnapshot, HjListener, InputRow } from '../ble/HjSession';
-import { HjScanItem, HjProtoGen } from '../ble/HjBleCentral';
-import { AppConst, RouteName } from '../common/AppConst';
+import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import { HjScanItem } from '../ble/HjBleCentral';
+import { RouteName } from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
 import { PermissionUtil, PermState } from '../common/PermissionUtil';
-import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { DeviceCapabilities } from '../common/DeviceCapability';
-import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+import { SectionCard, StatusChip, ActionTile } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
 import { DevicePage } from './DevicePage';
 import { InputPage } from './InputPage';
 import { PresetPage } from './PresetPage';
@@ -47,7 +46,7 @@ struct Index {
       this.scanItems = items;
     };
     this.listener.onError = (msg: string): void => {
-      this.toast(msg);
+      showToast(this.getUIContext(), msg, 2000);
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
@@ -75,7 +74,7 @@ struct Index {
     const ok: boolean = await PermissionUtil.request(ctx);
     this.permState = ok ? PermState.GRANTED : PermState.DENIED;
     if (!ok) {
-      this.toast('未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启');
+      showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', 2000);
     }
     return ok;
   }
@@ -89,14 +88,6 @@ struct Index {
     // 从系统设置返回或权限刚授予时，刷新权限状态
     if (this.privacyAgreed) {
       this.refreshPermission();
-    }
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2000 });
-    } catch (e) {
-      AppLog.warn('ui', msg);
     }
   }
 
@@ -146,60 +137,62 @@ struct Index {
   homeContent(): void {
     Column() {
       this.header()
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          // 安卓主界面只有一条标题（device_select_title：「请选择您当前使用的设备」）
-          Text('请选择您当前使用的设备')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-            .width('100%')
-
-          // 未连接：连接操作 + 权限 + 状态
-          if (!this.snap.connected) {
-            this.connectCard()
-          }
-          // 扫描结果（安卓主界面主体就是设备列表）。
-          // 渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况，否则空态永不求值
-          // （复核高危项）。列表此时只含 HandJoy 设备（HjBleCentral.publishScanList 已过滤）。
-          if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0)) {
-            this.scanCard()
-          }
-          // 已连接：设备 + 大入口「键位设置」+ 次级入口（安卓连接后即进键位设置）
-          if (this.snap.connected) {
-            this.connectedCard()
-          }
-          if (this.snap.statusText.length > 0) {
-            Text(this.snap.statusText)
-              .fontSize($r('app.float.font_caption'))
-              .fontColor($r('app.color.text_tertiary'))
-              .width('100%')
-          }
-          if (this.snap.errorText.length > 0) {
-            Text(this.snap.errorText)
-              .fontSize($r('app.float.font_caption'))
-              .fontColor($r('app.color.danger'))
-              .width('100%')
-              .padding(8)
-              .backgroundColor($r('app.color.chip_bg'))
-              .borderRadius($r('app.float.radius_chip'))
-          }
+      // 首页列表要占满 header 下方剩余空间，必须用 layoutWeight(1)；
+      // 而官方限制「尾随闭包场景下自定义组件不支持通用属性」，故这里改用命名插槽 +
+      // 箭头函数调用父组件 @Builder（箭头保留父组件 this，状态变化能刷新，见 @BuilderParam 文档正例）。
+      PageContainer({
+        tier: this.tier,
+        topPadding: 4,
+        content: (): void => {
+          this.homeList()
         }
+      })
         .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 4,
-          bottom: 24
-        })
-      }
-      .scrollBar(BarState.Off)
-      .layoutWeight(1)
-      .align(Alignment.Top)
+        .layoutWeight(1)
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 首页滚动区内容（放在 @Builder 里供 PageContainer 插槽复用，保留父组件 this） */
+  @Builder
+  homeList(): void {
+    // 安卓主界面只有一条标题（device_select_title：「请选择您当前使用的设备」）
+    Text('请选择您当前使用的设备')
+      .fontSize(15)
+      .fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.text_primary'))
+      .width('100%')
+
+    // 未连接：连接操作 + 权限 + 状态
+    if (!this.snap.connected) {
+      this.connectCard()
+    }
+    // 扫描结果（安卓主界面主体就是设备列表）。
+    // 渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况，否则空态永不求值
+    // （复核高危项）。列表此时只含 HandJoy 设备（HjBleCentral.publishScanList 已过滤）。
+    if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0)) {
+      this.scanCard()
+    }
+    // 已连接：设备 + 大入口「键位设置」+ 次级入口（安卓连接后即进键位设置）
+    if (this.snap.connected) {
+      this.connectedCard()
+    }
+    if (this.snap.statusText.length > 0) {
+      Text(this.snap.statusText)
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+    }
+    if (this.snap.errorText.length > 0) {
+      Text(this.snap.errorText)
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.danger'))
+        .width('100%')
+        .padding(8)
+        .backgroundColor($r('app.color.chip_bg'))
+        .borderRadius($r('app.float.radius_chip'))
+    }
   }
 
   @Builder

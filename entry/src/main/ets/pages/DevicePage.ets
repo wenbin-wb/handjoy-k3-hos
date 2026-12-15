@@ -2,10 +2,10 @@
  * 设备页：设备信息、设备侧设置、GATT 服务树。
  * 规范：NavDestination 页面；设置项按设备能力矩阵置灰并给出原因，不做「看起来能用其实不支持」的假按钮。
  */
-import { promptAction } from '@kit.ArkUI';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjProtoGen } from '../ble/HjBleCentral';
 import { HjConnectType, HjPadType } from '../common/HjConst';
+import { XyConst } from '../common/XyUuids';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { AppLog } from '../common/AppLog';
@@ -13,6 +13,9 @@ import { SettingsStore } from '../common/SettingsStore';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile } from '../view/Widgets';
+import { PageContainer } from '../view/PageContainer';
+import { showToast } from '../view/Toast';
+import { RecoilEditDialog } from '../view/Dialogs';
 
 @Component
 export struct DevicePage {
@@ -56,11 +59,16 @@ export struct DevicePage {
       this.snap = s;
     };
     this.listener.onError = (msg: string): void => {
-      this.toast(msg);
+      showToast(this.getUIContext(), msg, 2000);
     };
     this.listener.onInput = (): void => {
     };
     this.listener.onEvent = (ev: HjInputEvent): void => {
+      if (ev.kind === HjEventKind.CJZC_SET_ACK) {
+        // CMD152：键位槽写入回执（x=槽位号；源 z1/aey.java），直接提示到键位区
+        this.keymapHint = `槽位 ${ev.x} 写入回执：设备已确认写入`;
+        return;
+      }
       if (!this.capturing || ev.kind !== HjEventKind.KEY || ev.action !== 1) {
         return;
       }
@@ -82,22 +90,14 @@ export struct DevicePage {
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
-    // 进页即读一次压枪配置（原版 DeviceInfoActivity:219-220 进页先读 0x2010/0x2011）
-    if (this.snap.connected) {
+    // 进页即读一次压枪配置（原版 DeviceInfoActivity:213-222 只对 adh/adl 策略显示 csConfig 并读 0x2010/0x2011）
+    if (this.canSetRecoil()) {
       this.session.refreshXiaoyaoStatus();
     }
   }
 
   aboutToDisappear(): void {
     this.session.removeListener(this.listener);
-  }
-
-  private toast(msg: string): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2000 });
-    } catch (e) {
-      // 页面已销毁时忽略
-    }
   }
 
   /** 固件升级链路的人类可读判定（来自设备能力矩阵） */
@@ -185,29 +185,15 @@ export struct DevicePage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: BreakpointUtil.gutter(this.tier) }) {
-          this.basicCard()
-          this.infoCard()
-          this.actionCard()
-          this.recoilCard()
-          this.settingCard()
-          this.firmwareCard()
-          this.servicesCard()
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: BreakpointUtil.contentMaxWidth(this.tier) })
-        .padding({
-          left: BreakpointUtil.pagePadding(this.tier),
-          right: BreakpointUtil.pagePadding(this.tier),
-          top: 8,
-          bottom: 24
-        })
+      PageContainer({ tier: this.tier }) {
+        this.basicCard()
+        this.infoCard()
+        this.actionCard()
+        this.recoilCard()
+        this.settingCard()
+        this.firmwareCard()
+        this.servicesCard()
       }
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
     }
     .title($r('app.string.nav_device'))
     .backgroundColor($r('app.color.bg_page'))
@@ -272,7 +258,7 @@ export struct DevicePage {
             isEnabled: this.snap.connected,
             onTap: (): void => {
               this.session.refreshInfo();
-              this.toast('已发送查询命令');
+              showToast(this.getUIContext(), '已发送查询命令', 2000);
             }
           })
             .layoutWeight(1)
@@ -350,62 +336,103 @@ export struct DevicePage {
   recoilCard(): void {
     SectionCard({
       title: '压枪配置',
-      subtitle: !this.snap.connected ? '未连接' : (this.snap.xyRecoilCur < 0 ? '未读取' : `当前：${this.snap.xyRecoilCur + 1}`)
+      subtitle: this.recoilSubtitle()
     }) {
       Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          ForEach(this.recoilValues(), (v: number, idx: number) => {
-            Column({ space: 4 }) {
-              Text(`${idx + 1}`)
-                .fontSize(11)
-                .fontColor($r('app.color.text_tertiary'))
-              Text(this.recoilReady() ? `${v}` : '--')
-                .fontSize(20)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand') : $r('app.color.text_primary'))
-            }
-            .layoutWeight(1)
-            .padding({ top: 8, bottom: 8 })
-            .borderRadius($r('app.float.radius_card'))
-            .backgroundColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
-            .onClick(() => {
-              if (!this.snap.connected) {
-                this.toast('先连接键盘');
-                return;
-              }
-              if (!this.recoilReady()) {
-                this.toast('还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）');
-                return;
-              }
-              this.recoilEditSlot = idx + 1;
-              this.recoilEditValue = v;
-              this.recoilDialog.open();
-            })
-            .accessibilityText(`第 ${idx + 1} 组压枪力度 ${v}`)
-          }, (v: number, idx: number) => `recoil-${idx}-${v}`)
-        }
-        .width('100%')
-
-        Row({ space: 10 }) {
-          Text(`共 ${DevicePage.RECOIL_COUNT} 组，范围 ${DevicePage.RECOIL_MIN}~${DevicePage.RECOIL_MAX}`)
-            .fontSize(10)
+        if (this.snap.connected && !this.canSetRecoil()) {
+          // 门禁（#11）：非 V2 或非 type 3/6 机型不展示任何写入控件，只给出原因
+          Text(this.recoilUnavailableReason())
+            .fontSize(11)
             .fontColor($r('app.color.text_tertiary'))
-            .layoutWeight(1)
-          Button('重新读取')
-            .height($r('app.float.touch_min'))
-            .fontSize(12)
-            .backgroundColor($r('app.color.btn_secondary_bg'))
-            .fontColor($r('app.color.text_primary'))
-            .enabled(this.snap.connected)
-            .onClick(() => {
-              this.session.refreshXiaoyaoStatus();
-            })
-            .accessibilityText('重新读取压枪配置')
+            .width('100%')
+        } else {
+          Row({ space: 10 }) {
+            ForEach(this.recoilValues(), (v: number, idx: number) => {
+              Column({ space: 4 }) {
+                Text(`${idx + 1}`)
+                  .fontSize(11)
+                  .fontColor($r('app.color.text_tertiary'))
+                Text(this.recoilReady() ? `${v}` : '--')
+                  .fontSize(20)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand') : $r('app.color.text_primary'))
+              }
+              .layoutWeight(1)
+              .padding({ top: 8, bottom: 8 })
+              .borderRadius($r('app.float.radius_card'))
+              .backgroundColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
+              .onClick(() => {
+                if (!this.canSetRecoil()) {
+                  showToast(this.getUIContext(), `压枪配置不可用：${this.recoilUnavailableReason()}`, 2000);
+                  return;
+                }
+                if (!this.recoilReady()) {
+                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', 2000);
+                  return;
+                }
+                this.recoilEditSlot = idx + 1;
+                this.recoilEditValue = v;
+                this.recoilDialog.open();
+              })
+              .accessibilityText(`第 ${idx + 1} 组压枪力度 ${v}`)
+            }, (v: number, idx: number) => `recoil-${idx}-${v}`)
+          }
+          .width('100%')
+
+          Row({ space: 10 }) {
+            Text(`共 ${DevicePage.RECOIL_COUNT} 组，范围 ${DevicePage.RECOIL_MIN}~${DevicePage.RECOIL_MAX}`)
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+              .layoutWeight(1)
+            Button('重新读取')
+              .height($r('app.float.touch_min'))
+              .fontSize(12)
+              .backgroundColor($r('app.color.btn_secondary_bg'))
+              .fontColor($r('app.color.text_primary'))
+              .enabled(this.snap.connected)
+              .onClick(() => {
+                this.session.refreshXiaoyaoStatus();
+              })
+              .accessibilityText('重新读取压枪配置')
+          }
+          .width('100%')
         }
-        .width('100%')
       }
       .width('100%')
     }
+  }
+
+  /**
+   * 压枪写入是否可用（Issue #11）：仅 V2 且型号 type∈{3,6}（K3/King1、Kmax/D3/D4，对应 adh/adj 继承链）。
+   * 依据：DeviceInfoActivity.java:571-584 只在策略是 adh 时才写 0x2011，否则隐藏 csConfig；
+   * d.java:293-311 中 type 6→adj、type 3→adh 均继承 adh→adl，其它 V2 策略（type 4/8）不继承 adh。
+   */
+  private canSetRecoil(): boolean {
+    return this.snap.connected && this.isV2() && this.snap.capability.supportsRecoil;
+  }
+
+  /** 压枪区块不可写原因（空串表示可写） */
+  private recoilUnavailableReason(): string {
+    if (!this.snap.connected) {
+      return '未连接';
+    }
+    if (!this.isV2()) {
+      return '压枪配置仅支持 V2 协议设备；当前设备为旧版协议，无 0x2011 写入路径';
+    }
+    if (!this.snap.capability.supportsRecoil) {
+      return '当前机型不支持压枪配置（仅 K3/King1、Kmax/D3/D4 系 V2 设备支持写入 0x2011）';
+    }
+    return '';
+  }
+
+  private recoilSubtitle(): string {
+    if (!this.snap.connected) {
+      return '未连接';
+    }
+    if (!this.canSetRecoil()) {
+      return '不支持';
+    }
+    return this.snap.xyRecoilCur < 0 ? '未读取' : `当前：${this.snap.xyRecoilCur + 1}`;
   }
 
   /**
@@ -438,8 +465,12 @@ export struct DevicePage {
 
   /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
   private async saveRecoil(slot: number, value: number): Promise<void> {
+    if (!this.canSetRecoil()) {
+      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, 2000);
+      return;
+    }
     if (!this.recoilReady()) {
-      this.toast('未读到压枪基线，已取消（避免覆盖设备里的其它组）');
+      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', 2000);
       return;
     }
     const cur: Array<number> = this.recoilValues();
@@ -453,10 +484,10 @@ export struct DevicePage {
       payload[i] = cur[i] & 0xFF;
     }
     const rc: number = await this.session.writeRecoilConfig(payload);
-    if (rc === 0) {
-      this.toast(`已保存第 ${slot} 组压枪力度：${cur[idx]}`);
+    if (rc === XyConst.ERR_OK) {
+      showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, 2000);
     } else {
-      this.toast('保存压枪配置失败');
+      showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, 2000);
     }
   }
 
@@ -486,7 +517,7 @@ export struct DevicePage {
               .enabled(this.canSetPadType())
               .onClick(() => {
                 this.session.setPadType(HjPadType.ABSOLUTE);
-                this.toast('已下发：触摸板=绝对');
+                showToast(this.getUIContext(), '已下发：触摸板=绝对', 2000);
               })
               .accessibilityText('设置触摸板为绝对模式')
             Button('相对')
@@ -497,7 +528,7 @@ export struct DevicePage {
               .enabled(this.canSetPadType())
               .onClick(() => {
                 this.session.setPadType(HjPadType.RELATIVE);
-                this.toast('已下发：触摸板=相对');
+                showToast(this.getUIContext(), '已下发：触摸板=相对', 2000);
               })
               .accessibilityText('设置触摸板为相对模式')
           }
@@ -666,72 +697,11 @@ export struct DevicePage {
   }
 
   private async switchHid(): Promise<void> {
-    await this.session.setConnectType(HjConnectType.HID);
-    this.toast('已发送切换命令；请断开后到系统蓝牙里配对');
-  }
-}
-
-/**
- * 压枪力度编辑弹窗（原版 dialog_gunconfig_setting.xml：数值文本 + seekbar 0..100，
- * 确定写入 4 组参数整包）。
- */
-@CustomDialog
-struct RecoilEditDialog {
-  controller?: CustomDialogController;
-  /** 第几组（1 起） */
-  slot: number = 1;
-  /** 当前力度值 */
-  @Prop value: number = 0;
-  min: number = 0;
-  max: number = 100;
-  onSave: (slot: number, value: number) => void = (s: number, v: number): void => {
-  };
-
-  build() {
-    Column({ space: 14 }) {
-      Text(`第 ${this.slot} 组压枪力度`)
-        .fontSize(16)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.text_primary'))
-      Text(`${this.value}`)
-        .fontSize(30)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.brand'))
-      Slider({
-        value: this.value,
-        min: this.min,
-        max: this.max,
-        step: 1,
-        style: SliderStyle.OutSet
-      })
-        .width('100%')
-        .onChange((v: number) => {
-          this.value = Math.round(v);
-        })
-      Row({ space: 12 }) {
-        Button('取消')
-          .layoutWeight(1)
-          .height($r('app.float.touch_min'))
-          .backgroundColor($r('app.color.btn_secondary_bg'))
-          .fontColor($r('app.color.text_primary'))
-          .onClick(() => {
-            this.controller?.close();
-          })
-        Button('确定')
-          .layoutWeight(1)
-          .height($r('app.float.touch_min'))
-          .backgroundColor($r('app.color.brand'))
-          .fontColor(Color.White)
-          .onClick(() => {
-            this.onSave(this.slot, this.value);
-            this.controller?.close();
-          })
-      }
-      .width('100%')
+    const ok: boolean = await this.session.setConnectType(HjConnectType.HID);
+    if (ok) {
+      showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', 2000);
+    } else {
+      showToast(this.getUIContext(), '切换失败，请查看页面提示或重试', 2000);
     }
-    .width('86%')
-    .padding(20)
-    .borderRadius($r('app.float.radius_card'))
-    .backgroundColor($r('app.color.bg_card'))
   }
 }

@@ -92,7 +92,7 @@
  */
 import { MappingConst } from '../mapping/MappingTypes';
 import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
-import { XyOp } from './XiaoyaoCodec';
+import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
 
 // ══════════════════════════════════════════════════════ JSON 形状的显式接口
 // 严格照抄实体类字段名（Gson 默认策略）。所有可选字段同时允许 null：
@@ -222,6 +222,10 @@ interface XyJsonParams {
   motions?: Array<XyJsonMotion> | null;
   keys?: Array<XyJsonKey> | null;
   globalConfigBean?: XyJsonGlobalConfig | null;
+  /** 紧凑写法预设顶层元信息（原始 .d 的 JSON 体里没有，仅内置 presets/*.json 有） */
+  device?: number | null;
+  ratio?: string | null;
+  title?: string | null;
 }
 
 /** 本文件用到的取值域常量（全部有来源，禁止裸数字散落） */
@@ -245,6 +249,11 @@ class XyBridgeConst {
   static readonly DIR_KEY_MISSING: number = 0;
   /** 静步开关取值域（`DirectionBean.SLOWLY_MOVE_ON`） */
   static readonly WALK_ON: number = 1;
+  /**
+   * `DirectionBean.walk_on` 缺省值：`DirectionBean.java:150-154` 无参构造器写 `this.walk_on = 1`；
+   * Gson 反序列化会调用该构造器（非静态内部类 `DirectionAttribute` 才走 Unsafe），故缺 `walk_on` → 1。
+   */
+  static readonly WALK_ON_DEFAULT: number = 1;
   /** `aca/ace/acd` 会序列化的 9 种 `KeyBean.type`（`acd.java:73-223`，顺序无关） */
   static readonly SERIALIZED_TYPES: Array<number> = [
     XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
@@ -262,6 +271,24 @@ export class XyBridgeResult {
   error: string = '';
   warnings: Array<string> = [];
   cfg: XyConfig = new XyConfig();
+  /** 选中行的元信息（来自 `.d` 前缀或 JSON 顶层 meta；没有时为空串/null 语义） */
+  presetDevice: number = 0;
+  presetRatio: string = '';
+  presetTitle: string = '';
+  /** 选中行在原始非空行列表里的下标（纯 JSON 文本 = -1） */
+  lineIndex: number = -1;
+}
+
+/** 一行 `.d` 的解析结果（内部用） */
+class XyRowResult {
+  ok: boolean = false;
+  error: string = '';
+  device: number = 0;
+  ratio: string = '';
+  title: string = '';
+  json: string = '';
+  /** 原始非空行下标（0 起；选中行回填用） */
+  lineNo: number = 0;
 }
 
 /**
@@ -281,19 +308,11 @@ export class XyPresetBridge {
    * - 行首三段只做合法性校验（型号数字 + 宽高比枚举）：它们是「预设匹配键」，不是写入参数，
    *   故不写入 `cfg`（见文件头「不确定项 3」）。
    * - 若整行以 `{` 开头（纯 JSON 兜底），直接转 `fromJsonText`。
-   * - JSON 段允许含 `/`：按 Java `split("/", 4)` 语义只切前 3 个分隔符（见 `splitPrefix`）。
+   * - JSON 段允许含 `/`：按 Java `split("/", 4)` 语义只切前 3 个分隔符（见 `splitMax`）。
    */
   static fromDotText(text: string, gameId: number, slot: number): XyBridgeResult {
     const out: XyBridgeResult = new XyBridgeResult();
-    const normalized: string = XyPresetBridge.stripBom(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const lines: Array<string> = [];
-    const all: Array<string> = normalized.split('\n');
-    for (let i = 0; i < all.length; i++) {
-      const line: string = all[i].trim();
-      if (line.length > 0) {
-        lines.push(line);
-      }
-    }
+    const lines: Array<string> = XyPresetBridge.nonEmptyLines(text);
     if (lines.length === 0) {
       out.error = '预设文本为空';
       return out;
@@ -308,36 +327,161 @@ export class XyPresetBridge {
       inner.warnings = out.warnings.concat(inner.warnings);
       return inner;
     }
-    // 源实现 ParamsFileBean.fromFileString(str,false)：Java 的 split("/", 4) = **最多切 3 次**，
-    // 第 4 段保留余下全部 `/`（JSON 里的 macroFile 路径等）。注意 JS/ArkTS 的 split('/',4) 是
-    // 「先全切再截断成 4 个」，会把余下内容丢掉，故这里手写等价切分。
-    const parts: Array<string> = XyPresetBridge.splitPrefix(line);
-    if (parts.length < 4) {
-      out.error = `预设行格式非法：应为 device/ratio/title/{JSON}，实际 ${parts.length} 段`;
+    const row: XyRowResult = XyPresetBridge.parseRow(line);
+    if (!row.ok) {
+      out.error = row.error;
       return out;
     }
-    const deviceText: string = parts[0].trim();
-    if (!/^\d+$/.test(deviceText)) {
-      out.error = `设备型号非法：${deviceText}`;
-      return out;
-    }
-    const device: number = Number.parseInt(deviceText, 10);
-    if (device < MappingConst.DEVICE_MIN || device > MappingConst.DEVICE_MAX) {
-      out.error = `设备型号越界：${device}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`;
-      return out;
-    }
-    const ratio: string = parts[1].trim();
-    if (MappingConst.RATIOS.indexOf(ratio) < 0) {
-      out.error = `宽高比非法：${ratio}（合法 ${MappingConst.RATIOS.join(' / ')}）`;
-      return out;
-    }
-    const inner: XyBridgeResult = XyPresetBridge.fromJsonText(parts[3], gameId, slot);
+    const inner: XyBridgeResult = XyPresetBridge.fromJsonText(row.json, gameId, slot);
     out.ok = inner.ok;
     out.error = inner.error;
     out.cfg = inner.cfg;
+    out.presetDevice = row.device;
+    out.presetRatio = row.ratio;
+    out.presetTitle = row.title;
+    out.lineIndex = 0;
     // 本层（文件级）警告排在前面，再接 JSON 层警告
     out.warnings = out.warnings.concat(inner.warnings);
     return out;
+  }
+
+  /**
+   * 多行 `.d`（default.d 或 custom.d）按「屏幕比例 + 设备型号」选行后转 `XyConfig`（#9）。
+   *
+   * 完全按 `aky.java:106-153` 的过滤/回退链（`aky.a(Context,String)` 选 default 行 +
+   * `aky.a(Context,String,int,String)` 选最终行）推导：
+   * 1. `defaultRows` = 4 段行（`device/ratio/title/{json}`，`ParamsFileBean.fromFileString z=false`）；
+   *    `customRows` = 3 段行（`device/title/{json}`，`z=true`，`custom.d` 没有比例段）。
+   * 2. 比例过滤（`aky.java:106-122`）：取 `defaultRows` 中 `ratio == ratio` 的行；若**一条都没有**
+   *    （例如 19.5:9 屏但出厂 default.d 只有 16:9/18:9），按 Java 回退为**全部 defaultRows**。
+   *    `ratio` 不是合法枚举（空串/非法）时不做比例过滤（等价于全部 defaultRows，供未取到屏幕比例时用）。
+   * 3. 合并（`aky.java:220-221`）：候选 = `customRows ++ 过滤后的 defaultRows`（custom 优先，
+   *    同机型时 custom.d 覆盖 default.d）。
+   * 4. 选行（`aky.java:223-235`）：先取候选里第一个 `device == device` 的行；Java 还会先精确匹配
+   *    `(device, lastTitle)`，但本接口无「上次标题」入参（`aky.c(pkg)` 的 last.txt 本仓未持久化），
+   *    故等价于 lastTitle 为空、直接走 device-only 分支。
+   * 5. 回退：候选里没有该 device 时，Java 返回空 `ParamsFileBean`（`aky.java:238` → 调用方拿到空壳）。
+   *    本接口为 UI 可继续载入，降级为「候选首行」（= 比例过滤后的首行；有 custom 行时是 custom 首行）；
+   *    候选为空（全部行非法）才报错。`device < 0`（未连接/未知机型）时跳过 device 匹配直接取候选首行。
+   *    发生降级时在 `warnings` 写一条说明；选中行的 `presetDevice/presetRatio/presetTitle/lineIndex`
+   *    供调用方回填。
+   *
+   * 3/4 段自动判别见 `parseRow`：`4 段 + 第 2 段是合法比例 + JSON 以 '{' 开头` → default 行；
+   * 否则 `3 段 + 第 3 段以 '{'` 开头 → custom 行（`split("/", n)` 语义保留 JSON 里的 `/`）。
+   *
+   * @param text `.d` 文本（可多行）
+   * @param device 当前设备型号 `HJDevice.getDeviceType()`（≤0 = 不按机型筛）
+   * @param ratio 当前屏幕比例字符串（`ratioOfScreen` 的返回值；空/非法 = 不按比例筛）
+   * @param gameId / slot 写入包头用（预设内没有）
+   */
+  static fromDotTextAt(text: string, device: number, ratio: string, gameId: number,
+    slot: number): XyBridgeResult {
+    const out: XyBridgeResult = new XyBridgeResult();
+    const lines: Array<string> = XyPresetBridge.nonEmptyLines(text);
+    if (lines.length === 0) {
+      out.error = '预设文本为空';
+      return out;
+    }
+    // 纯 JSON / 单行 JSON 兜底
+    if (lines.length === 1 && lines[0].charAt(0) === '{') {
+      const inner: XyBridgeResult = XyPresetBridge.fromJsonText(lines[0], gameId, slot);
+      inner.lineIndex = 0;
+      return inner;
+    }
+    const customRows: Array<XyRowResult> = [];
+    const defaultRows: Array<XyRowResult> = [];
+    let firstError: string = '';
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].charAt(0) === '{') {
+        // 多行文本里混入纯 JSON 行：不是 .d 行格式，跳过并提示
+        XyPresetBridge.warn(out.warnings, `第 ${i + 1} 行是纯 JSON 行，已跳过（多行 .d 应为 device/ratio/title/{JSON} 或 device/title/{JSON}）`);
+        continue;
+      }
+      const row: XyRowResult = XyPresetBridge.parseRow(lines[i]);
+      if (!row.ok) {
+        if (firstError.length === 0) {
+          firstError = row.error;
+        }
+        XyPresetBridge.warn(out.warnings, `第 ${i + 1} 行解析失败，已跳过：${row.error}`);
+        continue;
+      }
+      row.lineNo = i;
+      if (row.ratio.length > 0) {
+        defaultRows.push(row);
+      } else {
+        customRows.push(row);
+      }
+    }
+    if (customRows.length === 0 && defaultRows.length === 0) {
+      out.error = firstError.length > 0 ? firstError : '预设文本没有可解析的 .d 行';
+      return out;
+    }
+    const wantRatio: boolean = MappingConst.RATIOS.indexOf(ratio) >= 0;
+    let pickedDefaults: Array<XyRowResult> = defaultRows;
+    if (wantRatio) {
+      const matched: Array<XyRowResult> = [];
+      for (let i = 0; i < defaultRows.length; i++) {
+        if (defaultRows[i].ratio === ratio) {
+          matched.push(defaultRows[i]);
+        }
+      }
+      if (matched.length > 0) {
+        pickedDefaults = matched;
+      }
+      // matched 为空：按 aky.java:121 回退为全部 defaultRows（不改 pickedDefaults）
+    }
+    const candidates: Array<XyRowResult> = customRows.concat(pickedDefaults);
+    let picked: XyRowResult | null = null;
+    if (device > 0) {
+      for (let i = 0; i < candidates.length; i++) {
+        if (candidates[i].device === device) {
+          picked = candidates[i];
+          break;
+        }
+      }
+    }
+    if (picked === null) {
+      picked = candidates[0];
+      if (device > 0) {
+        XyPresetBridge.warn(out.warnings,
+          `没有 device=${device} 的行，降级使用候选首行（device=${picked.device}, ratio=${picked.ratio}）` +
+          `（Java aky.java:238 此时返回空预设；本接口为可继续载入而回退首行）`);
+      }
+    }
+    const inner: XyBridgeResult = XyPresetBridge.fromJsonText(picked.json, gameId, slot);
+    out.ok = inner.ok;
+    out.error = inner.error;
+    out.cfg = inner.cfg;
+    out.presetDevice = picked.device;
+    out.presetRatio = picked.ratio;
+    out.presetTitle = picked.title;
+    out.lineIndex = picked.lineNo;
+    out.warnings = out.warnings.concat(inner.warnings);
+    return out;
+  }
+
+  /**
+   * 屏幕宽高 → `.d` 比例档位（`aky.a(Context):124-129` 的等价实现，`aai.c`/`aai.d` 取屏幕宽高）：
+   * - `max/min <= 1.9` → `16:9`
+   * - `1.9 < max/min < 2.1` → `18:9`
+   * - 其余（`>= 2.1`）→ `19.5:9`
+   * 边界：1.9 归 16:9、2.1 归 19.5:9（Java 是 `<=1.9`、`>1.9 && <2.1` 才 18:9）。
+   * 宽/高非法（≤0 或非有限）时返回默认 `16:9`（无法判定，按最保守档位；调用方仍应传入真实宽高）。
+   */
+  static ratioOfScreen(width: number, height: number): string {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return MappingConst.DEFAULT_RATIO;
+    }
+    const longSide: number = width >= height ? width : height;
+    const shortSide: number = width >= height ? height : width;
+    const r: number = longSide / shortSide;
+    if (r <= 1.9) {
+      return '16:9';
+    }
+    if (r < 2.1) {
+      return '18:9';
+    }
+    return '19.5:9';
   }
 
   /**
@@ -371,6 +515,17 @@ export class XyPresetBridge {
     if (root === null) {
       out.error = 'JSON 根节点不是对象';
       return out;
+    }
+
+    // 顶层 meta（内置紧凑预设才有；原始 .d 的 JSON 体没有这些字段）
+    if (typeof root.title === 'string') {
+      out.presetTitle = root.title;
+    }
+    if (typeof root.ratio === 'string' && MappingConst.RATIOS.indexOf(root.ratio) >= 0) {
+      out.presetRatio = root.ratio;
+    }
+    if (root.device !== undefined && root.device !== null && typeof root.device === 'number') {
+      out.presetDevice = XyPresetBridge.readInt(root.device, 0);
     }
 
     const cfg: XyConfig = out.cfg;
@@ -427,22 +582,26 @@ export class XyPresetBridge {
       XyPresetBridge.warn(out.warnings, 'keys 字段不是数组，已忽略');
     } else {
       const keyArr: Array<XyJsonKey> = root.keys;
-      let supportDone: boolean = false;
       for (let i = 0; i < keyArr.length; i++) {
         const rawKey: XyJsonKey | null = XyPresetBridge.asKey(keyArr[i]);
         if (rawKey === null) {
           XyPresetBridge.warn(out.warnings, `keys[${i}] 不是对象，已跳过`);
           continue;
         }
+        // 缺 type/x/y 与 PresetCodec 一致：直接报错（Gson 会给 0，但 0 坐标+0 类型是坏数据，
+        // 绝不能默默写进设备；见 EditCodec.validate 兜底）。
+        const fieldErr: string = XyPresetBridge.missingKeyField(rawKey, i);
+        if (fieldErr.length > 0) {
+          out.error = fieldErr;
+          out.ok = false;
+          return out;
+        }
         const key: XyKey = XyPresetBridge.buildKey(rawKey, i, out.warnings);
         cfg.keys.push(key);
-        // abw.e()：取**第一个** type==20 的按键的 support1..4
-        if (!supportDone && key.type === XyOp.TYPE_FIREKEY_SUPPORT) {
-          XyPresetBridge.fillSupport(rawKey, cfg.support);
-          supportDone = true;
-        }
       }
       XyPresetBridge.warnUnsupportedTypes(cfg.keys, out.warnings);
+      // abw.e():105-114：cfg.support 唯一由 keys 推导（第一个 type==20 的 support1..4），无 type20 则全 0
+      cfg.support = XiaoyaoCodec.deriveSupport(cfg.keys);
     }
 
     // ── 全局配置：连点键开关（abw.java:88-90） ──
@@ -505,7 +664,12 @@ export class XyPresetBridge {
     d.right = XyPresetBridge.readInt(raw.right, XyBridgeConst.DIR_KEY_MISSING); // :23
     d.down = XyPresetBridge.readInt(raw.down, XyBridgeConst.DIR_KEY_MISSING); // :24
     d.left = XyPresetBridge.readInt(raw.left, XyBridgeConst.DIR_KEY_MISSING); // :25
-    d.walkOn = XyPresetBridge.readInt(raw.walk_on, 0); // aca.java:32 外层字段
+    // aca.java:32 外层字段；缺省 1（DirectionBean.java:150-154 构造器 walk_on=1，Gson 走构造器）
+    if (raw.walk_on === undefined || raw.walk_on === null) {
+      XyPresetBridge.warn(warnings,
+        `direction 缺 walk_on：按 DirectionBean.java:150-154 构造器默认值 1 处理（会写静步尾）`);
+    }
+    d.walkOn = XyPresetBridge.readInt(raw.walk_on, XyBridgeConst.WALK_ON_DEFAULT);
     d.walkKey = XyPresetBridge.readInt(raw.keycode_walk, 0); // aca.java:34
     if (d.walkOn === XyBridgeConst.WALK_ON && d.walkKey <= 0) {
       XyPresetBridge.warn(warnings,
@@ -589,23 +753,22 @@ export class XyPresetBridge {
       k.endX = XyPresetBridge.readInt(raw.endX, XyBridgeConst.EVENT_END_DEFAULT);
       k.endY = XyPresetBridge.readInt(raw.endY, XyBridgeConst.EVENT_END_DEFAULT);
     } else {
-      XyPresetBridge.warn(warnings,
-        `keys[${index}] 缺少 attribute.onDown 且无平铺 type：按 type=0/x=0/y=0 处理（acd 不产生字节，记录数仍 +1）`);
+      // 缺 type/x/y 已由 missingKeyField 前置报错；能走到这里说明 type 显式为 0（非缺失）
+      k.type = XyBridgeConst.KEY_TYPE_MISSING;
     }
     if (k.type === XyBridgeConst.KEY_TYPE_MISSING) {
       XyPresetBridge.warn(warnings,
-        `keys[${index}] type 缺失或为 0：acd 无对应分支，不产生字节（记录数仍 +1）`);
+        `keys[${index}] type 为 0：acd 无对应分支，不产生字节（记录数仍 +1）`);
     } else if (XyBridgeConst.SERIALIZED_TYPES.indexOf(k.type) < 0) {
       XyPresetBridge.warn(warnings,
         `keys[${index}] type=${k.type} 不在 acd 的 9 个分支内（1/3/7/8/10/13/17/20/23），不产生字节（记录数仍 +1）`);
     }
-    if (down !== null && (down.x === undefined || down.y === undefined)) {
-      XyPresetBridge.warn(warnings, `keys[${index}] onDown 缺 x 或 y：按 0 处理`);
-    }
-    if (k.type === XyOp.TYPE_DOUBLE_POINT && down !== null &&
-      (down.endX === undefined || down.endY === undefined)) {
+    // endX/endY 缺省按 Gson 语义 = 0（与 PresetCodec 一致；不再用编辑器哨兵 -101）
+    if (k.type === XyOp.TYPE_DOUBLE_POINT &&
+      ((down !== null && (down.endX === undefined || down.endY === undefined)) ||
+        (down === null && (raw.endX === undefined || raw.endY === undefined)))) {
       XyPresetBridge.warn(warnings,
-        `keys[${index}] type=10 缺 onDown.endX/endY：第二点按 (0,0) 处理（编辑器哨兵应为 -101）`);
+        `keys[${index}] type=10 缺 endX/endY：按 Gson 默认 0 处理（第二点 (0,0)，不是编辑器哨兵 -101）`);
     }
 
     // keyCode：键对象顶层（KeyBean.keyCode，内部键码域）
@@ -624,6 +787,11 @@ export class XyPresetBridge {
         support = attr.support;
       }
       k.switchKey = support === null ? 0 : XyPresetBridge.readInt(support.switchKey, 0); // acd.java:115
+      // abw.e():105-114 读的是第一个 type==20 的 support1..4；这里如实填到每个键上，由 deriveSupport 取第一个 type20
+      k.support1 = support === null ? 0 : XyPresetBridge.readInt(support.support1, 0);
+      k.support2 = support === null ? 0 : XyPresetBridge.readInt(support.support2, 0);
+      k.support3 = support === null ? 0 : XyPresetBridge.readInt(support.support3, 0);
+      k.support4 = support === null ? 0 : XyPresetBridge.readInt(support.support4, 0);
       let macro: XyJsonMacro | null = null;
       if (attr.macroAttribute !== undefined && attr.macroAttribute !== null &&
         typeof attr.macroAttribute === 'object') {
@@ -633,11 +801,16 @@ export class XyPresetBridge {
       if (k.type === XyOp.TYPE_MACRO_UTMAN) {
         // 宏槽位索引由编码器算（acv.java:257-269），本层只如实填 macroId
         k.macroIndex = -1;
-        k.macroValid = true;
+        // acv.java:259-265 要求「宏存在且 actions.size()>0」才占槽；本仓无宏库（macro_touch.d 未接入），
+        // 无法证实宏存在 → 按「无宏」处理：macroValid=false，不占槽、不写 [136][key][idx]
+        k.macroValid = false;
         if (macro === null) {
           XyPresetBridge.warn(warnings,
             `keys[${index}] type=23 缺 attribute.macroAttribute.macroId：按 0 处理`);
         }
+        XyPresetBridge.warn(warnings,
+          `keys[${index}] type=23（按键宏）：本仓无宏库，按无宏处理（macroValid=false）：不占宏槽、` +
+          '不写 136 记录，记录数仍按原版 +1');
       }
       if (attr.points !== undefined && attr.points !== null) {
         if (!Array.isArray(attr.points)) {
@@ -663,22 +836,6 @@ export class XyPresetBridge {
         `keys[${index}] type=8（分身触点）但 attribute.points 为空：不产生字节（acd.java:141-152 遍历 points）`);
     }
     return k;
-  }
-
-  /** `abw.e()`：把第一个 type==20 按键的 support1..4 写进 4 字节尾包 */
-  private static fillSupport(raw: XyJsonKey, support: Uint8Array): void {
-    if (raw.attribute === undefined || raw.attribute === null || typeof raw.attribute !== 'object') {
-      return;
-    }
-    const attr: XyJsonKeyAttr = raw.attribute;
-    if (attr.support === undefined || attr.support === null || typeof attr.support !== 'object') {
-      return;
-    }
-    const s: XyJsonSupport = attr.support;
-    support[0] = XyPresetBridge.readInt(s.support1, 0) & 0xFF;
-    support[1] = XyPresetBridge.readInt(s.support2, 0) & 0xFF;
-    support[2] = XyPresetBridge.readInt(s.support3, 0) & 0xFF;
-    support[3] = XyPresetBridge.readInt(s.support4, 0) & 0xFF;
   }
 
   /** 未序列化类型汇总一条 warning（避免每个键刷一条） */
@@ -760,14 +917,14 @@ export class XyPresetBridge {
   }
 
   /**
-   * Java `String.split("/", 4)` 的等价实现：按 `/` **最多切 3 次**，第 4 段保留余下全部内容。
-   * 返回 4 段（第 4 段可能为空串）；不足 4 段时返回实际段数（调用方据此报错）。
-   * 不用 JS 的 `line.split('/', 4)`：JS 语义是"全切后截断成 4 个"，会把 JSON 里带 `/` 的部分丢掉。
+   * Java `String.split("/", maxParts)` 的等价实现：按 `/` **最多切 maxParts-1 次**，
+   * 最后一段保留余下全部内容（JSON 里的 `/` 不会丢）。不足 maxParts 段时返回实际段数。
+   * 不用 JS 的 `line.split('/', maxParts)`：JS 语义是"全切后截断成 maxParts 个"，会丢掉余下内容。
    */
-  private static splitPrefix(line: string): Array<string> {
+  private static splitMax(line: string, maxParts: number): Array<string> {
     const out: Array<string> = [];
     let rest: string = line;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < maxParts - 1; i++) {
       const idx: number = rest.indexOf('/');
       if (idx < 0) {
         return out;
@@ -777,6 +934,129 @@ export class XyPresetBridge {
     }
     out.push(rest);
     return out;
+  }
+
+  /** 去 BOM + 统一换行 + 去空行（`.d` 多行；trim 每行首尾空白） */
+  private static nonEmptyLines(text: string): Array<string> {
+    const out: Array<string> = [];
+    if (text === undefined || text === null || text.length === 0) {
+      return out;
+    }
+    const normalized: string = XyPresetBridge.stripBom(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const all: Array<string> = normalized.split('\n');
+    for (let i = 0; i < all.length; i++) {
+      const line: string = all[i].trim();
+      if (line.length > 0) {
+        out.push(line);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 解析一行 `.d` 前缀（3 段 custom.d 或 4 段 default.d，按段数自动判别）：
+   * - 4 段 `device/ratio/title/{json}`（`ParamsFileBean.fromFileString z=false`，`split("/", 4)`）；
+   * - 3 段 `device/title/{json}`（`z=true`，`custom.d`，`split("/", 3)`；`ratio` 置空串）。
+   * 判别规则（避免「custom 标题恰好形如比例且 JSON 带 `/`」被误判成 4 段）：
+   *   1) `splitMax(line, 4)` 得 4 段 + 第 2 段是合法比例（16:9/18:9/19.5:9）+ 第 4 段以 `{` 开头 → 4 段；
+   *   2) 否则 `splitMax(line, 3)` 得 3 段 + 第 3 段以 `{` 开头 → 3 段；
+   *   3) 否则按失败原因报错（保留旧错误文案：设备型号非法/越界、宽高比非法、格式非法）。
+   * 段首空白会被 trim（Java 不 trim；本仓历史实现即 trim，保持兼容）。
+   */
+  private static parseRow(line: string): XyRowResult {
+    const r: XyRowResult = new XyRowResult();
+    const p4: Array<string> = XyPresetBridge.splitMax(line, 4);
+    if (p4.length === 4) {
+      const ratio4: string = p4[1].trim();
+      const json4: string = p4[3].trim();
+      if (MappingConst.RATIOS.indexOf(ratio4) >= 0 && json4.charAt(0) === '{') {
+        const devText: string = p4[0].trim();
+        if (!/^\d+$/.test(devText)) {
+          r.error = `设备型号非法：${devText}`;
+          return r;
+        }
+        const dev: number = Number.parseInt(devText, 10);
+        if (dev < MappingConst.DEVICE_MIN || dev > MappingConst.DEVICE_MAX) {
+          r.error = `设备型号越界：${dev}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`;
+          return r;
+        }
+        r.ok = true;
+        r.device = dev;
+        r.ratio = ratio4;
+        r.title = p4[2];
+        r.json = p4[3];
+        return r;
+      }
+    }
+    const p3: Array<string> = XyPresetBridge.splitMax(line, 3);
+    if (p3.length === 3 && p3[2].trim().charAt(0) === '{') {
+      const devText: string = p3[0].trim();
+      if (!/^\d+$/.test(devText)) {
+        r.error = `设备型号非法：${devText}`;
+        return r;
+      }
+      const dev: number = Number.parseInt(devText, 10);
+      if (dev < MappingConst.DEVICE_MIN || dev > MappingConst.DEVICE_MAX) {
+        r.error = `设备型号越界：${dev}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`;
+        return r;
+      }
+      r.ok = true;
+      r.device = dev;
+      r.ratio = '';
+      r.title = p3[1];
+      r.json = p3[2];
+      return r;
+    }
+    // 失败原因：尽量给出与旧实现一致的诊断文案
+    if (p4.length === 4) {
+      const ratio4: string = p4[1].trim();
+      if (MappingConst.RATIOS.indexOf(ratio4) < 0) {
+        r.error = `宽高比非法：${ratio4}（合法 ${MappingConst.RATIOS.join(' / ')}）`;
+        return r;
+      }
+    }
+    const segCount: number = p4.length >= 4 ? p4.length : p3.length;
+    r.error = `预设行格式非法：应为 device/ratio/title/{JSON} 或 device/title/{JSON}，实际 ${segCount} 段`;
+    return r;
+  }
+
+  /**
+   * 校验键对象必填字段 type/x/y（与 `PresetCodec` 用同一套选源规则与同一文案）：
+   * 优先 `attribute.onDown`，没有则用顶层平铺写法；缺任何一个 → 返回错误文案。
+   * 依据：Gson 会把缺失 int 填 0，但 (type=0, x=0, y=0) 写进设备是坏数据；两解析器统一拒收，
+   * 由 `EditCodec.validate` 在编辑侧再兜底（坐标域校验）。
+   */
+  private static missingKeyField(raw: XyJsonKey, index: number): string {
+    let src: XyJsonEvent | null = null;
+    if (raw.attribute !== undefined && raw.attribute !== null && typeof raw.attribute === 'object') {
+      const attr: XyJsonKeyAttr = raw.attribute;
+      if (attr.onDown !== undefined && attr.onDown !== null && typeof attr.onDown === 'object') {
+        src = attr.onDown;
+      }
+    }
+    const hasFlat: boolean = raw.type !== undefined && raw.type !== null;
+    if (src !== null) {
+      if (src.type === undefined || src.type === null) {
+        return `keys[${index}] 缺少字段 type`;
+      }
+      if (src.x === undefined || src.x === null) {
+        return `keys[${index}] 缺少字段 x`;
+      }
+      if (src.y === undefined || src.y === null) {
+        return `keys[${index}] 缺少字段 y`;
+      }
+      return '';
+    }
+    if (!hasFlat) {
+      return `keys[${index}] 缺少字段 type`;
+    }
+    if (raw.x === undefined || raw.x === null) {
+      return `keys[${index}] 缺少字段 x`;
+    }
+    if (raw.y === undefined || raw.y === null) {
+      return `keys[${index}] 缺少字段 y`;
+    }
+    return '';
   }
 
   /** 多行提示（`.d` 一个文件 = 多份预设） */
