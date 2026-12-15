@@ -22,7 +22,7 @@
 | #29 帮助与数据交换 | ✅ | 设备页新增「逍遥模式与 A/M 空间」卡（三段说明 + Win+Alt+1/2）；PresetPage 文件选择器导入 `.d/.json/.txt`、导出 `.d`；导入成功回填详情，「载入到编辑器」可用 |
 | #30 主题/无障碍 | 部分 | 深色 `brand` 改 #1E64D6 修复白字对比度（原 #4C9AFF）；新增多个 `accessibilityText`；弹窗主次按钮语义未全量重排 |
 | #31 AppLog 异常 | 部分 | 新增 `LoggableError` + `error(tag,text,err?)` 重载（code/message/stack）；全仓 98 处 catch 未批量替换 |
-| #32 常量/魔法值 | 部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`；`screenMin` 回退用 `EditConst.SCREEN_MIN_DEFAULT`；toast 时长/slot 裸数字/包偏移尚未全清 |
+| #32 常量/魔法值 | ✅/部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`、`screenMin` 回退 `EditConst.SCREEN_MIN_DEFAULT`；`SettingsStore` 槽位判断用 `XyConst.SLOT_M`；新增 `XiaoyaoCodec.decodeHeader()`，页面不再访问 38–41 包偏移；pages 下 5760/3240/1080 字面量已清零；仅 toast 时长尚未统一常量 |
 | #33 EditorPage 状态管理 | 未完成 | renderTick/53 @State/@Observed 未重构；ForEach 稳定 key 与拖拽性能属后续架构工作 |
 | #34 工程卫生 | ✅/部分 | `deviceTypes` 补 `2in1`；删除未使用 `@ohos/hypium/@ohos/hamock`；新增 `tools/check.sh`/`tools/check.ps1` 门禁载体（build+lint+arkts）；零引用导出/自检分包未全做 |
 | #35 文档不符 | ✅ | docs/07 颜色/字符串声明改为可核对口径；docs/14 固件升级归类/待机键表述修正；docs/16 补第二轮说明；HANDOFF 签名说明对齐 + 示例文件 |

@@ -13,7 +13,7 @@ import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint, XY_WIDTH_PRECISION, XY_HEIGHT_PRECISION } from '../protocol/XiaoyaoModel';
-import { XiaoyaoCodec, XyOp } from '../protocol/XiaoyaoCodec';
+import { XiaoyaoCodec, XyOp, XyHeaderInfo } from '../protocol/XiaoyaoCodec';
 import { XyPresetBridge } from '../protocol/XyPresetBridge';
 import { XyConst } from '../common/XyUuids';
 import { HjConnectType } from '../common/HjConst';
@@ -69,7 +69,7 @@ export struct EditorPage {
   @State canvasH: number = 180;
   /**
    * 画布宽高比 = 真实屏幕横屏比例（如 2848:1276 ≈ 2.23）。
-   * 不能固定 16:9：设计坐标 5760×3240 只是「名义」比例，真机是 20:9 左右；
+   * 不能固定 16:9：设计坐标只是「名义」比例，真机是 20:9 左右；
    * 已用真机回读映射 + 游戏截图逐点叠图验证（docs/13 §8）：按轴等比换算才对得上，
    * 因此画布必须跟屏幕同比例，映射点才会落在游戏真实按钮位置上。
    * 原版安卓同理：DragViewContainer 用 getMeasuredWidth()/getMeasuredHeight()（全屏横屏即实际屏幕）。
@@ -222,7 +222,7 @@ export struct EditorPage {
   private static readonly MOTION_SIZE_VP: number = 60;
   /** 画布子触点（分身点/松开点）的直径（vp） */
   private static readonly SUB_POINT_VP: number = 24;
-  // #32：设计坐标常量只在 protocol/XiaoyaoModel 保留一处（5760×3240），页面不再另写魔法值
+  // #32：设计坐标常量只在 protocol/XiaoyaoModel 保留一处，页面不再另写魔法值
   private static readonly DESIGN_W: number = XY_WIDTH_PRECISION;
   private static readonly DESIGN_H: number = XY_HEIGHT_PRECISION;
   /**
@@ -252,7 +252,7 @@ export struct EditorPage {
     // 先取一次真实连接快照：新建映射的 deviceType 要用当前设备型号（#5/#9）
     this.snap = this.session.snapshot();
     this.mapping = EditCodec.blank();
-    // #40：新建映射的画布半径口径必须与写入编码一致（原来 blank 固定 1080，真机 1276 会差 ~15%）
+    // #40：新建映射的画布半径口径必须与写入编码一致（原实现按默认短边，真机屏幕会差 ~15%）
     this.mapping.screenMin = this.screenMin();
     this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
     this.markClean();
@@ -2924,7 +2924,7 @@ export struct EditorPage {
     return null;
   }
 
-  /** 构造一个居中的默认方向盘（5760×3240 设计坐标，r 以屏幕像素给一个可用的初值） */
+  /** 构造一个居中的默认方向盘（设计坐标，r 以屏幕像素给一个可用的初值） */
   private buildDirection(): XyDirection {
     const d: XyDirection = new XyDirection();
     d.centerX = 1440;
@@ -2950,7 +2950,7 @@ export struct EditorPage {
     m.motionId = motionId > 0 ? motionId : this.mapping.motions.length + 1;
     m.centerX = 4320;
     m.centerY = 1620;
-    // 默认半径 = 安卓新建摇杆视图 60dp（MotionBean r=半宽；换算到 1080 短边域 ≈ 82）
+    // 默认半径 = 安卓新建摇杆视图 60dp（MotionBean r=半宽；换算到默认短边域 ≈ 82）
     m.r = 82;
     m.lockRun = 0;
     // 用新数组替换而不是原地 push：原地 push 不会触发 ArkUI 对 @State 的重绘，摇杆不会出现在画布上
@@ -3073,7 +3073,7 @@ export struct EditorPage {
         return;
       }
       this.mapping = loaded;
-      // #40：预置里 screenMin 默认 1080，导入后统一到当前屏幕短边，避免画布/写入半径偏差
+      // #40：预置里 screenMin 为默认短边，导入后统一到当前屏幕短边，避免画布/写入半径偏差
       this.mapping.screenMin = this.screenMin();
       this.loadedFrom = '预置:' + name;
       this.selectedUid = '';
@@ -3116,16 +3116,16 @@ export struct EditorPage {
         }
         return;
       }
-      // 完整性校验（包头魔数 02 01 / 结构 / 流长 / 记录数），共 41 字节包头
-      if (bytes.length < XyConst.MIN_BLOB || bytes[0] !== 0x02 || bytes[1] !== 0x01 ||
-        bytes[2] !== 0x02 || bytes[4] !== 0x02) {
+      // 完整性校验：协议布局由 XiaoyaoCodec.decodeHeader() 解析，页面不再直接访问包头偏移（#32）
+      const hdr: XyHeaderInfo = XiaoyaoCodec.decodeHeader(bytes);
+      if (bytes.length < XyConst.MIN_BLOB || !hdr.ok) {
         this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间数据不完整（' + bytes.length + ' 字节），未载入';
         return;
       }
-      const streamLen: number = (bytes[39] & 0xFF) | ((bytes[40] & 0xFF) << 8);
-      const count: number = bytes[38];
-      if (streamLen !== bytes.length - 41) {
-        this.status = '包头声明长度 ' + streamLen + ' ≠ 实际 ' + (bytes.length - 41) + '，未载入';
+      const streamLen: number = hdr.streamLength;
+      const count: number = hdr.recordCount;
+      if (streamLen !== bytes.length - XiaoyaoCodec.FIXED_LEN) {
+        this.status = '包头声明长度 ' + streamLen + ' ≠ 实际 ' + (bytes.length - XiaoyaoCodec.FIXED_LEN) + '，未载入';
         return;
       }
       if (count === 0 && streamLen !== 0) {
@@ -3140,7 +3140,7 @@ export struct EditorPage {
       }
       SettingsStore.setXyBackup(slot, hex);
       // 解码进编辑器。screenMin 用当前设备短边（与写入路径同一口径；
-      // 用旧 mapping 的默认 1080 会让半径还原偏小 ≈15%，读→写往返持续漂移——复核抓到的真 bug）
+      // 用旧 mapping 的默认短边会让半径还原偏小 ≈15%，读→写往返持续漂移——复核抓到的真 bug）
       const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
       this.mapping = EditCodec.fromXy(cfg, this.screenMin());
       // #15：编辑器产物固定写 A 空间（设备仅 0x2102 可写）；M 空间来源只记在 loadedFrom，

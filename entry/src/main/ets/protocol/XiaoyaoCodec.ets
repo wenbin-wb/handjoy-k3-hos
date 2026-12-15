@@ -485,6 +485,14 @@ function deviceToKeyTable(): Map<number, number> {
   return gDeviceToKey;
 }
 
+/** 映射包头（41 字节固定前缀）的结构化视图（#32：页面不再直接访问协议字节偏移） */
+export class XyHeaderInfo {
+  ok: boolean = false;
+  recordCount: number = 0;
+  streamLength: number = 0;
+  reason: string = '';
+}
+
 export class XiaoyaoCodec {
   /** 整包上限：外层缓冲 `aej(300)`（`abw.java:50`） */
   static readonly PACKET_CAP: number = 300;
@@ -1092,6 +1100,25 @@ export class XiaoyaoCodec {
    *     重编码会落到规范值。
    * 以上都不影响「设备读回的真实数据 → 模型 → 再写回」在同等档位下的字节一致性（见自检最后一条）。
    */
+  /** 只校验并解析固定前缀（不要求完整指令流）；供页面在解码前做完整性提示（#32） */
+  static decodeHeader(bytes: Uint8Array): XyHeaderInfo {
+    const h: XyHeaderInfo = new XyHeaderInfo();
+    if (bytes.length < XiaoyaoCodec.FIXED_LEN) {
+      h.reason = `长度不足：${bytes.length} < ${XiaoyaoCodec.FIXED_LEN}`;
+      return h;
+    }
+    if (bytes[0] !== 2 || bytes[1] !== 1 || bytes[2] !== XiaoyaoCodec.MARK_ORIGIN ||
+      bytes[4] !== XiaoyaoCodec.MARK_ORIGIN) {
+      h.reason = '包头前导不符';
+      return h;
+    }
+    h.recordCount = bytes[XiaoyaoCodec.RECORD_COUNT_INDEX];
+    h.streamLength = bytes[XiaoyaoCodec.STREAM_LEN_INDEX] |
+      (bytes[XiaoyaoCodec.STREAM_LEN_INDEX + 1] << 8);
+    h.ok = true;
+    return h;
+  }
+
   static decode(bytes: Uint8Array): XyConfig {
     const cfg: XyConfig = new XyConfig();
     if (bytes.length < XiaoyaoCodec.FIXED_LEN) {
