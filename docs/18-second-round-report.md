@@ -23,7 +23,7 @@
 | #30 主题/无障碍 | ✅ | 深色 `brand` 改 #1E64D6；新增 `text_on_brand`（白）与 `action_primary_desc`（#EAF2FF），`#DCE9FF` 清零；4+ 处「取消在 primary」弹窗改为主操作 primary、取消 secondary；EditorPage 15 个 onClick 节点全部补 accessibilityText（含方向/摇杆/视角/分身/按键/功能项/工具栏/弹窗按钮/遮罩） |
 | #31 AppLog 异常 | ✅ | 新增 `LoggableError` + 四级别可选 err 重载（code/message、stack 写 DEBUG 缓冲）；104 处 catch 中 66 处日志全部补传异常对象（68 处调用）；38 处无日志为清理/默认值探测（注释说明）；docs/07 补异常日志约定 |
 | #32 常量/魔法值 | ✅/部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`、`screenMin` 回退 `EditConst.SCREEN_MIN_DEFAULT`；`SettingsStore` 槽位判断用 `XyConst.SLOT_M`；新增 `XiaoyaoCodec.decodeHeader()`，页面不再访问 38–41 包偏移；pages 下 5760/3240/1080 字面量已清零；toast 时长统一为 `AppConst.TOAST_DEFAULT_MS/TOAST_LONG_MS` |
-| #33 EditorPage 状态管理 | 未完成 | renderTick/53 @State/@Observed 未重构；ForEach 稳定 key 与拖拽性能属后续架构工作 |
+| #33 EditorPage 状态管理 | 部分完成 | 普通按键列表已改为 `@State keyStates`（@Observed `EditorKeyState`）+ 子组件 `EditorKeyNode`（@ObjectLink）+ 稳定 key `ctrl.uid`；`syncKeyStates()` 只在字段变化时标脏；motions/subPoints/direction/mouse 与其余 @State 仍保留 renderTick/手工刷新 |
 | #34 工程卫生 | ✅ | `deviceTypes` 补 `2in1`；删除未使用 `@ohos/hypium/@ohos/hamock`；新增 `tools/check.sh`/`tools/check.ps1`；删除 13 个零引用导出/成员；诊断页自检延后到首帧后并显示 LoadingRow |
 | #35 文档不符 | ✅ | docs/07 颜色/字符串声明改为可核对口径；docs/14 固件升级归类/待机键表述修正；docs/16 补第二轮说明；HANDOFF 签名说明对齐 + 示例文件 |
 | #36 第二轮总览 | — | 保持 open，待全部项收口 |

@@ -11,7 +11,6 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
-import { HjKeyCode } from '../protocol/HjKeyEvent';
 import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint, XY_WIDTH_PRECISION, XY_HEIGHT_PRECISION } from '../protocol/XiaoyaoModel';
 import { XiaoyaoCodec, XyOp, XyHeaderInfo } from '../protocol/XiaoyaoCodec';
 import { XyPresetBridge } from '../protocol/XyPresetBridge';
@@ -31,6 +30,13 @@ import { SegBtn, DirKeyCell } from '../view/EditorWidgets';
 import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
 import { EditorToolbar, EditorToolbarCallbacks } from '../view/EditorToolbar';
+import {
+  EDITOR_KEY_SIZE_VP,
+  EditorKeyNode,
+  EditorKeyState,
+  editorKeyImage,
+  editorKeyName
+} from '../view/EditorKeyNode';
 import { SubPoint, collectSubPoints } from '../editor/EditorSubPoints';
 import { checkBackgroundRatio, ratioText, screenRatioText } from '../editor/EditorBackground';
 import { showToast } from '../view/Toast';
@@ -66,6 +72,13 @@ export struct EditorPage {
   @State presetIndex: number = -1;
   @State gameId: number = 0;
   @State renderTick: number = 0;
+  /**
+   * 画布普通按键的视图状态数组（#33/#39）：ForEach 数据源，稳定 key = ctrl.uid。
+   * 单键字段变化只更新对应 @Observed 实例，不再把 renderTick/坐标塞进 key 触发整表重建；
+   * 由 syncKeyStates() 从 mapping.controls + 选择/捕获状态同步，子组件见 view/EditorKeyNode.ets。
+   */
+  @State keyStates: Array<EditorKeyState> = [];
+  private keyStatesByUid: Map<string, EditorKeyState> = new Map<string, EditorKeyState>();
   @State busy: boolean = false;
   /**
    * 对齐背景：游戏截图 + 不透明度。
@@ -203,7 +216,7 @@ export struct EditorPage {
   //   drag_item_view_width/height = 40dp（普通按键）
   //   drag_dor_view_width/height  = 55dp（方向盘、视角）
   //   drag_motion_view_width/height = 60dp（摇杆）
-  private static readonly KEY_SIZE_VP: number = 40;
+  private static readonly KEY_SIZE_VP: number = EDITOR_KEY_SIZE_VP;
   private static readonly DOR_SIZE_VP: number = 55;
   private static readonly MOUSE_SIZE_VP: number = 55;
   private static readonly MOTION_SIZE_VP: number = 60;
@@ -653,6 +666,8 @@ export struct EditorPage {
       this.snap = this.session.snapshot();
       this.loadSavedList();
       this.consumePendingPreset();
+      // 覆盖期间可能清过按下态/面板态（如去设备测试返回）：把按键视图状态对齐当前模型与页面状态
+      this.syncKeyStates();
       // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
       // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
       this.session.setConfigModeRequired(true);
@@ -1452,89 +1467,28 @@ export struct EditorPage {
       // 控件 —— 1:1 对应安卓 drag_item_view.xml：
       //   圆形背景图按类型取（DragViewKey.java getTheme().l）+ 居中单行键名
       //   安卓只有一行键名；此前的「类型名 + 键名」两行是自己加的，已去掉
-      ForEach(this.mapping.controls, (ctrl: EditControl) => {
-        Stack({ alignContent: Alignment.Center }) {
-          Image(this.keyImage(ctrl.type))
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Contain)
-            .draggable(false)
-          Text(this.keyName(ctrl.keyRaw))
-            .fontSize(10)
-            .fontColor(Color.White)
-            .fontWeight(FontWeight.Bold)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-        }
-        .width(EditorPage.KEY_SIZE_VP)
-        .height(EditorPage.KEY_SIZE_VP)
-        // 按下反馈（DragViewItem.b(boolean)：物理按下 alpha 0.5，编辑时实时可见）
-        .opacity(this.pressedCodes.includes(ctrl.keyRaw) ? 0.5 :
-          (this.capturing && this.selectedUid === ctrl.uid ? 0.7 : 1))
-        .scale({ x: this.selectedUid === ctrl.uid ? 1.15 : 1, y: this.selectedUid === ctrl.uid ? 1.15 : 1 })
-        .position({
-          x: this.toVpX(ctrl.x) - EditorPage.KEY_SIZE_VP / 2,
-          y: this.toVpY(ctrl.y) - EditorPage.KEY_SIZE_VP / 2
+      // #33/#39：ForEach 只用稳定 key = uid，单键渲染/手势在 view/EditorKeyNode.ets；
+      // 拖拽/面板改值时由 syncKeyStates() 更新 @Observed 字段，仅对应子组件局部刷新。
+      ForEach(this.keyStates, (st: EditorKeyState) => {
+        EditorKeyNode({
+          state: st,
+          onTapKey: (uid: string): void => {
+            this.onKeyTap(uid);
+          },
+          onKeyPanStart: (uid: string): void => {
+            this.onKeyDragStart(uid);
+          },
+          onKeyPanUpdate: (uid: string, offsetX: number, offsetY: number): void => {
+            this.onKeyDragUpdate(uid, offsetX, offsetY);
+          },
+          onKeyPanCancel: (uid: string): void => {
+            this.onKeyDragCancel(uid);
+          },
+          onKeyPanEnd: (uid: string): void => {
+            this.onKeyDragEnd(uid);
+          }
         })
-        // 面板打开期间该按键「飞」到了面板徽标位：原画布位置不再显示（安卓是同一个视图被移动）；
-        // 分身模式下母键隐藏，画面上只有分身（原版 DragViewContainer.java:1525 setVisibility(8)，
-        // 数据保留在母键里，切回其它类型即恢复）
-        .visibility(this.selectedUid === ctrl.uid && this.panelTab === 1 ? Visibility.None :
-          (ctrl.type === 8 ? Visibility.None : Visibility.Visible))
-        .accessibilityText('按键 ' + this.keyName(ctrl.keyRaw) + '，点击编辑，拖动移动')
-        .onClick(() => {
-          // 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角）
-          this.openKeyConfig(ctrl);
-        })
-        .gesture(
-          PanGesture({ fingers: 1 })
-            .onActionStart(() => {
-              this.dragInProgress = true;
-              const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
-              this.dragUid = ctrl.uid;
-              this.dragBaseX = c === null ? 0 : c.x;
-              this.dragBaseY = c === null ? 0 : c.y;
-              this.dragLastOffsetX = 0;
-              this.dragLastOffsetY = 0;
-            })
-            .onActionUpdate((event: GestureEvent) => {
-              if (this.dragUid !== ctrl.uid) {
-                return;
-              }
-              const c: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
-              if (c === null) {
-                return;
-              }
-              // offsetX/offsetY 是「自手势开始」的累计偏移
-              this.dragLastOffsetX = event.offsetX;
-              this.dragLastOffsetY = event.offsetY;
-              c.x = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-              c.y = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-              this.touch();
-            })
-            .onActionCancel(() => {
-              this.dragInProgress = false;
-              this.dragUid = '';
-            })
-            .onActionEnd(() => {
-              this.dragInProgress = false;
-              // 删除判定（DragView.java:296-306）：松手时落在删除图标（dev_denoter）范围内 → 删除
-              const c2: EditControl | null = EditCodec.findControl(this.mapping, ctrl.uid);
-              if (c2 === null || this.delW <= 0) {
-                return;
-              }
-              const cx2: number = this.toVpX(c2.x);
-              const cy2: number = this.toVpY(c2.y);
-              if (cx2 >= this.delX && cx2 <= this.delX + this.delW && cy2 >= this.delY && cy2 <= this.delY + this.delH) {
-                if (EditCodec.removeControl(this.mapping, ctrl.uid)) {
-                  this.selectedUid = this.selectedUid === ctrl.uid ? '' : this.selectedUid;
-                  this.touch();
-                  this.status = '已删除「' + this.keyName(c2.keyRaw) + '」';
-                }
-              }
-            })
-        )
-      }, (ctrl: EditControl) => `${ctrl.uid}-${ctrl.x}-${ctrl.y}-${ctrl.keyRaw}-${this.renderTick}`)
+      }, (st: EditorKeyState) => st.uid)
     }
     .width('100%')
     .height('100%')
@@ -1543,6 +1497,8 @@ export struct EditorPage {
       this.canvasH = Number(newArea.height);
       // #39：记录画布全局原点，删除区（工具栏全局坐标）与控件（画布局部坐标）统一换算
       this.recordCanvasOrigin(newArea);
+      // 画布尺寸变化后按键的 vp 坐标要重算（设计坐标 → vp 换算在父页，子组件只读 vpX/vpY）
+      this.syncKeyStates();
     })
   }
 
@@ -2045,9 +2001,12 @@ export struct EditorPage {
       setTimeout(() => {
         this.flyActive = false;
         this.panelTab = 0;
+        // 面板关闭后选中按键恢复显示/缩放（hidden/selected 是 @Observed 字段，需显式同步）
+        this.syncKeyStates();
       }, 310);
     } else {
       this.panelTab = 0;
+      this.syncKeyStates();
     }
   }
 
@@ -2508,6 +2467,142 @@ export struct EditorPage {
 
   private touch(): void {
     this.renderTick++;
+    this.syncKeyStates();
+  }
+
+  /**
+   * 把 mapping.controls 同步到画布普通按键的 @Observed 视图状态（#33/#39）。
+   * - 既有 uid 复用同一状态实例并只改字段：@ObjectLink 子组件局部刷新，ForEach 不重建节点；
+   * - 仅在增/删/重排（数组内容或顺序变化）时替换 keyStates，让 ForEach 按稳定键 diff；
+   * - 所有模型改动路径都经过 touch()（新增/删除/载入/面板改 type/keyRaw/拖拽/读写替换），
+   *   选择/捕获/按下态/画布尺寸变化另有显式调用。
+   */
+  private syncKeyStates(): void {
+    const controls: Array<EditControl> = this.mapping.controls;
+    const next: Array<EditorKeyState> = [];
+    for (let i = 0; i < controls.length; i++) {
+      const c: EditControl = controls[i];
+      let st: EditorKeyState | undefined = this.keyStatesByUid.get(c.uid);
+      if (st === undefined) {
+        st = new EditorKeyState();
+        st.uid = c.uid;
+        this.keyStatesByUid.set(c.uid, st);
+      }
+      next.push(st);
+      // 只在字段确实变化时写 @Observed 属性：未受影响的按键节点不会被无谓标脏
+      const vpX: number = this.toVpX(c.x);
+      const vpY: number = this.toVpY(c.y);
+      const selected: boolean = this.selectedUid === c.uid;
+      const pressed: boolean = this.pressedCodes.includes(c.keyRaw);
+      const capturing: boolean = this.capturing && this.selectedUid === c.uid;
+      // 面板打开期间该按键「飞」到了面板徽标位：原画布位置不再显示（安卓是同一个视图被移动）；
+      // 分身模式下母键隐藏，画面上只有分身（原版 DragViewContainer.java:1525 setVisibility(8)）
+      const hidden: boolean = (this.selectedUid === c.uid && this.panelTab === 1) || c.type === 8;
+      if (st.type !== c.type) {
+        st.type = c.type;
+      }
+      if (st.keyRaw !== c.keyRaw) {
+        st.keyRaw = c.keyRaw;
+      }
+      if (st.vpX !== vpX) {
+        st.vpX = vpX;
+      }
+      if (st.vpY !== vpY) {
+        st.vpY = vpY;
+      }
+      if (st.selected !== selected) {
+        st.selected = selected;
+      }
+      if (st.pressed !== pressed) {
+        st.pressed = pressed;
+      }
+      if (st.capturing !== capturing) {
+        st.capturing = capturing;
+      }
+      if (st.hidden !== hidden) {
+        st.hidden = hidden;
+      }
+    }
+    // 已删除控件的视图状态不留引用，避免 Map 持续增长
+    if (this.keyStatesByUid.size !== next.length) {
+      const alive: Map<string, EditorKeyState> = new Map<string, EditorKeyState>();
+      for (let i = 0; i < next.length; i++) {
+        alive.set(next[i].uid, next[i]);
+      }
+      this.keyStatesByUid = alive;
+    }
+    // 元素与顺序都一致时不替换 @State 数组：拖拽/改值期间 ForEach 数据源不变
+    let same: boolean = this.keyStates.length === next.length;
+    for (let i = 0; same && i < next.length; i++) {
+      if (this.keyStates[i] !== next[i]) {
+        same = false;
+      }
+    }
+    if (!same) {
+      this.keyStates = next;
+    }
+  }
+
+  // ---------------- 画布普通按键手势（由 view/EditorKeyNode.ets 回调，按 uid 查当前模型） ----------------
+
+  /** 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角） */
+  private onKeyTap(uid: string): void {
+    const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
+    if (c === null) {
+      return;
+    }
+    this.openKeyConfig(c);
+  }
+
+  private onKeyDragStart(uid: string): void {
+    this.dragInProgress = true;
+    const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
+    this.dragUid = uid;
+    this.dragBaseX = c === null ? 0 : c.x;
+    this.dragBaseY = c === null ? 0 : c.y;
+    this.dragLastOffsetX = 0;
+    this.dragLastOffsetY = 0;
+  }
+
+  private onKeyDragUpdate(uid: string, offsetX: number, offsetY: number): void {
+    if (this.dragUid !== uid) {
+      return;
+    }
+    const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
+    if (c === null) {
+      return;
+    }
+    // offsetX/offsetY 是「自手势开始」的累计偏移
+    this.dragLastOffsetX = offsetX;
+    this.dragLastOffsetY = offsetY;
+    c.x = this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
+    c.y = this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    // 按旧逻辑这里用 renderTick 触发整表重建；现在 touch() 只同步字段（其余按键节点不重建）
+    this.touch();
+  }
+
+  private onKeyDragCancel(uid: string): void {
+    this.dragInProgress = false;
+    this.dragUid = '';
+  }
+
+  private onKeyDragEnd(uid: string): void {
+    this.dragInProgress = false;
+    // 删除判定（DragView.java:296-306）：松手时落在删除图标（dev_denoter）范围内 → 删除
+    const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
+    if (c === null || this.delW <= 0) {
+      return;
+    }
+    const cx: number = this.toVpX(c.x);
+    const cy: number = this.toVpY(c.y);
+    if (cx >= this.delX && cx <= this.delX + this.delW && cy >= this.delY && cy <= this.delY + this.delH) {
+      const removedName: string = this.keyName(c.keyRaw);
+      if (EditCodec.removeControl(this.mapping, uid)) {
+        this.selectedUid = this.selectedUid === uid ? '' : this.selectedUid;
+        this.touch();
+        this.status = '已删除「' + removedName + '」';
+      }
+    }
   }
 
   private current(): EditControl | null {
@@ -2526,10 +2621,7 @@ export struct EditorPage {
   }
 
   private keyName(code: number): string {
-    if (code === 0) {
-      return '未绑定';
-    }
-    return HjKeyCode.nameOf(code);
+    return editorKeyName(code);
   }
 
   /**
@@ -2605,6 +2697,8 @@ export struct EditorPage {
         pc.splice(i, 1);
         this.pressedCodes = pc;
       }
+      // 按下态影响按键节点 opacity（@Observed 字段），同步给视图状态
+      this.syncKeyStates();
     }
     if (ev.kind === HjEventKind.JOYSTICK) {
       // #14：只在无浮层（panelTab===0）时自动新建摇杆；切换数据/保存浮层打开时不误添控件。
@@ -2687,24 +2781,9 @@ export struct EditorPage {
     this.status = '已添加「' + this.keyName(ev.code) + '」：拖到游戏按钮上，点它可改功能';
   }
 
-  /** 按键背景图：与安卓 DragViewKey.java 的 getTheme().l 一一对应（single_key_mode_*） */
+  /** 按键背景图：与安卓 DragViewKey.java 的 getTheme().l 一一对应（single_key_mode_*）；映射表在 EditorKeyNode.ets */
   private keyImage(type: number): Resource {
-    switch (type) {
-      case 7:
-        return $r('app.media.single_key_mode_freq_click');
-      case 8:
-        return $r('app.media.single_key_mode_divide');
-      case 10:
-        return $r('app.media.single_key_mode_pop_win_down');
-      case 13:
-        return $r('app.media.single_key_mode_vision');
-      case 17:
-        return $r('app.media.single_key_mode_press_click');
-      case 23:
-        return $r('app.media.single_key_mode_record_macro');
-      default:
-        return $r('app.media.single_key_mode_normal');
-    }
+    return editorKeyImage(type);
   }
 
   /** 演示：模拟按下一个键（等价于键盘事件），用于无键盘环境验证按键生成与外观 */
@@ -3206,6 +3285,8 @@ export struct EditorPage {
       // 覆盖期间暂停编辑器输入处理，并清掉残留按下态；返回时 onShown 复位
       this.pageCovered = true;
       this.pressedCodes = [];
+      // 清掉按下态（按键节点 opacity 由 @Observed 字段控制）
+      this.syncKeyStates();
       this.pathStack.pushPath({ name: RouteName.INPUT });
     } else {
       this.status = '无法打开设备测试：未取得导航栈';
