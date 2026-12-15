@@ -1,41 +1,38 @@
 #!/usr/bin/env python3
-"""从 docs/*.md 收集被引用的反编译源码，复制成「审核基线集」入库。
+"""校验 docs 里的 `文件:行号` 证据引用，是否都能在本仓反编译产物里找到。
 
-背景：docs/13、docs/14、docs/15 里有数百处 `文件:行号` 形式的证据引用，指向
-`re/jadx/sources/**`（反编译 Java）。但整个 `re/` 有 137 MB，被 .gitignore 排除，
-导致**换机器或用别处克隆仓库时，所有结论都无法被独立验证**，而且 jadx 版本差异
-会让行号漂移。
+背景：docs/13、docs/14、docs/15 有数百处证据引用，指向 `re/jadx/sources/**`（反编译 Java）
+与 `re/apktool`（资源/文案/布局）。2026-12-15 起这两棵目录已随仓库入库，因此**克隆仓库即可
+核对**每一条安卓依据，不再依赖「从旧机器拷贝 re/」这种外部前提。
 
-做法：只把文档实际引用到的文件（约 200 个 .java + 十几个 .xml，合计约 1.3 MB）
-按**原目录结构、原文件内容**复制到 `docs/android-baseline/`，行号因此保持不变。
+用法（在仓库根执行）：
+    python tools/collect-audit-refs.py            # 只检查文件是否存在
+    python tools/collect-audit-refs.py --line     # 额外校验 `file.java:123` 的行号（仅提示）
+    python tools/collect-audit-refs.py --line --strict   # 行号越界也算失败（CI 用）
 
-用法（在仓库根执行，需要 re/jadx 与 re/apktool 已就绪）：
-    python tools/collect-audit-refs.py            # 收集并复制
-    python tools/collect-audit-refs.py --check    # 只检查：文档引用的文件是否都在基线集里
+退出码：全部命中返回 0；有缺失或行号越界返回 1，可作为 CI 门禁。
 
-基线集是**只读证据**，不要手改；重新反编译后重跑本脚本即可刷新。
+注意同名文件：反编译产物里 `d.java`、`a.java`、`b.java` 这类名字在不同包下大量重复
+（如 `com/handjoy/utman/hjdevice/d.java` 与 `z1/d.java`）。所以行号校验必须对**所有**
+同名候选逐一尝试，只要有一个能满足行号即视为通过，否则会大量误报。
 """
 import io
 import os
 import re
-import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, 'docs')
-RE_JADX = os.path.join(ROOT, 're', 'jadx')
-RE_APKTOOL = os.path.join(ROOT, 're', 'apktool')
-BASELINE = os.path.join(DOCS, 'android-baseline')
+RE_DIR = os.path.join(ROOT, 're')
 
-# 文档里写的是简称（如 DivideUtman.java），实际文件名带前缀；映射到真实文件
+# 文档里写的是简称（如 DivideUtman.java），实际文件名带前缀
 ALIAS = {
     'DivideUtman.java': 'DragViewConfigKeyDivideUtman.java',
     'DoubleClickUtman.java': 'DragViewConfigKeyDoubleClickUtman.java',
     'MotionNormal.java': 'DragViewConfigMotionNormal.java',
 }
 
-# 这些是原版 App 集成的第三方触摸注入服务端（assets/support/*.jar），
-# 不在 re/jadx 主产物里；docs/02 已说明其来源，基线集不收录。
+# 原版 App 集成的第三方触摸注入服务端（assets/support/*.jar），不在 re/jadx 主产物内
 SKIP = {
     'ActionBuilder.java', 'BasicClientHandler.java', 'CRC16.java', 'EchoServer.java',
     'HMACMD5.java', 'NumberBytes.java', 'PacketData.java', 'QuickServer.java',
@@ -44,117 +41,99 @@ SKIP = {
     'KeyCode.java', 'MotionBuilder.java', '1.java',
 }
 
-
-def doc_refs():
-    """返回文档里引用的 (java 文件名集合, xml 文件名集合)"""
-    java, xml = set(), set()
-    for fn in os.listdir(DOCS):
-        if not fn.endswith('.md'):
-            continue
-        txt = io.open(os.path.join(DOCS, fn), encoding='utf-8', errors='replace').read()
-        for m in re.finditer(r'[\w\-]+\.java', txt):
-            java.add(m.group(0))
-        for m in re.finditer(r'[\w\-]+\.xml', txt):
-            xml.add(m.group(0))
-    return java, xml
+# 只跳过「APK 解包中间物」这一棵目录。注意不能简单地按子串 "apk" 判断，
+# 否则会把 re/apktool（恰恰是必需的资源产物）也跳过。
+SKIP_DIR = os.path.join(RE_DIR, 'apk')
 
 
-def index_files(base):
-    """文件名 -> 路径（取第一个命中）"""
+def index_re():
+    """文件名 -> [候选路径列表]（同名文件全部保留，便于行号校验逐一尝试）"""
     idx = {}
-    if not os.path.isdir(base):
+    if not os.path.isdir(RE_DIR):
+        print('!! 找不到 re/（本仓应已入库；若被清理，按 tools/README.md 重新反编译）')
         return idx
-    for root, _dirs, files in os.walk(base):
+    for root, dirs, files in os.walk(RE_DIR):
+        # 精确跳过 re/apk 目录树
+        if os.path.abspath(root) == os.path.abspath(SKIP_DIR) or \
+                os.path.abspath(root).startswith(os.path.abspath(SKIP_DIR) + os.sep):
+            dirs[:] = []
+            continue
         for f in files:
-            idx.setdefault(f, os.path.join(root, f))
+            if f == 'aux.java':  # Windows 保留名，无法索引
+                continue
+            idx.setdefault(f, []).append(os.path.join(root, f))
     return idx
 
 
+def doc_refs():
+    java, xml, lined = set(), set(), []
+    for fn in sorted(os.listdir(DOCS)):
+        if not fn.endswith('.md'):
+            continue
+        txt = io.open(os.path.join(DOCS, fn), encoding='utf-8', errors='replace').read()
+        java.update(m.group(0) for m in re.finditer(r'[\w\-]+\.java', txt))
+        xml.update(m.group(0) for m in re.finditer(r'[\w\-]+\.xml', txt))
+        for m in re.finditer(r'([\w\-]+\.java):(\d+)(?:-(\d+))?', txt):
+            lined.append((fn, m.group(1), int(m.group(2)), m.group(3)))
+    return java, xml, lined
+
+
 def main():
-    check_only = '--check' in sys.argv
-    java_refs, xml_refs = doc_refs()
-
-    jadx_idx = index_files(RE_JADX)
-    apktool_idx = index_files(RE_APKTOOL)
-
-    if not jadx_idx:
-        print('!! 找不到 re/jadx（先用 tools/README.md 的步骤反编译）')
+    check_line = '--line' in sys.argv
+    idx = index_re()
+    if not idx:
         sys.exit(1)
 
-    copied, missing, skipped = 0, [], 0
-    total_bytes = 0
-
-    for name in sorted(java_refs):
+    java_refs, xml_refs, lined = doc_refs()
+    missing = []
+    for name in sorted(java_refs | xml_refs):
+        if name in SKIP:
+            continue
         real = ALIAS.get(name, name)
-        if name in SKIP or real in SKIP:
-            skipped += 1
-            continue
-        src = jadx_idx.get(real)
-        if not src:
+        if real not in idx:
             missing.append(name)
-            continue
-        rel = os.path.relpath(src, RE_JADX)
-        if check_only:
-            if not os.path.exists(os.path.join(BASELINE, 'jadx', rel)):
-                missing.append(name)
-            continue
-        dst = os.path.join(BASELINE, 'jadx', rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
-        copied += 1
-        total_bytes += os.path.getsize(src)
 
-    for name in sorted(xml_refs):
-        src = apktool_idx.get(name)
-        if not src:
-            continue
-        rel = os.path.relpath(src, RE_APKTOOL)
-        if check_only:
-            if not os.path.exists(os.path.join(BASELINE, 'apktool', rel)):
-                missing.append(name)
-            continue
-        dst = os.path.join(BASELINE, 'apktool', rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
-        copied += 1
-        total_bytes += os.path.getsize(src)
-
-    if check_only:
-        if missing:
-            print('基线集缺少 %d 个被引用的文件：' % len(missing))
-            for m in missing:
-                print('  ' + m)
-            sys.exit(1)
-        print('基线集完整：文档引用的源码都在 docs/android-baseline/ 下')
-        return
-
-    print('已复制 %d 个文件（%.2f MB）到 docs/android-baseline/' % (copied, total_bytes / 1024 / 1024))
-    if skipped:
-        print('跳过 %d 个（第三方触摸服务端，见 docs/02）' % skipped)
     if missing:
-        print('未找到 %d 个（文档里用了简称或引用第三方库，可忽略）：' % len(missing))
+        print('文档引用了但 re/ 里找不到的（%d 个）：' % len(missing))
         for m in missing:
             print('  ' + m)
+    else:
+        print('文档引用的 %d 个源码/资源文件全部在 re/ 下命中'
+              % len((java_refs | xml_refs) - SKIP))
 
-    # 写一份说明，避免后来者误改基线
-    readme = os.path.join(BASELINE, 'README.md')
-    if not os.path.isdir(BASELINE):
-        os.makedirs(BASELINE, exist_ok=True)
-    with io.open(readme, 'w', encoding='utf-8', newline='') as f:
-        f.write('# 安卓反编译审核基线（只读）\n\n'
-                '这里是 `docs/13`、`docs/14`、`docs/15` 里被引用到的**那一部分**反编译源码，\n'
-                '按 `re/jadx`、`re/apktool` 的原目录结构复制，**行号与文档引用一一对应**。\n\n'
-                '- 不是完整反编译产物：`re/` 全量为 137 MB（jadx 22 MB + apktool 86 MB + 解包 28 MB），\n'
-                '  未入库；这里只放被文档引用到的约 200 个 `.java` 与少量 `.xml`（合计约 1.3 MB）。\n'
-                '- **不要手改**：重新反编译后执行 `python tools/collect-audit-refs.py` 刷新。\n'
-                '- 校验完整性：`python tools/collect-audit-refs.py --check`\n\n'
-                '## 来源与边界\n\n'
-                '| 项 | 说明 |\n|---|---|\n'
-                '| 来源 | `zhiwan.apk`（Android 版原版 App）经 jadx 1.5.1 / apktool 2.9.3 反编译 |\n'
-                '| 用途 | 仅作互操作性对照证据：核对本移植实现的行为是否与安卓原版一致 |\n'
-                '| 不含 | 原版资源图片、smali、assets 内第三方 jar（触摸注入服务端，见 `docs/02`） |\n'
-                '| 行号 | 与 docs 引用一致；换 jadx 版本重新生成后需复核行号漂移 |\n')
-    print('已写 docs/android-baseline/README.md')
+    bad_lines = 0
+    if check_line and lined:
+        print('\n行号抽查（共 %d 处 `file:line` 引用；同名文件全部候选都试过）：' % len(lined))
+        for doc, fname, ln, end in lined:
+            real = ALIAS.get(fname, fname)
+            cands = idx.get(real)
+            if not cands:
+                continue
+            hi = int(end) if end else ln
+            ok = False
+            best_total = 0
+            for p in cands:
+                try:
+                    total = sum(1 for _ in io.open(p, encoding='utf-8', errors='replace'))
+                except OSError:
+                    continue
+                best_total = max(best_total, total)
+                if hi <= total:
+                    ok = True
+                    break
+            if not ok:
+                bad_lines += 1
+                print('  !! %s 引用 %s:%d，但同名候选里最长的也只有 %d 行（疑似版本漂移）'
+                      % (doc, fname, hi, best_total))
+        if bad_lines == 0:
+            print('  所有 `file:line` 引用均能在某个同名文件的范围内对上')
+
+    # 默认只把「文件找不到」当门禁；行号漂移仅提示。
+    # 原因：文档里会刻意保留「初版写错、后更正」的历史记录
+    # （如 docs/12 的 acc.java:17-31 更正说明），那类引用按设计就是越界的。
+    # 需要严格门禁时加 --strict。
+    strict = '--strict' in sys.argv
+    sys.exit(1 if (missing or (strict and bad_lines)) else 0)
 
 
 if __name__ == '__main__':

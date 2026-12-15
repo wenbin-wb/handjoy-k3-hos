@@ -65,7 +65,7 @@
 | 拖拽移动 / 双指缩放（方向盘、摇杆） | `DragViewItem` + `PinchGesture` 等效 | `EditorPage` PanGesture + PinchGesture | ✅ |
 | 拖到工具栏删除图标 = 删除 | `DragViewContainer.b():1841-1844` | 拖动时 `seeting_bar_icon_delete` + 松手判定 | ✅ |
 | 点按键 → 飞入面板徽标位（300ms） | 原版视图物理移动 | 浮层 + 隐藏近似（见 §5） | ✅ |
-| 设置面板两栏（左功能项 40dp / 右专属控件） | `drag_view_config_container.xml` | `EditorPage.cfgPanel()` | ✅ |
+| 设置面板两栏（左功能项 40dp / 右专属控件） | `drag_view_config.xml`（`DragViewConfigContainer` inflate 的就是它） | `EditorPage.cfgPanel()` | ✅ |
 | 面板纯黑不透明背景 | `black_test.png` 实测 RGBA(0,0,0,255) | `#000000` | ✅ |
 | **面板左栏 7 项（逍遥模式）** | `acj.b(int)` 的 `k()` 分支 → 19/16/21/23/24/20/27 | `EditorPage.cfgItems()` | ✅ |
 | 面板项名称 | `acj.b(Context,int)`（逐字） | 同名（含原版「弹窗模式」错配文案，照抄） | ✅ |
