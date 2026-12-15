@@ -26,10 +26,14 @@ import { image } from '@kit.ImageKit';
 import { AppLog } from '../common/AppLog';
 import { RouteName , AppConst} from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SegBtn, DirKeyCell } from '../view/EditorWidgets';
 import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
 import { EditorToolbar, EditorToolbarCallbacks } from '../view/EditorToolbar';
+import {
+  EditorBadgeIcon,
+  EditorConfigPanel,
+  EditorConfigPanelHost
+} from '../view/EditorConfigPanel';
 import {
   EDITOR_KEY_SIZE_VP,
   EditorKeyNode,
@@ -55,6 +59,7 @@ import {
   CFG_ITEM_TYPES,
   cfgDocByKindAndSel,
   cfgItemsByKind,
+  cfgKindBySelection,
   cfgSelIndexByKind
 } from '../editor/EditorConfigTable';
 
@@ -130,7 +135,7 @@ export struct EditorPage {
   @State flyActive: boolean = false;
   /** 飞行是否已落到面板徽标位 */
   @State flyLanded: boolean = false;
-  /** 面板头部徽标的中心（vp，cfgKeyBadge 的 onAreaChange 实时采集）——飞行动画落点 */
+  /** 面板头部徽标的中心（vp，设置面板徽标 onAreaChange 经 panelHost.onBadgeArea 实时采集）——飞行动画落点 */
   @State badgeCX: number = 0;
   @State badgeCY: number = 0;
   /** 物理按下的键码（DragViewItem.b(boolean)：按下 alpha 0.5、抬起恢复，编辑时实时反馈） */
@@ -239,6 +244,8 @@ export struct EditorPage {
   private listener: HjListener = new HjListener();
   /** 顶部工具栏回调绑定（#17 拆分；aboutToAppear 里一次性绑定到本页方法） */
   private toolbarCb: EditorToolbarCallbacks = new EditorToolbarCallbacks();
+  /** 设置面板动作回调绑定（#17 拆分；aboutToAppear 里一次性绑定到本页方法） */
+  private panelHost: EditorConfigPanelHost = new EditorConfigPanelHost();
   // 尺寸取安卓 dimens.xml（DragViewContainer.java:196-201 读取）：
   //   drag_item_view_width/height = 40dp（普通按键）
   //   drag_dor_view_width/height  = 55dp（方向盘、视角）
@@ -292,6 +299,7 @@ export struct EditorPage {
     this.loadPresetNames();
     this.consumePendingPreset();
     this.bindToolbarCallbacks();
+    this.bindPanelHost();
     // #14（独立验收阻断项）：方向/配置模式/标记必须在**第一个 await 之前**完成。
     // 否则 loadBackground 期间用户返回或退后台时，aboutToDisappear 已发 HID/竖屏，
     // 晚到的异步续体又会把设备切回 CONFIG 并重新锁横屏（键鼠停在配置模式 = 死锁风险）。
@@ -1111,7 +1119,43 @@ export struct EditorPage {
       .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
     } else {
       Column() {
-        this.cfgPanel()
+        // 设置面板已迁至 view/EditorConfigPanel.ets（#17）：全局 @Builder 只收一个对象字面量参数
+        // （官方刷新规则：按引用传递仅单参数且直接传对象字面量时生效），因此这里把会变化的数据
+        // 全部现算后传入；写操作/业务动作经 this.panelHost 回调交回本页。
+        // 每个字段的读取都会登记 @State/renderTick 依赖，值变化即触发面板刷新。
+        EditorConfigPanel({
+          host: this.panelHost,
+          funcName: this.cfgFuncName(),
+          items: this.cfgItems(),
+          selKey: this.cfgItems()[this.cfgSel()].key,
+          hasCurrent: this.current() !== null,
+          currentType: this.currentType(),
+          badgeKeyRaw: this.renderTick >= 0 ? this.currentKeyRaw() : 0,
+          badgeOpacity: this.flyActive && !this.flyLanded ? 0 : 1,
+          badgeIconKind: this.cfgBadgeIconKind(),
+          doc: this.cfgDoc(),
+          isDirection: this.isDirectionSelected(),
+          isMotion: this.isMotionSelected(),
+          isMouse: this.isMouseSelected(),
+          // 嵌套对象字段（direction.walkOn）的刷新依赖 renderTick（touch() 递增）
+          walkOn: this.renderTick >= 0 && this.mapping.direction !== null &&
+            this.mapping.direction.walkOn === 1,
+          walkKeyLabel: this.keyName(this.mapping.direction !== null ? this.mapping.direction.walkKey : 0),
+          dirUpName: this.dirUpName(),
+          dirDownName: this.dirDownName(),
+          dirLeftName: this.dirLeftName(),
+          dirRightName: this.dirRightName(),
+          lockOn: this.lockUiOn || this.selLockRun() > 0,
+          lockKeyLabel: this.keyName(this.selLockRun()),
+          lockCapture: this.lockCapture,
+          moveSpeed: this.cfgMoveSpeed(),
+          upmouse: this.currentUpmouse(),
+          freqDisplay: this.renderTick >= 0 && this.cfgFreq() >= 1 ? this.cfgFreq() : 5,
+          repeatCapture: this.repeatCapture,
+          repeatSwitchLabel: this.cfgRepeatSwitchText(),
+          pointCount: this.currentPointCount(),
+          supportsMouseProtect: this.supportsMouseProtect()
+        })
       }
       .width('100%')
       .height('100%')
@@ -1477,451 +1521,96 @@ export struct EditorPage {
   //   右栏：类型名(drag_config_state) + 说明(drag_config_stv_doc) + 专属控件容器(drag_config_fl_container)
   //         + 底部按钮(drag_config_back)
   // 触发（DragViewConfigContainer.java:307-330）：被点的按键飞到左上角（300ms 动画）后面板淡入
+  // #17：面板 UI 与头部徽标已迁至 view/EditorConfigPanel.ets；本页只保留只读数据计算
+  // （cfgKind/cfgItems/cfgSel/cfgFuncName/cfgDoc 等）、动作回调绑定（bindPanelHost）与关闭流程。
 
-  @Builder
-  cfgPanel(): void {
-    // 根背景 = 纯黑不透明（原版 black_test.png 实测 RGBA(0,0,0,255)）：面板打开整屏盖住
-    // 游戏截图与工具栏——半透明会让工具栏文字透出来与面板文字重叠（用户实测踩坑）
-    Row() {
-      // ---- 左栏（weight 1/4）：头部「功能名在左 + 徽标在右」+ 设置项列表 ----
-      Column() {
-        // 头部 80dp：功能名（weight=1）+ 40dp 徽标（被点的按键飞到这里；原版 item_container 在头部右侧）
-        Row({ space: 10 }) {
-          Text(this.cfgFuncName())
-            .fontSize(14)
-            .fontColor(Color.White)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textAlign(TextAlign.Center)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          this.cfgKeyBadge()
-        }
-        .width('100%')
-        .height(80)
-        .padding(4)
-        .backgroundColor($r('app.color.editor_header_bg'))
-
-        // 设置项列表（每行 40dp；对应原版 drag_config_item_view.xml：40dp、点击切换）
-        List() {
-          ForEach(this.cfgItems(), (it: CfgItem) => {
-            ListItem() {
-              Row() {
-                Text(it.label)
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Color.White)
-                Blank()
-                Text(it.value)
-                  .fontSize(13)
-                  .fontColor($r('app.color.editor_highlight'))
-              }
-              .width('100%')
-              .height(40)
-              .padding({ left: 12, right: 12 })
-              .margin({ bottom: 5 })
-              // 当前功能项高亮（原版 drag_config_item_view.xml 的 state_drawable：drag_config_item_foc）
-              .backgroundColor(this.cfgItems()[this.cfgSel()].key === it.key ? $r('app.color.editor_item_selected_bg') : $r('app.color.editor_item_bg'))
-              .borderRadius(8)
-              .accessibilityText('功能项 ' + it.label + '，当前 ' + it.value)
-              .onClick(() => {
-                this.onCfgItem(it.key);
-              })
-            }
-          }, (it: CfgItem) => it.key + it.value)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .padding(10)
-        .scrollBar(BarState.Auto)
+  /**
+   * 绑定设置面板动作回调（#17 拆分：EditorConfigPanel 只发事件，业务逻辑仍在 EditorPage）。
+   * 只读显示值不在回调里算：它们由 panelOverlay() 现算后作为单个对象字面量传给 @Builder，
+   * 这样状态依赖由父页 build 登记、面板才能按官方规则刷新。
+   */
+  private bindPanelHost(): void {
+    const h: EditorConfigPanelHost = this.panelHost;
+    h.onCfgItem = (key: string): void => {
+      this.onCfgItem(key);
+    };
+    h.onBadgeArea = (n: Area): void => {
+      // 记录徽标中心（vp，全局坐标）——飞行动画的落点（不再写死坐标）
+      this.badgeCX = n.globalPosition.x as number + (n.width as number) / 2;
+      this.badgeCY = n.globalPosition.y as number + (n.height as number) / 2;
+    };
+    h.onCloseCfgPanel = (): void => {
+      this.closeCfgPanel();
+    };
+    h.onWalkOnChange = (on: boolean): void => {
+      if (this.mapping.direction !== null) {
+        this.mapping.direction.walkOn = on ? 1 : 0;
+        this.touch();
       }
-      .width('25%')
-      .height('100%')
-
-      // ---- 右栏（weight 3/4）：类型 + 说明 + 专属控件 + 右对齐「保存」 ----
-      Column() {
-        Text(this.cfgTypeName())
-          .fontSize(15)
-          .fontColor(Color.White)
-          .width('100%')
-          .padding(8)
-        Text(this.cfgDoc())
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_soft'))
-          .width('100%')
-          .padding({ left: 8, right: 8, bottom: 6 })
-        // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
-        Column({ space: 8 }) {
-          // ---- 方向盘（DragViewConfigDorNormalUtman + dragv_dor_config_view_utman.xml）----
-          // 逍遥模式左栏只有「普通模式」一项（acj.j()：200）；
-          // 右栏 = 说明「摇杆普通设置」+ 疾跑切换开关 + 自定义方向键（依次按下四个键）
-          if (this.isDirectionSelected()) {
-            // 疾跑切换开关（drag_config_dor_run_fast_shift_toggle）
-            Row({ space: 8 }) {
-              Text('疾跑切换开关（Caps）：').fontSize(12).fontColor(Color.White)
-              Blank()
-              Toggle({ type: ToggleType.Switch, isOn: this.mapping.direction !== null && this.mapping.direction.walkOn === 1 })
-                .onChange((on: boolean) => {
-                  if (this.mapping.direction !== null) {
-                    this.mapping.direction.walkOn = on ? 1 : 0;
-                    this.touch();
-                  }
-                })
-            }
-            .width('100%')
-            if (this.mapping.direction !== null && this.mapping.direction.walkOn === 1) {
-              // drag_view_config_int_slowly_mode_key_description：「%s将作为静步触发键」
-              Text(this.keyName(this.mapping.direction.walkKey) + '将作为静步触发键')
-                .fontSize(11)
-                .fontColor($r('app.color.editor_highlight'))
-                .width('100%')
-            }
-            // 自定义方向键（drag_view_config_direction_key_setting_reminder）：
-            // 安卓为十字表格（custom_keys_denoter）——「上」居中独占一行，下一行「左 / 下 / 右」，
-            // 格内只显示键名（DorNormalUtman.java:336-343），方向靠格子位置表达
-            Text('请依次按下四个键进行设置').fontSize(12).fontColor(Color.White).width('100%')
-            Row() {
-              Blank()
-              DirKeyCell({ keyName: this.dirUpName(), onTap: (): void => {
-                this.startDirKeyCapture(0);
-              }})
-              Blank()
-            }
-            .width('100%')
-            Divider().color($r('app.color.editor_divider_soft')).strokeWidth(1)
-            Row() {
-              DirKeyCell({ keyName: this.dirLeftName(), onTap: (): void => {
-                this.startDirKeyCapture(1);
-              }})
-              DirKeyCell({ keyName: this.dirDownName(), onTap: (): void => {
-                this.startDirKeyCapture(2);
-              }})
-              DirKeyCell({ keyName: this.dirRightName(), onTap: (): void => {
-                this.startDirKeyCapture(3);
-              }})
-            }
-            .width('100%')
-          } else if (this.isMotionSelected()) {
-            // ---- 摇杆（DragViewConfigMotionNormal）：逍遥模式下只有「疾跑锁定开关」与「锁定键」 ----
-            // 开关是纯界面状态（安卓 onCheckedChanged 打开时只显示区域、不写数据，:97-105）；
-            // 关闭时才写 lock_run=0（:101-104）。写键是第二步：点「设置」再按设备按键。
-            Row({ space: 8 }) {
-              Text('疾跑锁定开关：').fontSize(12).fontColor(Color.White)
-              Blank()
-              Toggle({ type: ToggleType.Switch, isOn: this.lockUiOn || this.selLockRun() > 0 })
-                .onChange((on: boolean) => {
-                  if (on) {
-                    this.lockUiOn = true;
-                  } else {
-                    this.lockUiOn = false;
-                    this.setMotionLockRun(0);
-                    this.lockCapture = false;
-                  }
-                })
-            }
-            .width('100%')
-            if (this.lockUiOn || this.selLockRun() > 0) {
-              // drag_config_dor_lock「锁定键：」
-              Text('锁定键：' + this.keyName(this.selLockRun()))
-                .fontSize(12)
-                .fontColor($r('app.color.editor_highlight'))
-                .width('100%')
-              // drag_config_dor_run_fast_tips「请点击按钮并按设备按键进行设置，当前：」
-              Row({ space: 8 }) {
-                Text(this.lockCapture ? '请按设备按键…' : '请点击按钮并按设备按键进行设置，当前：' +
-                  this.keyName(this.selLockRun()))
-                  .fontSize(11)
-                  .fontColor($r('app.color.editor_text_soft'))
-                  .layoutWeight(1)
-                Button('设置')
-                  .height(30)
-                  .fontSize(11)
-                  .backgroundColor($r('app.color.editor_accent'))
-                  .fontColor(Color.White)
-                  .accessibilityText('设置疾跑锁定键')
-                  .onClick(() => {
-                    this.lockCapture = true;
-                    this.status = '请按设备按键，作为疾跑锁定触发键';
-                  })
-              }
-              .width('100%')
-            }
-          } else if (this.isMouseSelected()) {
-            // ---- 视角（DragViewConfigMouseFpsUtman + drag_config_setting_mouse_fps_view.xml）----
-            // 逍遥模式只显示「鼠标速度：」滑杆（icon_speed_seekbar）：布局里写的是 1..10，
-            // 但代码把范围改成 1..255、默认 5（DragViewConfigMouseFpsUtman.java:165
-            // 的 getConfigBuilder().c(5).b(255).a(1)），写入 MouseBean.moveSpeed。
-            // 同面板的「FPS 移动速度」「半径」「滚轮」等容器在 Utman 版里全部隐藏（:106-109）。
-            Text('鼠标速度：').fontSize(12).fontColor(Color.White).width('100%')
-            Row({ space: 8 }) {
-              Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
-              Slider({ value: this.cfgMoveSpeed(), min: 1, max: 255, step: 1, style: SliderStyle.OutSet })
-                .layoutWeight(1)
-                .onChange((v: number) => {
-                  if (this.mapping.mouse !== null) {
-                    this.mapping.mouse.moveSpeed = v;
-                    this.touch();
-                  }
-                })
-              Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
-            }
-            .width('100%')
-            Text(`${this.cfgMoveSpeed()}`).fontSize(11).fontColor($r('app.color.editor_highlight')).width('100%')
-            // drag_config_container_icon_speed_desc（:110 设为可见）
-            Text('速度建议设置成【32】，如果鼠标速度过慢，建议调整鼠标自身DPI。32为鼠标原始速度，平滑度最好。超过32会在原始速度上增加倍速，影响平滑度。')
-              .fontSize(10)
-              .fontColor($r('app.color.editor_text_soft'))
-              .width('100%')
-          } else if (this.current() !== null) {
-            // ---- 普通点击（DragViewConfigKeyNormalUtman）----
-            // 右栏为「防止【吃鸡类游戏】视觉失灵：」标题 + 关闭 / 开启 / 上/下车专用 三态
-            // （drag_config_normal_avoid_eye_not_work*；K3 上 a.b() 为 false，所以这块是显示的）。
-            // 不显示「压枪力度」滑杆：其容器 drag_config_fps_fire_balance_container 在 Utman 面板里
-            // 从未被设为可见（DragViewConfigKeyNormalUtman.java:83 仅 findView，XML 默认 gone）。
-            if (this.currentType() === 1) {
-              Text('防止【吃鸡类游戏】视觉失灵：').fontSize(12).fontColor(Color.White).width('100%')
-              Row({ space: 6 }) {
-                SegBtn({ label: '关闭', on: this.currentUpmouse() === 0, onTap: (): void => {
-                  this.setUpmouse(0);
-                }})
-                SegBtn({ label: '开启', on: this.currentUpmouse() === 1, onTap: (): void => {
-                  this.setUpmouse(1);
-                }})
-                SegBtn({ label: '上/下车专用', on: this.currentUpmouse() === 2, onTap: (): void => {
-                  this.setUpmouse(2);
-                }})
-              }
-              .width('100%')
-              // drag_config_normal_avoid_eye_not_work_desc（strings.xml:392-395 原文，K3 上可见）
-              Text('防失灵设置建议： 禁止开启：开火、跳跃、卧倒、跳跃、小眼睛、人物移动 需要开启：物品拾取等 仅在遇到因为点击某个按键导致视角无法转动时，启用防失灵')
-                .fontSize(10)
-                .fontColor($r('app.color.editor_text_soft'))
-                .width('100%')
-            }
-            // ---- 连续点击（DragViewConfigKeyRepeatUtman + repeat_view_utman.xml）----
-            else if (this.currentType() === 7) {
-              Text('速度设置：').fontSize(12).fontColor(Color.White).width('100%')
-              // drag_config_container_center_below_seekbar：范围 1..10，默认 5
-              Row({ space: 8 }) {
-                Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
-                Slider({ value: this.cfgFreq() < 1 ? 5 : this.cfgFreq(), min: 1, max: 10, step: 1,
-                  style: SliderStyle.OutSet })
-                  .layoutWeight(1)
-                  .onChange((v: number) => {
-                    const c: EditControl | null = this.current();
-                    if (c !== null) {
-                      c.freq = v;
-                      this.touch();
-                    }
-                  })
-                Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
-              }
-              .width('100%')
-              // 开关键（全局）：key_global_on_off + 设置按键 / 清除按键
-              Row({ space: 8 }) {
-                Text('开关键（全局）').fontSize(12).fontColor(Color.White)
-                Blank()
-                Text(this.repeatCapture ? '点击键鼠/手柄输入按键' : this.cfgRepeatSwitchText())
-                  .fontSize(12)
-                  .fontColor($r('app.color.editor_highlight'))
-                Button('设置按键')
-                  .height(30)
-                  .fontSize(11)
-                  .backgroundColor($r('app.color.editor_accent'))
-                  .fontColor(Color.White)
-                  .accessibilityText('设置连续点击开关键')
-                  .onClick(() => {
-                    // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
-                    this.repeatCapture = !this.repeatCapture;
-                    this.status = this.repeatCapture ? '点击键鼠/手柄输入按键' : '';
-                  })
-                // 原版按钮运行时文案被改成「恢复默认」（RepeatUtman.java:78 setText keys_map_btn_reset）
-                Button('恢复默认')
-                  .height(30)
-                  .fontSize(11)
-                  .backgroundColor($r('app.color.editor_divider'))
-                  .fontColor(Color.White)
-                  .accessibilityText('恢复连续点击开关键默认')
-                  .onClick(() => {
-                    // 原版 sbtn_assist_clear（文案 keys_map_btn_reset「恢复默认」）：
-                    // 把全局开关键清回未设置。写映射对象的 repeatSwitch，编码器读的正是这个字段。
-                    this.mapping.repeatSwitch = 0;
-                    this.repeatCapture = false;
-                    this.touch();
-                  })
-              }
-              .width('100%')
-            }
-            // ---- 按下抬起点击（DragViewConfigKeyDoubleClickUtman）----
-            // 「关闭 / 开启」两个按钮（:114-118 加 close/open，onClick :204-207 写 upmouse 0/1），
-            // 第三项「上/下车专用」在该面板被隐藏（:114 m.setVisibility(8)）。
-            // 原版面板里的抬起延迟滑杆（downupDelay）不显示：该容器在 Utman 面板中从未被设为可见，
-            // 逍遥模式编码器也不写该字段（复核确认，此前注释只说对了一半）。
-            else if (this.currentType() === 10) {
-              // 该面板同样含防失灵区（DoubleClickUtman.java:108-111：a.b() 为假即显示，K3 可见），
-              // 但「上/下车专用」被隐藏（:114）、说明文字被隐藏（:115）
-              Text('防止【吃鸡类游戏】视觉失灵：').fontSize(12).fontColor(Color.White).width('100%')
-              Row({ space: 8 }) {
-                SegBtn({ label: '关闭', on: this.currentUpmouse() === 0, onTap: (): void => {
-                  this.setUpmouse(0);
-                }})
-                SegBtn({ label: '开启', on: this.currentUpmouse() === 1, onTap: (): void => {
-                  this.setUpmouse(1);
-                }})
-              }
-              .width('100%')
-            }
-            // ---- 分身模式（DragViewConfigKeyDivideUtman + drag_config_setting_key_divide_utman.xml）----
-            // 「分身设置：」+ 数量选择 2/3（key_divide_values）+「关闭 / 开启」
-            // 数量变化：增加时用主键坐标生成分身点，减少时从前面移除（d(int)）
-            else if (this.currentType() === 8) {
-              Text('分身设置：').fontSize(12).fontColor(Color.White).width('100%')
-              Row({ space: 8 }) {
-                SegBtn({ label: '2', on: this.currentPointCount() === 2, onTap: (): void => {
-                  this.setPointCount(2);
-                }})
-                SegBtn({ label: '3', on: this.currentPointCount() === 3, onTap: (): void => {
-                  this.setPointCount(3);
-                }})
-              }
-              .width('100%')
-              Row({ space: 8 }) {
-                SegBtn({ label: '关闭', on: this.currentUpmouse() === 0, onTap: (): void => {
-                  this.setUpmouse(0);
-                }})
-                SegBtn({ label: '开启', on: this.currentUpmouse() === 1, onTap: (): void => {
-                  this.setUpmouse(1);
-                }})
-              }
-              .width('100%')
-            }
-            // ---- 按下点击（DragViewConfigKeyPressClick + normal_view.xml）----
-            // 该面板唯一被显式设为可见的附加容器是 toggle_is_mouse_protect_container
-            // （DragViewConfigKeyPressClick：this.n.setVisibility(0)，n = toggle_is_mouse_protect_container），
-            // 开关写 KeyBean.upmouse（1=开 / 0=关，LocalMUtman:82 同款语义）。
-            else if (this.currentType() === 17) {
-              // 原版该开关是**有条件可见**：PressClick:142-144
-              //   `if (!acj.k() || !hjdevice.a.b()) this.n.setVisibility(0);`
-              // 逍遥模式下 acj.k() 恒 true，故条件退化为 !a.b()；a.b() 为
-              // 「deviceType 是 4 或 8」的设备（hjdevice/a.java:151-154）——这些型号原版不显示。
-              if (this.supportsMouseProtect()) {
-                Row({ space: 8 }) {
-                  Text('鼠标保护').fontSize(12).fontColor(Color.White).layoutWeight(1)
-                  Toggle({ type: ToggleType.Switch, isOn: this.currentUpmouse() === 1 })
-                    .onChange((on: boolean) => {
-                      this.setUpmouse(on ? 1 : 0);
-                    })
-                }
-                .width('100%')
-              }
-            }
-            // 吃鸡视角（type13）：安卓面板里可见的是「无边框 / 全屏」两个按钮，但它们的作用是
-            // 把 KeyBean.r 置为 -2 / -3 并 setEndX(-101)，只影响**编辑器画布上控件的外观**
-            // （本地渲染用）；type13 的编码分支（acd.java:174-179 / XiaoyaoCodec）只写
-            // ALT+keycode+CTRL+x+y，不读 r、不读 endX。
-            // 本仓视角控件尺寸不随 r 变化，设 -2/-3 无任何视觉效果，反而会被
-            // EditCodec.validate 的「r 必须 ≥ 0」判为非法、直接堵死「保存到键盘」，
-            // 故不实现这两个按钮（复核 D1/D2）。保留说明文字。
-            else if (this.currentType() === 13) {
-              Text('适用于吃鸡类游戏小眼睛自由查看视角功能。')
-                .fontSize(10)
-                .fontColor($r('app.color.editor_text_soft'))
-                .width('100%')
-            }
-            // 按键宏（type23，来自回读/预置）：本仓无宏库，没有可编辑的宏动作；
-            // 回读得到的宏索引可原样写回；预置/无宏数据时不写宏引用记录（独立验收低-7 文案修正）
-            else if (this.currentType() === XyOp.TYPE_MACRO_UTMAN) {
-              Text('本版不编辑宏动作；回读得到的宏索引会原样写回（无宏库数据时不写宏引用记录，记录数仍按原版 +1）。')
-                .fontSize(10)
-                .fontColor($r('app.color.editor_text_soft'))
-                .width('100%')
-            }
-          }
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .padding({ left: 8, right: 8 })
-
-        // 底部按钮：100dp 宽、居中（原版 drag_config_back）
-        Row() {
-          // 原版底部按钮：非待机键时文案为「保存」（DragViewConfigContainer.java:607，R.string.drag_config_btn_save）；
-          // 点击后按键飞回画布原位、面板淡出（i():337-349）
-          Button('保存')
-            .width(100)
-            .fontSize(13)
-            .backgroundColor($r('app.color.editor_accent'))
-            .fontColor(Color.White)
-            .accessibilityText('保存面板设置并返回画布')
-            .onClick(() => {
-              this.closeCfgPanel();
-            })
-        }
-        .width('100%')
-        // 底部按钮右对齐（原版 drag_config_back 的 layout_alignParentRight="true"）
-        .justifyContent(FlexAlign.End)
-        .padding(5)
+    };
+    h.onDirCapture = (slot: number): void => {
+      this.startDirKeyCapture(slot);
+    };
+    h.onLockToggle = (on: boolean): void => {
+      if (on) {
+        this.lockUiOn = true;
+      } else {
+        this.lockUiOn = false;
+        this.setMotionLockRun(0);
+        this.lockCapture = false;
       }
-      .width('75%')
-      .height('100%')
-      .backgroundColor($r('app.color.editor_header_bg'))
-      .margin({ left: 4 })
-      .padding(5)
-    }
-    .width('100%')
-    .height('100%')
-    // 根背景 = 原版 black_test（纯黑不透明）：面板打开整屏盖住游戏截图与工具栏，杜绝文字透底重叠
-    .backgroundColor($r('app.color.editor_bg'))
-    .padding(5)
-    // 面板淡入 / 淡出（原版 alpha 0↔1，300ms，DragViewConfigContainer.java:326、:343）
-    .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
+    };
+    h.onLockCapture = (): void => {
+      this.lockCapture = true;
+      this.status = '请按设备按键，作为疾跑锁定触发键';
+    };
+    h.onMoveSpeedChange = (v: number): void => {
+      if (this.mapping.mouse !== null) {
+        this.mapping.mouse.moveSpeed = v;
+        this.touch();
+      }
+    };
+    h.onUpmouse = (v: number): void => {
+      this.setUpmouse(v);
+    };
+    h.onFreqChange = (v: number): void => {
+      const c: EditControl | null = this.current();
+      if (c !== null) {
+        c.freq = v;
+        this.touch();
+      }
+    };
+    h.onToggleRepeatCapture = (): void => {
+      // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
+      this.repeatCapture = !this.repeatCapture;
+      this.status = this.repeatCapture ? '点击键鼠/手柄输入按键' : '';
+    };
+    h.onResetRepeatSwitch = (): void => {
+      // 原版 sbtn_assist_clear（文案 keys_map_btn_reset「恢复默认」）：
+      // 把全局开关键清回未设置。写映射对象的 repeatSwitch，编码器读的正是这个字段。
+      this.mapping.repeatSwitch = 0;
+      this.repeatCapture = false;
+      this.touch();
+    };
+    h.onPointCount = (count: number): void => {
+      this.setPointCount(count);
+    };
   }
 
-  /** 左栏头部右侧的徽标：普通按键显示其外观（飞行落位后露出），其它控件显示对应图标 */
-  @Builder
-  cfgKeyBadge(): void {
-    if (this.current() !== null) {
-      Stack({ alignContent: Alignment.Center }) {
-        Image(this.keyImage(this.currentType()))
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Contain)
-          .draggable(false)
-        Text(this.keyName(this.currentKeyRaw()))
-          .fontSize(9)
-          .fontColor(Color.White)
-          .fontWeight(FontWeight.Bold)
-          .maxLines(1)
-      }
-      .width(40)
-      .height(40)
-      .opacity(this.flyActive && !this.flyLanded ? 0 : 1)
-      .onAreaChange((_o: Area, n: Area) => {
-        // 记录徽标中心（vp，全局坐标）——飞行动画的落点（不再写死坐标）
-        this.badgeCX = n.globalPosition.x as number + (n.width as number) / 2;
-        this.badgeCY = n.globalPosition.y as number + (n.height as number) / 2;
-      })
-    } else {
-      // 方向盘/摇杆/视角：徽标 = 该控件自己的图标（安卓面板左上角就是被移过来的控件本身）
-      Stack({ alignContent: Alignment.Center }) {
-        Circle()
-          .width(40)
-          .height(40)
-          .fill($r('app.color.editor_fill_scrim'))
-          .stroke(Color.White)
-          .strokeWidth(1)
-          .strokeDashArray([1, 2])
-        Image(this.badgeIcon())
-          .width('78%')
-          .height('78%')
-          .objectFit(ImageFit.Contain)
-          .draggable(false)
-      }
-      .width(40)
-      .height(40)
-      .onAreaChange((_o: Area, n: Area) => {
-        this.badgeCX = n.globalPosition.x as number + (n.width as number) / 2;
-        this.badgeCY = n.globalPosition.y as number + (n.height as number) / 2;
-      })
+  /**
+   * 设置面板徽标的图标类别（方向盘 / 左右摇杆 / 视角）。
+   * 读 renderTick：选中摇杆、motionId 等字段变化时徽标要重算（原 badgeIcon() 同样读它）。
+   */
+  private cfgBadgeIconKind(): number {
+    const tick: number = this.renderTick;
+    if (tick >= 0 && this.isMotionSelected()) {
+      const m: XyMotion | null = this.selMotion();
+      return m !== null && m.motionId === 1 ? EditorBadgeIcon.MOTION_LEFT : EditorBadgeIcon.MOTION_RIGHT;
     }
+    if (tick >= 0 && this.isMouseSelected()) {
+      return EditorBadgeIcon.MOUSE;
+    }
+    return EditorBadgeIcon.DIRECTION;
   }
 
   /** 点按键：按键飞到面板左上角徽标位（300ms，DragViewConfigContainer.h():307-330）后面板淡入 */
@@ -1941,7 +1630,8 @@ export struct EditorPage {
     this.panelTab = 1;
     this.touch();
     this.getUIContext().animateTo({ duration: 300 }, () => {
-      // 徽标位中心：徽标实际位置由 cfgKeyBadge 的 onAreaChange 实时采集（头部右侧，不再写死）；
+      // 徽标位中心：徽标实际位置由设置面板徽标的 onAreaChange 实时采集（view/EditorConfigPanel.ets，
+      // 经 panelHost.onBadgeArea 写回 badgeCX/badgeCY；头部右侧，不再写死）；
       // 尚未采集到时回退到左栏头部的大致位置
       this.flyX = this.badgeCX > 0 ? this.badgeCX : this.canvasW * 0.25 - 27;
       this.flyY = this.badgeCY > 0 ? this.badgeCY : 44;
@@ -1982,19 +1672,12 @@ export struct EditorPage {
   
   /**
    * 当前设置项类别（决定左栏功能项列表与说明文档）：方向盘 / 摇杆 / 视角 / 普通按键。
+   * 分支逻辑已迁至 editor/EditorConfigTable.ets 的 cfgKindBySelection（纯函数）；
    * 原版 DragViewConfigContainer.java:379-544 按 instanceof 分支：Key / Motion / Mouse / Dor。
    */
   private cfgKind(): number {
-    if (this.isDirectionSelected()) {
-      return CfgKind.DIRECTION;
-    }
-    if (this.isMotionSelected()) {
-      return CfgKind.MOTION;
-    }
-    if (this.isMouseSelected()) {
-      return CfgKind.MOUSE;
-    }
-    return CfgKind.KEY;
+    return cfgKindBySelection(this.selectedUid, this.mapping.direction !== null,
+      this.mapping.motions.length > 0, this.mapping.mouse !== null);
   }
 
   /** 左栏「功能项」列表（纯表在 editor/EditorConfigTable.ets） */
@@ -2168,17 +1851,13 @@ export struct EditorPage {
     c.points = pts;
   }
 
-  /** 类型名（原版 drag_config_state）：与功能名一致 */
-  private cfgTypeName(): string {
-    return this.cfgFuncName();
-  }
   private cfgFreq(): number {
     const c: EditControl | null = this.current();
     return c === null ? 0 : c.freq;
   }
 
   // ---- 设置面板专属控件的读写辅助（字段含义均对照安卓 KeyBean）----
-  // 三态/两态按钮已改为上面的 SegBtn 组件（@Builder 按值传参不刷新）。
+  // 三态/两态按钮已改为 view/EditorWidgets.ets 的 SegBtn 组件（@Builder 按值传参不刷新）。
 
   private currentUpmouse(): number {
     const tick: number = this.renderTick; // 建立 @State 依赖：嵌套字段变化时三态按钮重算
@@ -2264,19 +1943,6 @@ export struct EditorPage {
       return EditorPage.MOTION_SIZE_VP;
     }
     return this.clamp(2 * motion.r / this.mapping.screenMin * shortVp, 40, 240);
-  }
-
-  /** 面板徽标的图标（方向盘/摇杆/视角各用自己的图标，与画布外观一致） */
-  private badgeIcon(): Resource {
-    const tick: number = this.renderTick;
-    if (this.isMotionSelected()) {
-      const m: XyMotion | null = this.selMotion();
-      return m !== null && m.motionId === 1 ? $r('app.media.ls_mode_normal') : $r('app.media.rs_mode_normal');
-    }
-    if (this.isMouseSelected()) {
-      return $r('app.media.icon_shubiao');
-    }
-    return $r('app.media.icon_shangxiazuoyou_gao');
   }
 
   /** 选中摇杆的疾跑锁定键（0 = 未开启） */

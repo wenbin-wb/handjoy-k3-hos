@@ -48,3 +48,5 @@
 > 增量（Round 5）：子触点（分身点/蓝色松开点）收集与 `SubPoint` 类拆到 `editor/EditorSubPoints.ets`（纯数据函数 `collectSubPoints`），EditorPage 3543→3504 行；画布/配置面板/写入状态机与 #33 状态管理仍未拆。
 
 > 增量（Round 6）：截图比例校验/显示（`ratioText`/`screenRatioText`/`checkBackgroundRatio`）拆到 `editor/EditorBackground.ets`，EditorPage 3504→3446 行。
+
+> 增量（Round 9）：设置面板 `cfgPanel()` 与头部徽标 `cfgKeyBadge()` 拆到 `view/EditorConfigPanel.ets`（596 行；单个对象字面量 @Builder + Host 回调，刷新依赖经父页现算），`EditorPage` 3729→3395 行；`cfgKindBySelection` 迁至 `editor/EditorConfigTable.ets`。画布方向/视角单例与背景仍在页内。

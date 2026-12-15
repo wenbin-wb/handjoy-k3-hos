@@ -10,6 +10,7 @@
  * 说明：此处只放常量表与纯函数；selectedUid / renderTick 等渲染状态仍由 EditorPage 持有。
  */
 import { XyOp } from '../protocol/XiaoyaoCodec';
+import { EditConst } from '../protocol/EditCodec';
 
 /** 设置项类别（决定左栏功能项列表；对应原版 DragViewConfigContainer 的 instanceof 分支） */
 export class CfgKind {
@@ -185,4 +186,24 @@ export function cfgDocByKindAndSel(kind: number, sel: number): string {
     return '模拟手指操作';
   }
   return '';
+}
+
+/**
+ * 按当前选中控件判定设置面板类别（原 EditorPage.cfgKind 的纯逻辑，从页内迁出）。
+ * 对应安卓 DragViewConfigContainer.java:379-544 的 instanceof 分支：方向盘 / 摇杆 / 视角 / 普通按键。
+ * selectedUid 取值见 EditConst.UID_*；控件存在性（direction/motions/mouse 是否非空）由调用方从
+ * mapping 读取后传入，未选中对应控件时按普通按键处理。
+ */
+export function cfgKindBySelection(selectedUid: string, hasDirection: boolean, hasMotion: boolean,
+  hasMouse: boolean): number {
+  if (hasDirection && selectedUid === EditConst.UID_DIRECTION) {
+    return CfgKind.DIRECTION;
+  }
+  if (hasMotion && selectedUid === EditConst.UID_MOTION) {
+    return CfgKind.MOTION;
+  }
+  if (hasMouse && selectedUid === EditConst.UID_MOUSE) {
+    return CfgKind.MOUSE;
+  }
+  return CfgKind.KEY;
 }
