@@ -37,7 +37,16 @@ import {
   editorKeyImage,
   editorKeyName
 } from '../view/EditorKeyNode';
-import { SubPoint, collectSubPoints } from '../editor/EditorSubPoints';
+import {
+  EDITOR_MOTION_SIZE_VP,
+  EditorMotionNode,
+  EditorMotionState
+} from '../view/EditorMotionNode';
+import {
+  EditorSubPointNode,
+  EditorSubPointState
+} from '../view/EditorSubPointNode';
+import { SubPoint, SubPointCollector } from '../editor/EditorSubPoints';
 import { checkBackgroundRatio, ratioText, screenRatioText } from '../editor/EditorBackground';
 import { showToast } from '../view/Toast';
 import {
@@ -79,6 +88,24 @@ export struct EditorPage {
    */
   @State keyStates: Array<EditorKeyState> = [];
   private keyStatesByUid: Map<string, EditorKeyState> = new Map<string, EditorKeyState>();
+  /**
+   * 画布摇杆的视图状态（#33/#39）：ForEach 数据源，稳定 key = EditorMotionState.mid。
+   * mid 由 motionIdsByRef 按 XyMotion 对象引用分配（编辑期删除/重排剩余引用不变 → 稳定；
+   * 载入/预置/回读整体换新对象 → 新 id 重建）。节点见 view/EditorMotionNode.ets。
+   */
+  @State motionStates: Array<EditorMotionState> = [];
+  private motionStatesById: Map<string, EditorMotionState> = new Map<string, EditorMotionState>();
+  private motionIdsByRef: Map<XyMotion, string> = new Map<XyMotion, string>();
+  private motionSeq: number = 0;
+  /**
+   * 画布子触点的视图状态（#33/#39）：ForEach 数据源，稳定 key = EditorSubPointState.uid。
+   * uid 由 SubPointCollector 按底层 XyPoint/EditControl 对象引用分配（见 editor/EditorSubPoints.ets）；
+   * 节点见 view/EditorSubPointNode.ets。
+   */
+  @State subPointStates: Array<EditorSubPointState> = [];
+  private subPointStatesById: Map<string, EditorSubPointState> =
+    new Map<string, EditorSubPointState>();
+  private subPointCollector: SubPointCollector = new SubPointCollector();
   @State busy: boolean = false;
   /**
    * 对齐背景：游戏截图 + 不透明度。
@@ -219,7 +246,7 @@ export struct EditorPage {
   private static readonly KEY_SIZE_VP: number = EDITOR_KEY_SIZE_VP;
   private static readonly DOR_SIZE_VP: number = 55;
   private static readonly MOUSE_SIZE_VP: number = 55;
-  private static readonly MOTION_SIZE_VP: number = 60;
+  private static readonly MOTION_SIZE_VP: number = EDITOR_MOTION_SIZE_VP;
   /** 画布子触点（分身点/松开点）的直径（vp） */
   private static readonly SUB_POINT_VP: number = 24;
   // #32：设计坐标常量只在 protocol/XiaoyaoModel 保留一处，页面不再另写魔法值
@@ -666,8 +693,10 @@ export struct EditorPage {
       this.snap = this.session.snapshot();
       this.loadSavedList();
       this.consumePendingPreset();
-      // 覆盖期间可能清过按下态/面板态（如去设备测试返回）：把按键视图状态对齐当前模型与页面状态
+      // 覆盖期间可能清过按下态/面板态（如去设备测试返回）：把按键/摇杆/子触点视图状态对齐当前模型与页面状态
       this.syncKeyStates();
+      this.syncMotionStates();
+      this.syncSubPointStates();
       // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
       // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
       this.session.setConfigModeRequired(true);
@@ -778,31 +807,116 @@ export struct EditorPage {
     return c === null ? 0 : c.keyRaw;
   }
 
-  private writeSubPoint(sp: SubPoint, nx: number, ny: number): void {
-    const c: EditControl | null = EditCodec.findControl(this.mapping, sp.ctrlUid);
+  // ---------------- 画布子触点手势（由 view/EditorSubPointNode.ets 回调，按稳定 uid 查当前状态/模型） ----------------
+
+  private subPointStateOf(uid: string): EditorSubPointState | null {
+    const st: EditorSubPointState | undefined = this.subPointStatesById.get(uid);
+    return st === undefined ? null : st;
+  }
+
+  /** 按子触点视图状态定位当前母键控件；分身点下标越界/母键已删时返回 null */
+  private subPointCtrlOf(st: EditorSubPointState): EditControl | null {
+    const c: EditControl | null = EditCodec.findControl(this.mapping, st.ctrlUid);
+    if (c === null) {
+      return null;
+    }
+    if (!st.blue && (st.pointIndex < 0 || st.pointIndex >= c.points.length)) {
+      return null;
+    }
+    return c;
+  }
+
+  /** 点分身/松开点 = 打开母键的设置面板（原版 Container.c():250-253 把 Divide 转成 parent 再开面板） */
+  private onSubPointTap(uid: string): void {
+    const st: EditorSubPointState | null = this.subPointStateOf(uid);
+    if (st === null) {
+      return;
+    }
+    this.selectedUid = st.ctrlUid;
+    this.panelTab = 1;
+    this.touch();
+  }
+
+  private onSubPointPanStart(uid: string): void {
+    this.dragInProgress = true;
+    this.dragUid = uid;
+    this.dragLastOffsetX = 0;
+    this.dragLastOffsetY = 0;
+    const st: EditorSubPointState | null = this.subPointStateOf(uid);
+    if (st === null) {
+      return;
+    }
+    const c: EditControl | null = this.subPointCtrlOf(st);
     if (c === null) {
       return;
     }
-    if (sp.blue) {
-      c.endX = nx;
-      c.endY = ny;
-      return;
-    }
-    const j: number = parseInt(sp.uid.substring(sp.uid.lastIndexOf('-') + 1), 10);
-    if (j >= 0 && j < c.points.length) {
-      c.points[j].x = nx;
-      c.points[j].y = ny;
+    if (st.blue) {
+      this.dragBaseX = c.endX;
+      this.dragBaseY = c.endY;
+    } else {
+      this.dragBaseX = c.points[st.pointIndex].x;
+      this.dragBaseY = c.points[st.pointIndex].y;
     }
   }
 
-  /** 点分身点删除（DOC_OF_KEY_DIVIDE「点击分身即可删除分身」） */
-  private removeSubPoint(sp: SubPoint): void {
-    const c: EditControl | null = EditCodec.findControl(this.mapping, sp.ctrlUid);
+  private onSubPointPanUpdate(uid: string, offsetX: number, offsetY: number): void {
+    if (this.dragUid !== uid) {
+      return;
+    }
+    const st: EditorSubPointState | null = this.subPointStateOf(uid);
+    if (st === null) {
+      return;
+    }
+    const c: EditControl | null = this.subPointCtrlOf(st);
     if (c === null) {
       return;
     }
-    // 一键两击的蓝色松开点 uid 形如 `e-<uid>`（没有数字下标），删除时不能 parseInt('e-...'-suffix)
-    if (sp.blue) {
+    const nx: number = this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
+    const ny: number = this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    if (st.blue) {
+      c.endX = nx;
+      c.endY = ny;
+    } else {
+      c.points[st.pointIndex].x = nx;
+      c.points[st.pointIndex].y = ny;
+    }
+    this.dragLastOffsetX = offsetX;
+    this.dragLastOffsetY = offsetY;
+    this.touch();
+  }
+
+  private onSubPointPanCancel(uid: string): void {
+    this.dragInProgress = false;
+    this.dragUid = '';
+  }
+
+  private onSubPointPanEnd(uid: string): void {
+    this.dragInProgress = false;
+    // 拖到删除图标上删子点（原实现用闭包里的 sp.x/y；这里按稳定 uid 取当前模型/状态，语义一致且不怕重建）
+    if (this.dragUid !== uid) {
+      return;
+    }
+    const st: EditorSubPointState | null = this.subPointStateOf(uid);
+    if (st === null) {
+      return;
+    }
+    const c: EditControl | null = this.subPointCtrlOf(st);
+    if (c === null) {
+      return;
+    }
+    const x: number = st.blue ? c.endX : c.points[st.pointIndex].x;
+    const y: number = st.blue ? c.endY : c.points[st.pointIndex].y;
+    const nx: number = this.toVpX(x);
+    const ny: number = this.toVpY(y);
+    if (this.delW > 0 && nx >= this.delX && nx <= this.delX + this.delW &&
+      ny >= this.delY && ny <= this.delY + this.delH) {
+      this.removeSubPointByState(st, c);
+    }
+  }
+
+  /** 点分身点删除（DOC_OF_KEY_DIVIDE「点击分身即可删除分身」）；蓝点删除=摘掉第二触点恢复普通点击 */
+  private removeSubPointByState(st: EditorSubPointState, c: EditControl): void {
+    if (st.blue) {
       c.type = XyOp.TYPE_NORMAL;
       c.endX = 0;
       c.endY = 0;
@@ -810,7 +924,7 @@ export struct EditorPage {
       this.status = '已删除松开点，控件恢复为普通点击';
       return;
     }
-    const j: number = parseInt(sp.uid.substring(sp.uid.lastIndexOf('-') + 1), 10);
+    const j: number = st.pointIndex;
     if (j < 0 || j >= c.points.length) {
       return;
     }
@@ -1179,121 +1293,34 @@ export struct EditorPage {
       }
 
       // 摇杆（DragViewMotion：背景 r_bg + rs_mode_normal 右摇杆 / ls_mode_normal 左摇杆）
-      // 键函数里带 renderTick：touch() 只递增 renderTick，渲染若不读它就不会重绘
-      ForEach(this.mapping.motions, (motion: XyMotion, idx: number) => {
-        Stack({ alignContent: Alignment.Center }) {
-          Circle()
-            .width('100%')
-            .height('100%')
-            .fill($r('app.color.editor_fill_scrim'))
-            .stroke(Color.White)
-            .strokeWidth(1)
-            .strokeDashArray([1, 2])
-          Image(motion.motionId === 1 ? $r('app.media.ls_mode_normal') : $r('app.media.rs_mode_normal'))
-            .width('82%')
-            .height('82%')
-            .objectFit(ImageFit.Contain)
-            .draggable(false)
-        }
-        .width(this.motionSizeVpOf(motion))
-        .height(this.motionSizeVpOf(motion))
-        .position({
-          x: this.toVpX(motion.centerX) - this.motionSizeVpOf(motion) / 2,
-          y: this.toVpY(motion.centerY) - this.motionSizeVpOf(motion) / 2
+      // #33/#39：ForEach 只用稳定实例 id（st.mid），节点见 view/EditorMotionNode.ets；
+      // 位置/尺寸/图标由 syncMotionStates() 写入 @Observed 字段，其余摇杆节点不重建。
+      ForEach(this.motionStates, (st: EditorMotionState) => {
+        EditorMotionNode({
+          state: st,
+          onTapMotion: (mid: string): void => {
+            this.onMotionTap(mid);
+          },
+          onMotionPanStart: (mid: string): void => {
+            this.onMotionPanStart(mid);
+          },
+          onMotionPanUpdate: (mid: string, offsetX: number, offsetY: number): void => {
+            this.onMotionPanUpdate(mid, offsetX, offsetY);
+          },
+          onMotionPanCancel: (mid: string): void => {
+            this.onMotionPanCancel(mid);
+          },
+          onMotionPanEnd: (mid: string): void => {
+            this.onMotionPanEnd(mid);
+          },
+          onMotionPinchStart: (mid: string): void => {
+            this.onMotionPinchStart(mid);
+          },
+          onMotionPinchUpdate: (mid: string, scale: number): void => {
+            this.onMotionPinchUpdate(mid, scale);
+          }
         })
-        .accessibilityText('摇杆控件：点击编辑，拖动移动，双指缩放半径')
-        .onClick(() => {
-          // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
-          this.selectedUid = EditConst.UID_MOTION;
-          this.motionSel = idx;
-          this.panelTab = 1;
-          this.touch();
-        })
-        .gesture(
-          // 平移与双指缩放并行（同方向盘：捏合改 r，视图大小随 r）
-          GestureGroup(GestureMode.Parallel,
-            PanGesture({ fingers: 1 })
-              .onActionStart(() => {
-                this.dragInProgress = true;
-                const ms: Array<XyMotion> = this.mapping.motions;
-                if (idx < 0 || idx >= ms.length) {
-                  return;
-                }
-                this.dragUid = EditConst.UID_MOTION;
-                this.motionSel = idx;
-                this.dragBaseX = ms[idx].centerX;
-                this.dragBaseY = ms[idx].centerY;
-                this.dragLastOffsetX = 0;
-                this.dragLastOffsetY = 0;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (this.dragUid !== EditConst.UID_MOTION) {
-                  return;
-                }
-                const ms: Array<XyMotion> = this.mapping.motions;
-                if (this.motionSel < 0 || this.motionSel >= ms.length) {
-                  return;
-                }
-                this.dragLastOffsetX = event.offsetX;
-                this.dragLastOffsetY = event.offsetY;
-                ms[this.motionSel].centerX =
-                  this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-                ms[this.motionSel].centerY =
-                  this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-                this.touch();
-              })
-              .onActionCancel(() => {
-                this.dragInProgress = false;
-                this.dragUid = '';
-              })
-              .onActionEnd(() => {
-                this.dragInProgress = false;
-                // 拖到删除图标（dev_denoter）上松手 = 删除
-                if (this.dragUid !== EditConst.UID_MOTION) {
-                  return;
-                }
-                const ms: Array<XyMotion> = this.mapping.motions;
-                if (this.motionSel < 0 || this.motionSel >= ms.length) {
-                  return;
-                }
-                const cx: number = this.toVpX(ms[this.motionSel].centerX);
-                const cy: number = this.toVpY(ms[this.motionSel].centerY);
-                if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
-                  cy >= this.delY && cy <= this.delY + this.delH) {
-                  const rest: Array<XyMotion> = ms.slice(0, this.motionSel).concat(ms.slice(this.motionSel + 1));
-                  this.mapping.motions = rest;
-                  this.motionSel = 0;
-                  if (this.selectedUid === EditConst.UID_MOTION) {
-                    this.selectedUid = '';
-                    this.panelTab = 0;
-                  }
-                  this.touch();
-                  this.status = '已删除摇杆';
-                }
-              }),
-            PinchGesture({ fingers: 2 })
-              .onActionStart(() => {
-                const ms: Array<XyMotion> = this.mapping.motions;
-                // 多摇杆时必须用回调自身的 idx，不能读 this.motionSel（可能是上一次选中的另一个摇杆）
-                if (idx >= 0 && idx < ms.length) {
-                  this.motionSel = idx;
-                  this.pinchBaseR = ms[idx].r;
-                }
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                const ms: Array<XyMotion> = this.mapping.motions;
-                if (idx < 0 || idx >= ms.length) {
-                  return;
-                }
-                ms[idx].r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
-                // 同方向盘：UI 改动半径后清回显，避免编码仍写旧 rDevice（#3）
-                ms[idx].hasRDevice = false;
-                ms[idx].rDevice = 0;
-                this.touch();
-              })
-          )
-        )
-      }, (motion: XyMotion, idx: number) => `motion-${idx}-${motion.centerX}-${motion.centerY}-${motion.r}-${this.renderTick}`)
+      }, (st: EditorMotionState) => st.mid)
 
       // ---- 子触点 ----
       // 分身模式（type 8）按原版 DragViewContainer.java:1501-1527：
@@ -1301,88 +1328,28 @@ export struct EditorPage {
       //   （:1525 setVisibility(8)）；分身可拖、点击删除该分身（DOC_OF_KEY_DIVIDE）。
       // 一键两击（type 10）：主键=按下点，蓝色第二触点=松开点（官方文案「按红区松蓝区」），
       //   母键不隐藏，两个点都在。
-      ForEach(collectSubPoints(this.mapping.controls, this.renderTick), (sp: SubPoint) => {
-        Stack({ alignContent: Alignment.Center }) {
-          if (sp.blue) {
-            Circle()
-              .width('100%')
-              .height('100%')
-              .fill($r('app.color.editor_point_fill'))
-              .stroke(Color.Blue)
-              .strokeWidth(1.5)
-            Text('松')
-              .fontSize(10)
-              .fontColor(Color.White)
-              .fontWeight(FontWeight.Bold)
-          } else {
-            // 分身外观 = 专属图 single_key_mode_divide（原版 DragViewKeyDivide.a(int) 强制用它，
-            // 不是母键的图）；文字 = 母键键名（setFirstKey：getTheme().j = 母键键码）
-            Image($r('app.media.single_key_mode_divide'))
-              .width('100%')
-              .height('100%')
-              .objectFit(ImageFit.Contain)
-              .draggable(false)
-            Text(this.keyName(this.ctrlKeyByUid(sp.ctrlUid)))
-              .fontSize(10)
-              .fontColor(Color.White)
-              .fontWeight(FontWeight.Bold)
-              .maxLines(1)
-              .textAlign(TextAlign.Center)
+      // #33/#39：ForEach 只用稳定 uid（SubPointCollector 按底层对象引用分配），key 不再含坐标/renderTick；
+      // 节点见 view/EditorSubPointNode.ets，位置/标签由 syncSubPointStates() 写入 @Observed 字段。
+      ForEach(this.subPointStates, (st: EditorSubPointState) => {
+        EditorSubPointNode({
+          state: st,
+          onTapSubPoint: (uid: string): void => {
+            this.onSubPointTap(uid);
+          },
+          onSubPanStart: (uid: string): void => {
+            this.onSubPointPanStart(uid);
+          },
+          onSubPanUpdate: (uid: string, offsetX: number, offsetY: number): void => {
+            this.onSubPointPanUpdate(uid, offsetX, offsetY);
+          },
+          onSubPanCancel: (uid: string): void => {
+            this.onSubPointPanCancel(uid);
+          },
+          onSubPanEnd: (uid: string): void => {
+            this.onSubPointPanEnd(uid);
           }
-        }
-        .width(EditorPage.KEY_SIZE_VP)
-        .height(EditorPage.KEY_SIZE_VP)
-        .position({
-          x: this.toVpX(sp.x) - EditorPage.KEY_SIZE_VP / 2,
-          y: this.toVpY(sp.y) - EditorPage.KEY_SIZE_VP / 2
         })
-        .gesture(
-          PanGesture({ fingers: 1 })
-            .onActionStart(() => {
-              this.dragInProgress = true;
-              this.dragUid = sp.uid;
-              this.dragBaseX = sp.x;
-              this.dragBaseY = sp.y;
-              this.dragLastOffsetX = 0;
-              this.dragLastOffsetY = 0;
-            })
-            .onActionUpdate((event: GestureEvent) => {
-              if (this.dragUid !== sp.uid) {
-                return;
-              }
-              const nx: number = this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-              const ny: number = this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-              this.writeSubPoint(sp, nx, ny);
-              this.touch();
-            })
-            .onActionCancel(() => {
-              this.dragInProgress = false;
-              this.dragUid = '';
-            })
-            .onActionEnd(() => {
-              this.dragInProgress = false;
-              // 拖到删除图标上删子点
-              if (this.dragUid !== sp.uid) {
-                return;
-              }
-              const nx: number = this.toVpX(sp.x);
-              const ny: number = this.toVpY(sp.y);
-              if (this.delW > 0 && nx >= this.delX && nx <= this.delX + this.delW &&
-                ny >= this.delY && ny <= this.delY + this.delH) {
-                this.removeSubPoint(sp);
-              }
-            })
-        )
-        .accessibilityText(sp.blue ? '松开点：拖动移动，拖到删除图标删除' : '分身触点：拖动移动，拖到删除图标删除')
-        .onClick(() => {
-          // 点击分身 = 打开母键的设置面板（原版 Container.c():250-253 把 Divide 转成 parent 再开面板；
-          // DragViewKeyDivide 没有覆盖单击）。分身删除只有拖到删除图标一种方式。
-          // 面板文案「点击分身即可删除分身」描述的是游戏里的分身概念，不是编辑操作。
-          this.selectedUid = sp.ctrlUid;
-          this.panelTab = 1;
-          this.touch();
-        })
-      }, (sp: SubPoint) => `${sp.uid}-${sp.x}-${sp.y}-${this.renderTick}`)
+      }, (st: EditorSubPointState) => st.uid)
 
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
       if (this.renderTick >= 0 && this.mapping.mouse !== null) {
@@ -1497,8 +1464,10 @@ export struct EditorPage {
       this.canvasH = Number(newArea.height);
       // #39：记录画布全局原点，删除区（工具栏全局坐标）与控件（画布局部坐标）统一换算
       this.recordCanvasOrigin(newArea);
-      // 画布尺寸变化后按键的 vp 坐标要重算（设计坐标 → vp 换算在父页，子组件只读 vpX/vpY）
+      // 画布尺寸变化后按键/摇杆/子触点的 vp 坐标要重算（换算在父页，子组件只读 vpX/vpY）
       this.syncKeyStates();
+      this.syncMotionStates();
+      this.syncSubPointStates();
     })
   }
 
@@ -2288,12 +2257,8 @@ export struct EditorPage {
     return this.clamp(2 * d.r / this.mapping.screenMin * shortVp, 40, 240);
   }
 
-  /** 摇杆尺寸（按 ForEach 条目自己的 r 取；键函数带 renderTick，条目会整体重建） */
+  /** 摇杆尺寸（按摇杆自己的 r 取；由 syncMotionStates() 调用，结果写入 EditorMotionState.sizeVp） */
   private motionSizeVpOf(motion: XyMotion): number {
-    const tick: number = this.renderTick;
-    if (tick < 0) {
-      return EditorPage.MOTION_SIZE_VP;
-    }
     const shortVp: number = Math.min(this.canvasW, this.canvasH);
     if (motion.r <= 0 || this.mapping.screenMin <= 0 || shortVp <= 0) {
       return EditorPage.MOTION_SIZE_VP;
@@ -2468,6 +2433,8 @@ export struct EditorPage {
   private touch(): void {
     this.renderTick++;
     this.syncKeyStates();
+    this.syncMotionStates();
+    this.syncSubPointStates();
   }
 
   /**
@@ -2543,6 +2510,127 @@ export struct EditorPage {
     }
   }
 
+  /**
+   * 把 mapping.motions 同步到画布摇杆的 @Observed 视图状态（#33/#39）。
+   * - mid 按 XyMotion 对象引用分配（motionIdsByRef）：删除/重排后剩余对象引用不变 → mid 不变，
+   *   ForEach 按稳定键只做增删/移动，不重建其它摇杆节点；载入/预置/回读整体换新对象 → 新 mid 重建；
+   * - 位置/尺寸/图标只在字段变化时写 @Observed 属性；数组仅在元素或顺序变化时替换。
+   */
+  private syncMotionStates(): void {
+    const motions: Array<XyMotion> = this.mapping.motions;
+    const next: Array<EditorMotionState> = [];
+    const idsByRef: Map<XyMotion, string> = new Map<XyMotion, string>();
+    for (let i = 0; i < motions.length; i++) {
+      const m: XyMotion = motions[i];
+      let mid: string | undefined = this.motionIdsByRef.get(m);
+      if (mid === undefined) {
+        this.motionSeq++;
+        mid = 'mt-' + this.motionSeq;
+      }
+      idsByRef.set(m, mid);
+      let st: EditorMotionState | undefined = this.motionStatesById.get(mid);
+      if (st === undefined) {
+        st = new EditorMotionState();
+        st.mid = mid;
+        this.motionStatesById.set(mid, st);
+      }
+      next.push(st);
+      const vpX: number = this.toVpX(m.centerX);
+      const vpY: number = this.toVpY(m.centerY);
+      const sizeVp: number = this.motionSizeVpOf(m);
+      if (st.motionId !== m.motionId) {
+        st.motionId = m.motionId;
+      }
+      if (st.vpX !== vpX) {
+        st.vpX = vpX;
+      }
+      if (st.vpY !== vpY) {
+        st.vpY = vpY;
+      }
+      if (st.sizeVp !== sizeVp) {
+        st.sizeVp = sizeVp;
+      }
+    }
+    // 只保留当前仍在画布上的摇杆引用 → mid 映射，避免已删对象长期占用 Map
+    this.motionIdsByRef = idsByRef;
+    if (this.motionStatesById.size !== next.length) {
+      const alive: Map<string, EditorMotionState> = new Map<string, EditorMotionState>();
+      for (let i = 0; i < next.length; i++) {
+        alive.set(next[i].mid, next[i]);
+      }
+      this.motionStatesById = alive;
+    }
+    // 元素与顺序都一致时不替换 @State 数组：拖拽/缩放期间 ForEach 数据源不变
+    let same: boolean = this.motionStates.length === next.length;
+    for (let i = 0; same && i < next.length; i++) {
+      if (this.motionStates[i] !== next[i]) {
+        same = false;
+      }
+    }
+    if (!same) {
+      this.motionStates = next;
+    }
+  }
+
+  /**
+   * 把子触点描述同步到画布 @Observed 视图状态（#33/#39）。
+   * 稳定 uid 由 SubPointCollector 按底层 XyPoint/EditControl 对象引用分配：删中间分身、改分身数量时
+   * 剩余点对象引用不变 → uid 不变（ForEach 不重建）；位置/标签/当前 points 下标只在变化时写
+   * @Observed 字段；数组仅在增删/顺序变化时替换。
+   */
+  private syncSubPointStates(): void {
+    const refs: Array<SubPoint> = this.subPointCollector.collect(this.mapping.controls);
+    const next: Array<EditorSubPointState> = [];
+    for (let i = 0; i < refs.length; i++) {
+      const sp: SubPoint = refs[i];
+      let st: EditorSubPointState | undefined = this.subPointStatesById.get(sp.uid);
+      if (st === undefined) {
+        st = new EditorSubPointState();
+        st.uid = sp.uid;
+        this.subPointStatesById.set(sp.uid, st);
+      }
+      next.push(st);
+      const vpX: number = this.toVpX(sp.x);
+      const vpY: number = this.toVpY(sp.y);
+      // 分身文字 = 母键键名（蓝点固定显示「松」，不需要 label）；母键改键名时这里同步刷新
+      const label: string = sp.blue ? '' : this.keyName(this.ctrlKeyByUid(sp.ctrlUid));
+      if (st.ctrlUid !== sp.ctrlUid) {
+        st.ctrlUid = sp.ctrlUid;
+      }
+      if (st.blue !== sp.blue) {
+        st.blue = sp.blue;
+      }
+      if (st.pointIndex !== sp.pointIndex) {
+        st.pointIndex = sp.pointIndex;
+      }
+      if (st.label !== label) {
+        st.label = label;
+      }
+      if (st.vpX !== vpX) {
+        st.vpX = vpX;
+      }
+      if (st.vpY !== vpY) {
+        st.vpY = vpY;
+      }
+    }
+    if (this.subPointStatesById.size !== next.length) {
+      const alive: Map<string, EditorSubPointState> = new Map<string, EditorSubPointState>();
+      for (let i = 0; i < next.length; i++) {
+        alive.set(next[i].uid, next[i]);
+      }
+      this.subPointStatesById = alive;
+    }
+    let same: boolean = this.subPointStates.length === next.length;
+    for (let i = 0; same && i < next.length; i++) {
+      if (this.subPointStates[i] !== next[i]) {
+        same = false;
+      }
+    }
+    if (!same) {
+      this.subPointStates = next;
+    }
+  }
+
   // ---------------- 画布普通按键手势（由 view/EditorKeyNode.ets 回调，按 uid 查当前模型） ----------------
 
   /** 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角） */
@@ -2603,6 +2691,120 @@ export struct EditorPage {
         this.status = '已删除「' + removedName + '」';
       }
     }
+  }
+
+  // ---------------- 画布摇杆手势（由 view/EditorMotionNode.ets 回调，按稳定 mid 查当前模型） ----------------
+
+  /** mid → 当前 mapping.motions 下标；找不到返回 -1（载入/删除后旧节点回调自动失效） */
+  private motionIndexById(mid: string): number {
+    const ms: Array<XyMotion> = this.mapping.motions;
+    for (let i = 0; i < ms.length; i++) {
+      if (this.motionIdsByRef.get(ms[i]) === mid) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private onMotionTap(mid: string): void {
+    const idx: number = this.motionIndexById(mid);
+    if (idx < 0) {
+      return;
+    }
+    // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
+    this.selectedUid = EditConst.UID_MOTION;
+    this.motionSel = idx;
+    this.panelTab = 1;
+    this.touch();
+  }
+
+  private onMotionPanStart(mid: string): void {
+    this.dragInProgress = true;
+    const idx: number = this.motionIndexById(mid);
+    if (idx < 0) {
+      return;
+    }
+    const ms: Array<XyMotion> = this.mapping.motions;
+    this.dragUid = mid;
+    this.motionSel = idx;
+    this.dragBaseX = ms[idx].centerX;
+    this.dragBaseY = ms[idx].centerY;
+    this.dragLastOffsetX = 0;
+    this.dragLastOffsetY = 0;
+  }
+
+  private onMotionPanUpdate(mid: string, offsetX: number, offsetY: number): void {
+    if (this.dragUid !== mid) {
+      return;
+    }
+    const idx: number = this.motionIndexById(mid);
+    if (idx < 0) {
+      return;
+    }
+    const ms: Array<XyMotion> = this.mapping.motions;
+    this.dragLastOffsetX = offsetX;
+    this.dragLastOffsetY = offsetY;
+    ms[idx].centerX =
+      this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
+    ms[idx].centerY =
+      this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    this.touch();
+  }
+
+  private onMotionPanCancel(mid: string): void {
+    this.dragInProgress = false;
+    this.dragUid = '';
+  }
+
+  private onMotionPanEnd(mid: string): void {
+    this.dragInProgress = false;
+    // 拖到删除图标（dev_denoter）上松手 = 删除
+    if (this.dragUid !== mid) {
+      return;
+    }
+    const idx: number = this.motionIndexById(mid);
+    if (idx < 0) {
+      return;
+    }
+    const ms: Array<XyMotion> = this.mapping.motions;
+    const cx: number = this.toVpX(ms[idx].centerX);
+    const cy: number = this.toVpY(ms[idx].centerY);
+    if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+      cy >= this.delY && cy <= this.delY + this.delH) {
+      const rest: Array<XyMotion> = ms.slice(0, idx).concat(ms.slice(idx + 1));
+      this.mapping.motions = rest;
+      this.motionSel = 0;
+      if (this.selectedUid === EditConst.UID_MOTION) {
+        this.selectedUid = '';
+        this.panelTab = 0;
+      }
+      this.touch();
+      this.status = '已删除摇杆';
+    }
+  }
+
+  private onMotionPinchStart(mid: string): void {
+    const idx: number = this.motionIndexById(mid);
+    if (idx < 0) {
+      return;
+    }
+    const ms: Array<XyMotion> = this.mapping.motions;
+    // 多摇杆时必须用回调自身对应的 mid 查当前下标，不能读 this.motionSel（可能是上一次选中的另一个摇杆）
+    this.motionSel = idx;
+    this.pinchBaseR = ms[idx].r;
+  }
+
+  private onMotionPinchUpdate(mid: string, scale: number): void {
+    const idx: number = this.motionIndexById(mid);
+    if (idx < 0) {
+      return;
+    }
+    const ms: Array<XyMotion> = this.mapping.motions;
+    ms[idx].r = this.clamp(this.pinchBaseR * scale, 40, 600);
+    // 同方向盘：UI 改动半径后清回显，避免编码仍写旧 rDevice（#3）
+    ms[idx].hasRDevice = false;
+    ms[idx].rDevice = 0;
+    this.touch();
   }
 
   private current(): EditControl | null {
