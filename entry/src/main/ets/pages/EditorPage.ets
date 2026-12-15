@@ -31,6 +31,7 @@ import { SegBtn, DirKeyCell } from '../view/EditorWidgets';
 import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
 import { EditorToolbar, EditorToolbarCallbacks } from '../view/EditorToolbar';
+import { SubPoint, collectSubPoints } from '../editor/EditorSubPoints';
 import { showToast } from '../view/Toast';
 import {
   CfgItem,
@@ -41,24 +42,6 @@ import {
   cfgSelIndexByKind
 } from '../editor/EditorConfigTable';
 
-/** 画布上的子触点：分身模式的分身点 / 一键两击的「松开点」（蓝） */
-class SubPoint {
-  uid: string = '';
-  ctrlUid: string = '';
-  blue: boolean = false;
-  idx: number = 0;
-  x: number = 0;
-  y: number = 0;
-
-  constructor(uid: string, ctrlUid: string, blue: boolean, idx: number, x: number, y: number) {
-    this.uid = uid;
-    this.ctrlUid = ctrlUid;
-    this.blue = blue;
-    this.idx = idx;
-    this.x = x;
-    this.y = y;
-  }
-}
 
 @Component
 export struct EditorPage {
@@ -832,28 +815,6 @@ export struct EditorPage {
     };
   }
 
-  /** 子触点扁平视图：分身点（type 8 的 points）+ 一键两击的松开点（type 10 的 endX/endY，蓝）。
-   *  读 renderTick：points/endX 的修改不被 ArkUI 观察。 */
-  private subPoints(): Array<SubPoint> {
-    const tick: number = this.renderTick;
-    const out: Array<SubPoint> = [];
-    if (tick < 0) {
-      return out;
-    }
-    const cs: Array<EditControl> = this.mapping.controls;
-    for (let i = 0; i < cs.length; i++) {
-      const c: EditControl = cs[i];
-      if (c.type === 8) {
-        for (let j = 0; j < c.points.length; j++) {
-          out.push(new SubPoint('p-' + c.uid + '-' + j, c.uid, false, j + 1, c.points[j].x, c.points[j].y));
-        }
-      } else if (c.type === 10 && c.endX > 0) {
-        out.push(new SubPoint('e-' + c.uid, c.uid, true, 2, c.endX, c.endY));
-      }
-    }
-    return out;
-  }
-
   /** 分身渲染用：按 uid 取键名 */
   private ctrlKeyByUid(uid: string): number {
     const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
@@ -1383,7 +1344,7 @@ export struct EditorPage {
       //   （:1525 setVisibility(8)）；分身可拖、点击删除该分身（DOC_OF_KEY_DIVIDE）。
       // 一键两击（type 10）：主键=按下点，蓝色第二触点=松开点（官方文案「按红区松蓝区」），
       //   母键不隐藏，两个点都在。
-      ForEach(this.subPoints(), (sp: SubPoint) => {
+      ForEach(collectSubPoints(this.mapping.controls, this.renderTick), (sp: SubPoint) => {
         Stack({ alignContent: Alignment.Center }) {
           if (sp.blue) {
             Circle()
