@@ -148,13 +148,23 @@ export class HjBleCentral {
   /** 扫描自动停止定时器 */
   private scanTimer: number = -1;
   /**
-   * 本轮扫描「空中发现的 HandJoy 设备」数量（不含扫描前合并进来的已配对设备）。
-   * 原版「没有搜索到设备」判定用的是适配器里过滤后的 HJ 设备数
+   * 本轮扫描结果中的 HandJoy 设备数（含 mergePairedDevices 并入的已配对设备）。
+   * 原版「没有搜索到设备」判定用的是适配器里的 HJ 设备数
    * （common/a.java:42 仅收 HjDeviceName 命中的设备，:51 返回该数；
-   * ConnectQuestionActivity:110-117/285-293 用它决定是否显示排查建议），
-   * 因此不能拿 scanMap.size 当口径（那会把耳机等非 HJ 设备和已配对设备都算进来）。
+   * ConnectQuestionActivity:110-117/285-293 用它决定是否显示排查建议）。
+   * 口径必须与**用户实际看到的列表**一致：键盘以 HID 身份连过之后就扫不到，
+   * 只能靠已配对列表列出（真机实测该情况），若只数「空中发现的」会出现
+   * 「列表里有键盘、却提示没有搜索到设备」的自相矛盾。
    */
-  private airHjHit: number = 0;
+  private hjHitCount(): number {
+    let n: number = 0;
+    this.scanMap.forEach((v: HjScanItem) => {
+      if (v.isHj) {
+        n++;
+      }
+    });
+    return n;
+  }
   /** GATT 连接超时定时器 */
   private connectTimer: number = -1;
   /** 初始化超时定时器 */
@@ -241,14 +251,13 @@ export class HjBleCentral {
       ble.startBLEScan(HjBleCentral.buildScanFilters(), HjBleCentral.buildScanOptions());
       this.scanning = true;
       this.scanMap.clear();
-      this.airHjHit = 0;
       this.emitState('正在扫描附近的 BLE 设备…');
       this.mergePairedDevices();
       // 到点自动停（原版 8 秒），停后由上层展示「没有搜索到设备」空态
       this.clearScanTimer();
       this.scanTimer = setTimeout(() => {
         this.scanTimer = -1;
-        const hit: number = this.airHjHit;
+        const hit: number = this.hjHitCount();
         this.stopScan();
         this.emitState(hit > 0 ? `扫描结束，发现 ${hit} 个键盘` : '扫描结束，没有搜索到设备');
         this.hooks.onScanFinished(hit);
@@ -303,7 +312,7 @@ export class HjBleCentral {
     this.offScanListener();
     this.scanning = false;
     if (reportResult) {
-      const hit: number = this.airHjHit;
+      const hit: number = this.hjHitCount();
       this.emitState(hit > 0 ? `已停止扫描，发现 ${hit} 个键盘` : '已停止扫描，没有搜索到设备');
       this.hooks.onScanFinished(hit);
     }
@@ -362,28 +371,27 @@ export class HjBleCentral {
       const model: HjModelInfo = HjDeviceName.toModel(name);
       item.isHj = model.type !== -1;
       item.model = item.isHj ? model.label : '';
-      const known: boolean = this.scanMap.has(r.deviceId);
       this.scanMap.set(r.deviceId, item);
-      // 只对「本轮空中首次发现的 HJ 设备」计数（同设备重复上报不重复计）
-      if (item.isHj && !known) {
-        this.airHjHit++;
-      }
     }
     this.publishScanList();
   }
 
   /** 汇总扫描表并通知上层（HandJoy 设备优先，其后按信号强度） */
+  /**
+   * 通知上层扫描结果。**只推送 HandJoy 设备**：原版扫描适配器仅收录判定为 HandJoy 的
+   * 设备（com/handjoy/utman/common/a.java:42 `hjdevice.a.f(name)` 才 add，:51 返回该数），
+   * 否则附近几十个耳机/手环会淹掉键盘，且「没有搜索到设备」永远不成立
+   * （真机实测：不过滤时一次扫到 46 个设备，其中只有 1 个是 K3）。
+   * 已配对但不在空口的 HJ 设备由 mergePairedDevices 并入 scanMap 后同样在这里输出。
+   */
   private publishScanList(): void {
     const list: Array<HjScanItem> = [];
     this.scanMap.forEach((v: HjScanItem) => {
-      list.push(v);
-    });
-    list.sort((a: HjScanItem, b: HjScanItem) => {
-      if (a.isHj !== b.isHj) {
-        return a.isHj ? -1 : 1;
+      if (v.isHj) {
+        list.push(v);
       }
-      return b.rssi - a.rssi;
     });
+    list.sort((a: HjScanItem, b: HjScanItem) => b.rssi - a.rssi);
     this.hooks.onScan(list);
   }
 

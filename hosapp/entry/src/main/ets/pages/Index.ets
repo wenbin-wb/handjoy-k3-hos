@@ -160,9 +160,9 @@ struct Index {
             this.connectCard()
           }
           // 扫描结果（安卓主界面主体就是设备列表）。
-          // 注意必须把「扫完了但一个都没找到」也算进渲染条件，否则 scanCard 内部的
-          // 无结果空态（scanItems.length === 0）永远不会被求值——复核指出的高危死代码。
-          if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit === 0)) {
+          // 渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况，否则空态永不求值
+          // （复核高危项）。列表此时只含 HandJoy 设备（HjBleCentral.publishScanList 已过滤）。
+          if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0)) {
             this.scanCard()
           }
           // 已连接：设备 + 大入口「键位设置」+ 次级入口（安卓连接后即进键位设置）
@@ -385,7 +385,7 @@ struct Index {
 
   @Builder
   scanCard(): void {
-    SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个` }) {
+    SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个键盘` }) {
       Column({ space: 8 }) {
         ForEach(this.scanItems, (item: HjScanItem) => {
           Row({ space: 10 }) {
@@ -419,7 +419,10 @@ struct Index {
 
         // 无结果空态（原版 ConnectQuestionActivity 状态 E）：
         // 标题「没有搜索到设备」+「有可能出现的问题：」+ 5 条排查建议（conqaty_fail_desc 原文）
-        if (!this.snap.scanning && this.scanItems.length === 0 && this.snap.scanHit === 0) {
+        // 判定口径 = 用户实际看到的列表是否为空（列表已只含 HandJoy 设备）。
+        // 不要用 scanHit：真机实测「键盘以 HID 连过 → 扫不到、只能靠已配对列出」时，
+        // 会出现列表有键盘却提示「没有搜索到设备」的自相矛盾。
+        if (!this.snap.scanning && this.scanItems.length === 0 && this.snap.scanHit >= 0) {
           Column({ space: 6 }) {
             Text('没有搜索到设备')
               .fontSize(14)
