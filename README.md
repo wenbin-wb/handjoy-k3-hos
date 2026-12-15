@@ -62,7 +62,7 @@
 hdc install dist\entry-default-signed.hap
 
 # 2) 或从源码构建
-cd hosapp
+cd .
 devecocli build            # 产物 entry/build/default/outputs/default/entry-default-signed.hap
 devecocli run --device <serial>
 ```

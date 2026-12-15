@@ -38,7 +38,7 @@ devecocli --version              # 期望 1.3.x
 
 # 2) 首次配置签名（每台机器各自生成，仓库里不含任何凭据）
 devecocli auth login
-cd hosapp
+cd .
 devecocli signature generate --product default
 
 # 3) 构建 + 安装到真机
@@ -46,12 +46,12 @@ devecocli build
 devecocli run --device <真机序列号>     # devecocli device list 查看
 ```
 
-> 仓库里的 `hosapp/build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）。
+> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）。
 > 若 `devecocli build` 报签名相关错误，先执行上面第 2 步。
 >
 > 生成签名后该文件会被本地修改。想让 `git status` 保持干净，可执行：
 > ```powershell
-> git update-index --skip-worktree hosapp/build-profile.json5
+> git update-index --skip-worktree build-profile.json5
 > ```
 > （`dist/` 也未入库：包是用旧机器证书签的，换机必须重签。）
 
@@ -61,7 +61,7 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 | 路径 | 内容 |
 |---|---|
-| `hosapp/` | 鸿蒙应用（ArkTS / Stage 模型 / API 26）。入口 `entry/src/main/ets/pages/Index.ets` |
+| **仓库根即 DevEco 工程**（ArkTS / Stage 模型 / API 26）：`entry/`、`AppScope/`、`hvigor/`、`build-profile.json5` 等直接位于根目录；`docs/`、`re/`、`tools/` 与之平级。入口 `entry/src/main/ets/pages/Index.ets` |
 | `docs/01-ble-protocol.md` | BLE 设备协议（0x67 帧、22 上行命令、9 下行命令、键值体系） |
 | `docs/02-touch-injection-protocol.md` | 原版手机侧注入链路（Android 专有，参考用） |
 | `docs/03-mapping-model.md` | 映射数据模型（`.d` JSON schema、控件类型、引擎） |
@@ -225,7 +225,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 ## 7. 代码地图（改代码从这里进）
 
 ```
-hosapp/entry/src/main/ets/
+entry/src/main/ets/
 ├── protocol/
 │   ├── HjProtocol.ets        # 0x67 帧 + 22 条命令解析
 │   ├── XiaoyaoModel.ets      # 逍遥模式数据模型

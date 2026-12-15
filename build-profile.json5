@@ -1,0 +1,56 @@
+{
+  app: {
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          certpath: 'C:\\Users\\wenbi\\.ohos\\config\\default_hosapp_jjHFCMSn91qYow0stOw3jF4zngeEgZ9qqfDWT48yT1U=.cer',
+          keyAlias: 'debugKey',
+          keyPassword: '0000001b11d6eec6f9f93aef184da06c56225780e87bf1a53606a27e6e37efc5c759b945fbc6bd883dd3cb',
+          profile: 'C:\\Users\\wenbi\\.ohos\\config\\default_hosapp_jjHFCMSn91qYow0stOw3jF4zngeEgZ9qqfDWT48yT1U=.p7b',
+          signAlg: 'SHA256withECDSA',
+          storeFile: 'C:\\Users\\wenbi\\.ohos\\config\\default_hosapp_jjHFCMSn91qYow0stOw3jF4zngeEgZ9qqfDWT48yT1U=.p12',
+          storePassword: '0000001b11d6eec6f9f93aef184da06c56225780e87bf1a53606a27e6e37efc5c759b945fbc6bd883dd3cb',
+        },
+      },
+    ],
+    products: [
+      {
+        name: 'default',
+        signingConfig: 'default',
+        targetSdkVersion: '26.0.0',
+        compatibleSdkVersion: '26.0.0',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: true,
+          },
+        },
+      },
+    ],
+    buildModeSet: [
+      {
+        name: 'debug',
+      },
+      {
+        name: 'release',
+      },
+    ],
+  },
+  modules: [
+    {
+      name: 'entry',
+      srcPath: './entry',
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+  ],
+}

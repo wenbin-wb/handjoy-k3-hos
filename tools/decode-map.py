@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 把键盘里那套 225 字节映射解出来，按坐标换算画到游戏截图上，肉眼核对是否重合。
-解码逻辑逐行移植自 hosapp/entry/src/main/ets/protocol/XiaoyaoCodec.ets（decode 系列）。
+解码逻辑逐行移植自 entry/src/main/ets/protocol/XiaoyaoCodec.ets（decode 系列）。
 自校验：必须消费完 184 字节指令流、得到 22 个按键、类型分布为 type20x1/type1x17/type8x1/type13x1/type17x2。
 """
 import sys, os

@@ -31,7 +31,7 @@
 /tools/*.jar
 
 # 本机签名配置（含绝对路径与 DevEco 加密口令）；仓库内保留无签名版本
-/hosapp/build-profile.local.json5
+/build-profile.local.json5
 
 # 构建产物（用本机证书签的，换机需重签）
 /dist/

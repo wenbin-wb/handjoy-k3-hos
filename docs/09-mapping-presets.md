@@ -1,6 +1,6 @@
 # 键位映射预设：数据层 + 内置预设（实现说明）
 
-> 目标：在鸿蒙工程 `hosapp` 里实现「键位映射预设」的**纯逻辑 + 资源**数据层，供 UI 直接调用。
+> 目标：在鸿蒙工程 仓库根 里实现「键位映射预设」的**纯逻辑 + 资源**数据层，供 UI 直接调用。
 > 上游规格：`docs/03-mapping-model.md`（映射 JSON schema 与引擎逆向）。本文只讲**已实现的数据层**，不重复引擎细节。
 > 样本来源：`re/apk/assets/touchdata/<包名>/default.d`（28 个游戏目录、111 行出厂预设，逐字节校验过）。
 > 文档日期：2026-12-12。
@@ -15,7 +15,7 @@
 | 内置预设 | **5 个**（pubgm / hyxd / cf / zjz / lx12），共 84 个键位，`keyCode`/`type`/`x`/`y`/`endX`/`endY` 与源文件**逐项一致** |
 | 无损度 | 对真实 `.d` 行做到**解析 → 序列化逐字节还原**（`direction`/`mouse`/`endX` 哨兵/未知字段全部保留） |
 | 自检 | 20 条断言（`runPresetSelfTest()`）+ 可选 `runPresetLibrarySelfTest(rm)`；用 tsc+Node 跑**工程源码本身**实测 **20/20、11/11 全通过**（§7.1） |
-| 构建 | `cd hosapp; devecocli build` **通过**（exit 0，详见 §9） |
+| 构建 | `cd .; devecocli build` **通过**（exit 0，详见 §9） |
 | 注意 | `PresetSelfTest.ets` / `PresetLibrary.ets` 当前未被页面 import，常规构建不会编译它们（见 §7.1 提醒） |
 
 ---
@@ -23,13 +23,13 @@
 ## 1. 目录结构与交付边界
 
 ```
-hosapp/entry/src/main/ets/mapping/
+entry/src/main/ets/mapping/
   MappingTypes.ets     数据模型（MappingKey / MappingPreset / PresetParseResult）+ 取值域常量 + 控件类型枚举
   PresetCodec.ets      `.d` 文本 <-> MappingPreset <-> JSON 的解析/校验/回写
   PresetLibrary.ets    rawfile 内置预设的枚举与加载（resourceManager 显式传入）
   PresetSelfTest.ets   断言集（runPresetSelfTest / runPresetLibrarySelfTest）
 
-hosapp/entry/src/main/resources/rawfile/presets/
+entry/src/main/resources/rawfile/presets/
   pubgm.json  hyxd.json  cf.json  zjz.json  lx12.json
 
 docs/09-mapping-presets.md   本文
@@ -179,7 +179,7 @@ type 分布: {1: 76, 13: 3, 10: 5} | x 216 .. 5643 | y 72 .. 3087
 2. 选目标行：行首三段 = `<device>/<ratio>/<title>`（同一 `.d` 里有多行，见 docs/03 §2.9）。
 3. 取该行第 4 段 JSON 的 `keys[]`，按 §4 的转换规则生成
    `{"game":"<包名>","device":<型号>,"ratio":"<比例>","title":"<标题>","keys":[...]}`。
-4. 存为 `hosapp/entry/src/main/resources/rawfile/presets/<别名>.json`（UTF-8 无 BOM，LF）。
+4. 存为 `entry/src/main/resources/rawfile/presets/<别名>.json`（UTF-8 无 BOM，LF）。
 5. 若别名不在 `PresetLibrary.FALLBACK` 里也没关系——`listBuiltin` 走 `getRawFileListSync` 自动发现；**只有**目录读不到时才用 FALLBACK，此时需同步该清单。
 6. 重新 `devecocli build`，跑 `runPresetLibrarySelfTest(rm)` 验证。
 
@@ -303,7 +303,7 @@ docs/03 §2.1 写「行尾 `\r\n`」。**实测出厂资产全部是 LF 行尾�
 ### 9.1 命令
 
 ```powershell
-cd D:\Users\Administrator\DevecostudioProjects\zhiwan\hosapp
+cd D:\Users\Administrator\DevecostudioProjects\zhiwan\工程根
 devecocli build
 ```
 
@@ -332,7 +332,7 @@ devecocli build
 
 ### 9.4 结论
 
-- **`cd hosapp; devecocli build` 通过**（exit code 0）。
+- **`cd .; devecocli build` 通过**（exit code 0）。
 - 真实工程里 `pages/PresetPage.ets` 已经 `import { PresetCodec } from '../mapping/PresetCodec'` 并使用了 `parseFileText` / `parseJsonString` / `serialize` / `keyDisplayName` / `result.warnings` / `MappingConst.VIRTUAL_WIDTH`，本次构建把它一并编译通过——**数据层与现有 UI 的真实集成点已联编验证**。
 - 关键报错记录：唯一遇到的构建错误是 §9.2 第 1 行的 `$color:start_window_background` 未定义（并行任务随后补齐 `color.json` 后消失），**不是本层引入**；本层 4 个文件在真实工程与探针构建中均未产生编译错误或告警。
 - **遗留动作（交给 UI 侧）**：把 `runPresetSelfTest()` 接进「自检」页（`pages/DiagnosePage.ets`），即可让 `PresetSelfTest.ets` 进入常规编译链路；接入后建议跑一次 `devecocli build` 确认。

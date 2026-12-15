@@ -499,7 +499,7 @@ hilog: xy/回读槽位 2：仅 0 字节，不足 11，视为无效
 ```powershell
 # 1) 环境
 devecocli auth login
-cd hosapp
+# 在仓库根（= DevEco 工程根）直接执行
 devecocli signature generate --product default   # 必须连着真机（登记 UDID）
 devecocli build
 devecocli device list

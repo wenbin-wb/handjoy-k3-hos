@@ -1,6 +1,7 @@
 # 鸿蒙应用规范落地清单（v2.0 实际采用）
 
-- 适用工程：`hosapp`（ArkTS / Stage 模型 / API 26 / HarmonyOS 7.0）
+- 适用工程：**仓库根即 DevEco 工程根**（ArkTS / Stage 模型 / API 26 / HarmonyOS 7.0）；
+  `docs/`、`re/`、`tools/` 与 `entry/`、`AppScope/` 平级放在同一工程目录下
 - 目标形态：phone（手机）、tablet（平板）、2in1（PC 形态）/ foldable，一套代码自适应
 - 证据口径：**API 名称与版本以本机 SDK 声明文件为准**（`D:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\ets\...`，可逐行复核）；官方指南链接作为背景说明，访问日期 2026-12-12。
 
