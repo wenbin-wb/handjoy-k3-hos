@@ -578,7 +578,7 @@ hdc file recv /data/app/el2/100/base/com.zhiwan.handjoykit/haps/entry/preference
 | R-1 | **Critical** | 「保存到 M 空间」实际写 `0x2102`（A），会**覆盖 A 空间**；写后校验又读 `0x2103` 必然报错 | ✅ **已修**：三处写入入口全部拦截 + 按钮禁用（§7.3） |
 | R-2 | Major | §5.2 电量引证错误（`z1/ada.java` 是 HSProStrategy，`:37` 非电量） | ✅ **已更正**（§5.2 重写，改用 `hjdevice/d.java:435/462`） |
 | R-3 | Major | §5.3/§9.3「`0x2001` 仅用于回读选槽」不实：原版回读**不写 2001**，只写过字节 `0` | ✅ **已更正**，并据此修正读路径（§4.5） |
-| R-4 | Major | `16-home-plain.png` 是锁屏、`17-device-plain.png` 是首页、`20-selftest` 无 42/42 计数 | ✅ **已如实标注**（§11.1），待补拍 |
+| R-4 | Major | `16-home-plain.png` 是锁屏、`17-device-plain.png` 是首页、`20-selftest` 无 42/42 计数 | ✅ **已如实标注**（§11.1）；其中 `16-home-plain.png` **从未入库**，`17/20` 已被 `72-real-home.png`、`77-selftest-summary.png` 取代 |
 | R-5 | Major | §6.6「原版逐通道开通知」夸大（V2 仅 `0xFFF3` 一个） | ✅ **已更正** |
 | R-6 | Major | 诊断日志被 `.gitignore` 的 `*.log` 排除，提交后证据缺失 | ✅ **已改** `.txt` 并验证不再被忽略 |
 | R-7 | Major | 「基线 9 条 warning」未核实 | ✅ **已标注未核实** |

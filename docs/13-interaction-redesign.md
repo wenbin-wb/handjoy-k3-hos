@@ -484,3 +484,36 @@ K3 上不出现的项（源码条件不成立）：
 - **第一轮**（对照安卓源码逐条核对，24 项）：发现 12 处行为/外观偏离、8 处错误引用或与源码相反的陈述、2 处功能缺陷。全部修正（提交 760c52d）。
 - **第二轮**（增量复核，14 项抽查）：主体修复确认；又发现 3 个中等问题（新建视角默认速度 5 应为不设值由 0 兜底 32、普通点击缺防失灵说明原文、三处 getter 未接 renderTick）与 8 个轻微问题（清除按键文案、winC 键名、滚轮键排除、摇杆自动写 171、格子多行字、按下抬起面板缺标题、文档笔误）。除「切换数据为功能子集」一项作为已知简化记录在 §11.5 外，其余全部修正。
 - 复核确认的重要事实（此前文档写反过）：「防止视觉失灵」区在 K3 上**显示**（源码是 `a.b()` 为真才隐藏，K3 的 deviceType=6 不满足）；新建 MouseBean 不设速度，读取/编码时 0 兜底 32（`MouseBean.java:165-170`）。
+
+---
+
+## 附录 · 编辑器复刻过程截图索引
+
+`docs/shots/realdevice/` 里保留了复刻的关键节点截图（中途的纯迭代态已清理，仅留各阶段「最终态」）。
+按阶段阅读顺序：
+
+| 截图 | 阶段 / 内容 |
+|---|---|
+| `29-editor-fullscreen-landscape.png` | 全屏横屏改造后的编辑器（原版 `setContentView(DragViewContainer)` 无标题栏） |
+| `34-editor-final.png` | 编辑器外观定型（工具栏居中、按键盘生成按键） |
+| `41-android-key-look.png` | 与安卓原版按键外观逐像素对照 |
+| `46-cfg-wheel-corrected.png` | 滚轮/方向盘控件外观修正后 |
+| `49-motion-added.png` | 摇杆控件添加后 |
+| `55-cfg-doubleclick.png` | 按下抬起点击（type10）面板 |
+| `57-cfg-mouse-fixed.png` | 视角控件面板修正后 |
+| `58-cfg-normal-desc.png` | 普通点击面板（含原版说明文案） |
+| `65-real-editor.png` | **真机**编辑器全貌 |
+| `66-real-panel.png` | 真机设置面板 |
+| `67-real-keys.png` | 真机多按键布局 |
+| `68-real-delete.png` | 真机拖到工具栏删除（K3 图标变删除图标） |
+| `69-real-wheel-drag.png` | 真机方向盘拖动 |
+| `70-real-press-dim.png` | 真机按住按键的半透明反馈 |
+| `71-real-wheel-size.png` | 真机方向盘半径/尺寸 |
+| `75-input-demo.png` | 输入测试页（本轮加了轨迹区之前的形态） |
+| `78-preset-page.png` | 官方预置页 |
+| `79-preset-load.png` | 预置「载入到编辑器」闭环 |
+| `80-real-load-panel.png` | 「切换数据」浮层（改成编辑器内浮层后的首版） |
+| `82-real-divide.png` | 分身模式早期形态（当时用小绿点，后按原版改为 `single_key_mode_divide`） |
+
+> 2026-12-15 之后的截图（83–99）见 `docs/14-android-parity-audit.md` §7.5。
+> 历史截图 `09-mapping-page` 等对应已删除的 MappingPage，已清理。
