@@ -41,6 +41,19 @@ Set-Location $Root
 function Info($m) { Write-Host "[decompile] $m" -ForegroundColor Cyan }
 function Warn($m) { Write-Host "[decompile] $m" -ForegroundColor Yellow }
 function Die($m) { Write-Host "[decompile] $m" -ForegroundColor Red; exit 1 }
+# jadx 遇到少量无法完整反编译的类时会打印 "finished with errors, count: N" 并以非 0 退出，
+# 但产物树是完整的（本仓实测：2 处错误，sources 仍产出 4269 个文件）。
+# 这类步骤不能按退出码判失败，只能靠最后的产物校验兜底。
+function RunLenient([string]$exe, [string[]]$argv, [string]$label) {
+    Write-Host ("  > {0} {1}" -f $exe, ($argv -join ' ')) -ForegroundColor DarkGray
+    if ($DryRun) { return }
+    & $exe @argv | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Warn ("$label 报告了反编译错误（exit $LASTEXITCODE）；" +
+            'jadx 对少量类无法完整反编译属正常，以产物校验结果为准')
+    }
+}
+
 function Run([string]$exe, [string[]]$argv, [string]$label) {
     Write-Host ("  > {0} {1}" -f $exe, ($argv -join ' ')) -ForegroundColor DarkGray
     if ($DryRun) { return }
@@ -170,7 +183,7 @@ $jadxArgs = @('-cp', $JadxClasspath, 'jadx.cli.JadxCLI',
     '-d', $ReJadx, '--no-res', '-j', '4', '--show-bad-code')
 if ($DryRun) { $jadxArgs += (Join-Path $ReApk 'classes.dex'), (Join-Path $ReApk 'classes2.dex') }
 else { $jadxArgs += ($Dexes | ForEach-Object { $_.FullName }) }
-Run $JavaExe $jadxArgs 'jadx 主 DEX'
+RunLenient $JavaExe $jadxArgs 'jadx 主 DEX'
 
 # 4.3 资源与 smali
 Info '[3/5] 反编译资源 -> re/apktool'
@@ -208,7 +221,7 @@ if ($ExtraDexes.Count -gt 0) {
     $args2 = @('-cp', $JadxClasspath, 'jadx.cli.JadxCLI',
         '-d', $ReJadxExtra, '--no-res', '-j', '4', '--show-bad-code')
     $args2 += ($ExtraDexes | ForEach-Object { $_.FullName })
-    Run $JavaExe $args2 'jadx extra'
+    RunLenient $JavaExe $args2 'jadx extra'
 } else {
     Warn '  没有可反编译的 extra dex，跳过'
 }
@@ -219,7 +232,7 @@ if ($DryRun) { Info 'DryRun 结束，未写入任何文件'; exit 0 }
 Info '校验产物 ...'
 $ok = $true
 $checks = @(
-    @{ Name = 're/jadx/sources 下的 .java'; Path = (Join-Path $Root 're\jadx\sources'); Min = 1000 },
+    @{ Name = 're/jadx/sources 下的文件'; Path = (Join-Path $Root 're\jadx\sources'); Min = 3000 },
     @{ Name = 're/apktool/res 下的文件'; Path = (Join-Path $Root 're\apktool\res'); Min = 1000 },
     @{ Name = 're/jadx_extra 下的 .java'; Path = (Join-Path $Root 're\jadx_extra'); Min = 10 }
 )

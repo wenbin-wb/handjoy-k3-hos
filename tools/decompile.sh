@@ -42,6 +42,16 @@ warn()  { printf '\033[33m[decompile] %s\033[0m\n' "$*"; }
 die()   { printf '\033[31m[decompile] %s\033[0m\n' "$*" >&2; exit 1; }
 run()   { echo "  > $*"; [[ $DRY_RUN -eq 1 ]] && return 0; "$@"; }
 
+# jadx 遇到少量无法完整反编译的类时会打印 "finished with errors, count: N" 并非 0 退出，
+# 但产物树是完整的（本仓实测 2 处错误、仍产出 4269 个文件）。这类步骤只能靠产物校验兜底。
+run_lenient() {
+  echo "  > $*"
+  [[ $DRY_RUN -eq 1 ]] && return 0
+  if ! "$@"; then
+    warn "$* 报告了反编译错误（jadx 对少量类无法完整反编译属正常），以产物校验结果为准"
+  fi
+}
+
 # ---------- 1. 前置检查：APK ----------
 [[ -f "$ROOT/zhiwan.apk" ]] || die "找不到 zhiwan.apk。它应随仓库提交；缺失时从 git 取回：
   git checkout HEAD -- zhiwan.apk"
@@ -177,7 +187,7 @@ fi
 
 info '[2/5] 反编译主 DEX -> re/jadx'
 [[ $DRY_RUN -eq 0 ]] && rm -rf "$ROOT/re/jadx"
-run "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
+run_lenient "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
   -d "$ROOT/re/jadx" --no-res -j 4 --show-bad-code "${DEXES[@]}"
 
 info '[3/5] 反编译资源 -> re/apktool'
@@ -213,7 +223,7 @@ shopt -s nullglob
 EXTRA_DEXES=("$ROOT"/re/extra/*.dex)
 shopt -u nullglob
 if [[ ${#EXTRA_DEXES[@]} -gt 0 ]]; then
-  run "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
+  run_lenient "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
     -d "$ROOT/re/jadx_extra" --no-res -j 4 --show-bad-code "${EXTRA_DEXES[@]}"
 else
   warn '  没有可反编译的 extra dex，跳过'
@@ -237,7 +247,7 @@ check_count() {  # check_count <描述> <目录> <最小数量>
     printf '  %-32s %6s 个  偏少?\n' "$name" "$n"; OK=0
   fi
 }
-check_count 're/jadx 下的文件' "$ROOT/re/jadx/sources" 1000
+check_count 're/jadx 下的文件' "$ROOT/re/jadx/sources" 3000
 check_count 're/apktool/res 下的文件' "$ROOT/re/apktool/res" 1000
 check_count 're/jadx_extra 下的文件' "$ROOT/re/jadx_extra" 10
 
