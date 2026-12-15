@@ -271,3 +271,16 @@ entry/src/main/ets/
 5. ~~写回/预置返回码~~ → **写入尚未执行**，无数据
 6. 诊断日志 → 已导出 1 份（`docs/shots/realdevice/hj-diag-*.log`），后续写入验证需再取
 7. **新增待查**：M 空间为空还是读法不对；gameId 真实来源；写入后设备实际表现
+
+## 0.0 ⚠️ 迁移须知（2026-12-15 重写过 git 历史）
+
+为了让仓库不再携带 130 MB 的反编译产物，2026-12-15 用 `git filter-repo` **重写了全部历史**，
+把 `re/` 从所有提交中彻底移除（只保留 `zhiwan.apk`）。因此：
+
+- **所有旧 clone 已与远端不兼容**：不能 `git pull`，必须**重新 clone**。
+- 旧历史完整备份在 `C:\Users\wenbi\handjoy-backup-20261215-111834.bundle`（134 MB，
+  `git bundle verify` 已验证），需要找回旧提交时可用它。
+- 新 clone 后先跑 `bash tools/decompile.sh`（或 `pwsh -File tools/decompile.ps1`）
+  重建 `re/`，否则 `docs` 里的 `文件:行号` 引用无法核对。
+- GitHub 的仓库体积统计（`134 MB`）会滞后：服务端旧 pack 需等其自动 GC，
+  历史本身已经不含 `re/`（`contents/re` 返回 404 可验证）。
