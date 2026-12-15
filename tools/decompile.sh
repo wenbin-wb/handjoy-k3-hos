@@ -67,7 +67,12 @@ if [[ -z "$JAVA_EXE" ]]; then
     for c in \
       "/Applications/DevEco-Studio.app/Contents/jbr/Contents/Home/bin/java" \
       "/Applications/DevEco-Studio.app/Contents/jbr/bin/java" \
+      "/Applications/DevEco-Studio.app/Contents/jbr/Contents/Home/bin/java.exe" \
+      "/Applications/Huawei/DevEco-Studio.app/Contents/jbr/Contents/Home/bin/java" \
       "$HOME/Library/Java/JavaVirtualMachines"/*/Contents/Home/bin/java \
+      "/Library/Java/JavaVirtualMachines"/*/Contents/Home/bin/java \
+      "/opt/homebrew/opt/openjdk"*/bin/java \
+      "/usr/local/opt/openjdk"*/bin/java \
       "/opt/deveco/jbr/bin/java" \
       "/opt/huawei/deveco/jbr/bin/java" \
       "$HOME/deveco/jbr/bin/java" \
@@ -81,7 +86,28 @@ if [[ -z "$JAVA_EXE" ]]; then
   fi
 fi
 [[ -n "$JAVA_EXE" && -x "$JAVA_EXE" ]] || die "找不到 java。请安装 JDK 11+（DevEco 自带的 JBR 亦可），或用 JAVA_EXE=/path/to/java 指定。"
+
+# macOS 的 /usr/bin/java 是个桩：未装 JDK 时也能执行但会报错退出。
+# 所以不能只看「文件存在且可执行」，必须真跑一次 -version。
+if ! "$JAVA_EXE" -version >/dev/null 2>&1; then
+  cat >&2 <<JAVA_HINT
+!! 找到的 java 无法运行：$JAVA_EXE
+   macOS 上这通常是 /usr/bin/java 这个系统桩（未安装 JDK）。请二选一：
+
+   1) 用 DevEco Studio 自带的 JBR（推荐，无需另装）：
+      export JAVA_EXE="/Applications/DevEco-Studio.app/Contents/jbr/Contents/Home/bin/java"
+
+   2) 用 Homebrew 装 JDK：
+      brew install openjdk@17
+      export JAVA_EXE="\$(brew --prefix openjdk@17)/bin/java"
+
+   然后重跑本脚本。
+JAVA_HINT
+  exit 1
+fi
+JAVA_VER="$("$JAVA_EXE" -version 2>&1 | head -1)"
 info "Java: $JAVA_EXE"
+info "      $JAVA_VER"
 
 # ---------- 3. 准备工具 ----------
 TOOLS="$ROOT/tools"
@@ -107,7 +133,7 @@ ensure_jadx() {
     return 1
   fi
   local url="https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip"
-  local tmp; tmp="$(mktemp -d)"
+  local tmp; tmp="$(mktemp -d 2>/dev/null || mktemp -d -t jadx)"
   info "下载 jadx ${JADX_VERSION}（约 110 MB，慢速网络需数分钟）..."
   if [[ $DRY_RUN -eq 0 ]]; then
     if fetch "$url" "$tmp/jadx.zip" && command -v unzip >/dev/null 2>&1; then
@@ -188,7 +214,7 @@ fi
 info '[2/5] 反编译主 DEX -> re/jadx'
 [[ $DRY_RUN -eq 0 ]] && rm -rf "$ROOT/re/jadx"
 run_lenient "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
-  -d "$ROOT/re/jadx" --no-res -j 4 --show-bad-code "${DEXES[@]}"
+  -d "$ROOT/re/jadx" --no-res -j 4 --show-bad-code ${DEXES[@]+"${DEXES[@]}"}
 
 info '[3/5] 反编译资源 -> re/apktool'
 run "$JAVA_EXE" -jar "$APKTOOL_JAR" d -f -o "$ROOT/re/apktool" "$ROOT/zhiwan.apk"
@@ -203,11 +229,11 @@ if [[ -d "$SUPPORT" ]]; then
   if [[ ${#JARS[@]} -eq 0 ]]; then
     warn '  assets/support 下没有 *.jar（APK 版本可能不同），跳过此步'
   fi
-  for jar in "${JARS[@]}"; do
+  for jar in ${JARS[@]+"${JARS[@]}"}; do
     base="$(basename "$jar" .jar)"
     echo "  > unzip $jar -> re/extra/${base}.dex"
     [[ $DRY_RUN -eq 1 ]] && continue
-    tmp="$(mktemp -d)"
+    tmp="$(mktemp -d 2>/dev/null || mktemp -d -t dex)"
     unzip -q -o "$jar" -d "$tmp"
     dex="$(find "$tmp" -name 'classes*.dex' | head -1 || true)"
     [[ -n "$dex" ]] && cp "$dex" "$ROOT/re/extra/${base}.dex"
@@ -224,7 +250,7 @@ EXTRA_DEXES=("$ROOT"/re/extra/*.dex)
 shopt -u nullglob
 if [[ ${#EXTRA_DEXES[@]} -gt 0 ]]; then
   run_lenient "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
-    -d "$ROOT/re/jadx_extra" --no-res -j 4 --show-bad-code "${EXTRA_DEXES[@]}"
+    -d "$ROOT/re/jadx_extra" --no-res -j 4 --show-bad-code ${EXTRA_DEXES[@]+"${EXTRA_DEXES[@]}"}
 else
   warn '  没有可反编译的 extra dex，跳过'
 fi
