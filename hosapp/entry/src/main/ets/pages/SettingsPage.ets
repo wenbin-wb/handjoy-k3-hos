@@ -116,7 +116,8 @@ export struct SettingsPage {
   modelCard(): void {
     SectionCard({
       title: '设备型号',
-      subtitle: this.modelOverride < 0 ? '自动识别' : `手动指定：${this.modelLabel(this.modelOverride)}`
+      subtitle: this.modelOverride < 0 ? '自动识别' : `手动指定：${this.modelOverrideName.length > 0
+        ? this.modelOverrideName : this.modelLabel(this.modelOverride)}`
     }) {
       Column({ space: 8 }) {
         Text('设备名字识别不出型号时，可以在这里手动指定；指定后按该型号判断可用功能。')
