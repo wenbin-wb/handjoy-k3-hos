@@ -184,6 +184,9 @@
 
 ## 6. 核查方法（可复现）
 
+> **前置**：下列命令依赖 `re/`（反编译产物）。仓库只提交 `zhiwan.apk`，产物由
+> `bash tools/decompile.sh`（或 `pwsh -File tools/decompile.ps1`）生成，见 `tools/README.md`。
+
 ```powershell
 # 1) 列出安卓全部界面类
 Get-ChildItem re\jadx\sources\com\handjoy\utman\ui\activity -Filter *.java

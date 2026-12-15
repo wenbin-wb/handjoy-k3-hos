@@ -1,33 +1,75 @@
-# 逆向工具链（本地）
+# 逆向工具链与复现
 
-| 工具 | 位置 | 用途 |
-|---|---|---|
-| jadx 1.5.1 | `tools/jadx/` | DEX → Java 反编译（本工程 `re/jadx`、`re/jadx_extra` 均由它产出） |
-| apktool 2.9.3 | `tools/apktool.jar` | 资源/Manifest 解码 + smali（`re/apktool`） |
-| CFR 0.152 | `tools/cfr.jar` | class/jar 反编译（备用） |
+## 仓库里有什么、没有什么
 
-## 复现反编译
+| | 说明 |
+|---|---|
+| ✅ **入库** | `zhiwan.apk`（原版 Android App，唯一的一手输入，21 MB） |
+| ❌ **不入库** | `re/` 全部反编译产物（约 130 MB）—— 完全可由 APK 重新生成，没必要在每次 `git clone` 时下载 |
+| ❌ **不入库** | jadx / apktool 工具二进制（约 145 MB）—— 由脚本按需下载，或从旧机器拷贝 |
 
-```powershell
-# 需要 JDK 11+（本机可用 DevEco 自带 JBR 或 C:\Program Files\Java\jdk-21*）
-$java = "C:\Program Files\Java\jdk-21.0.10\bin\java.exe"
+**换机器 / 新克隆后的第一件事**，重建反编译产物（docs 里所有 `文件:行号` 证据都依赖它）：
 
-# 1) 解包 APK
-Expand-Archive -Path .\zhiwan.apk -DestinationPath .\re\apk -Force
+```bash
+# Windows
+pwsh -File tools/decompile.ps1
 
-# 2) DEX → Java
-& $java -cp .\tools\jadx\lib\* jadx.cli.JadxCLI -d .\re\jadx --no-res -j 4 --show-bad-code `
-  .\re\apk\classes.dex .\re\apk\classes2.dex
-
-# 3) 资源与 smali
-& $java -jar .\tools\apktool.jar d -f -o .\re\apktool .\zhiwan.apk
-
-# 4) assets 内的两个 app_process 服务端（jar 里其实是 classes.dex）
-#    解出后用 jadx 反编译到 re/jadx_extra
+# macOS / Linux（Git Bash 也能跑）
+bash tools/decompile.sh
 ```
 
-> 注：`assets/support/htouch.jar`、`touchservice.jar` 是「jar 外壳 + classes.dex」结构，
-> 需先解压出 `classes.dex` 再喂给 jadx（参考 `re/jadx_extra`）。
+脚本会自动：定位 JDK → 下载缺失的 jadx/apktool → 解包 APK → 反编译主 DEX →
+反编译资源 → 解出 `assets/support/*.jar` 里的 dex 再反编译 → 校验产物。
+
+| 参数 | 作用 |
+|---|---|
+| （无） | 缺工具时自动下载 |
+| `--skip-download` / `-SkipDownload` | 只用本地已有工具（离线，或已从旧机器拷好） |
+| `--dry-run` / `-DryRun` | 只打印将执行的命令，不写、不删任何文件 |
+
+产物目录（均在 `.gitignore` 中）：
+
+```
+re/apk/         APK 解包（classes*.dex、assets、资源）
+re/jadx/        主 DEX 的 Java 反编译 —— 核对代码逻辑用
+re/apktool/     资源/布局/strings + smali —— 复刻 UI 与文案用
+re/extra/       assets 内两个服务端 jar 里解出的 classes.dex
+re/jadx_extra/  上面两个 dex 的 Java 反编译
+```
+
+## 工具版本与手动获取
+
+脚本默认下载这两个版本（与产出本仓基线时的版本一致，避免行号漂移）：
+
+| 工具 | 版本 | 下载地址 | 放到 |
+|---|---|---|---|
+| jadx | 1.5.1 | `https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip` | `tools/jadx/`（需含 `bin/`、`lib/`） |
+| apktool | 2.9.3 | `https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar` | `tools/apktool.jar` |
+
+前置依赖：**JDK 11+**（DevEco Studio 自带的 JBR 就行，脚本会自动找）。
+`unzip`（macOS/Linux 自带；Windows 上 Git Bash 也有，脚本还会回退到 Python 的 zipfile）。
+
+要固定其他版本：
+
+```bash
+pwsh -File tools/decompile.ps1 -JadxVersion 1.5.0 -ApktoolVersion 2.9.2
+JADX_VERSION=1.5.0 bash tools/decompile.sh
+```
+
+> **版本一致性提醒**：`docs/13`、`docs/14`、`docs/15` 里的行号是按 jadx 1.5.1 的产物写的。
+> 换版本后行号会漂移，用下面的校验脚本能立刻发现。
+
+## 反编译完成后的校验
+
+```bash
+# 1) 文档里引用到的源码/资源是否都在 re/ 下（CI 门禁用，退出码 0 = 通过）
+python tools/collect-audit-refs.py
+
+# 2) 额外校验 `file.java:123` 的行号是否落在文件行数内
+#    （默认只提示；文档里会刻意保留「初版写错、后更正」的记录，所以不加 --strict）
+python tools/collect-audit-refs.py --line --strict
+```
+
 ## 取证与校准脚本（入库，可直接复现）
 
 | 脚本 | 用途 |
@@ -73,3 +115,13 @@ python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432
 线性阅读会把 `return` 归到错误层级。本仓曾因此把摇杆面板项名读成「弹窗模式」
 （实际 `i==200` 返回「普通点击」，`i==800` 才是「弹窗模式」），被独立复核纠正，
 见 `docs/14-android-parity-audit.md` §7.4。
+
+## 从旧机器直接拷贝（不想跑反编译时）
+
+把旧机器的这两处整个拷过来即可，效果与跑脚本一致：
+
+```
+<旧机器>/handjoy-k3-hos/re/          -> 本仓 re/
+<旧机器>/handjoy-k3-hos/tools/jadx/  -> 本仓 tools/jadx/   （仅当还要重新反编译才需要）
+<旧机器>/handjoy-k3-hos/tools/apktool.jar -> 本仓 tools/apktool.jar
+```

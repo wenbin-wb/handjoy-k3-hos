@@ -5,6 +5,9 @@
 与 `re/apktool`（资源/文案/布局）。2026-12-15 起这两棵目录已随仓库入库，因此**克隆仓库即可
 核对**每一条安卓依据，不再依赖「从旧机器拷贝 re/」这种外部前提。
 
+前置：`re/` 需先由 `tools/decompile.sh`（或 `decompile.ps1`）生成 —— 仓库只提交
+`zhiwan.apk`，反编译产物不入库。
+
 用法（在仓库根执行）：
     python tools/collect-audit-refs.py            # 只检查文件是否存在
     python tools/collect-audit-refs.py --line     # 额外校验 `file.java:123` 的行号（仅提示）
@@ -50,7 +53,10 @@ def index_re():
     """文件名 -> [候选路径列表]（同名文件全部保留，便于行号校验逐一尝试）"""
     idx = {}
     if not os.path.isdir(RE_DIR):
-        print('!! 找不到 re/（本仓应已入库；若被清理，按 tools/README.md 重新反编译）')
+        print('!! 找不到 re/（反编译产物不入库，需本地生成）。请先执行：')
+        print('     bash tools/decompile.sh           # macOS / Linux（Git Bash 亦可）')
+        print('     pwsh -File tools/decompile.ps1    # Windows')
+        print('   或从旧机器直接拷 re/ 目录过来。详见 tools/README.md')
         return idx
     for root, dirs, files in os.walk(RE_DIR):
         # 精确跳过 re/apk 目录树

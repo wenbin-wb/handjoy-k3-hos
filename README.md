@@ -96,13 +96,24 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 `docs/archive/` 放的是被取代但仍有追溯价值的材料（早期复核报告、固件升级协议），
 见 [docs/archive/README.md](docs/archive/README.md)。新读者不必读。
 
-### 逆向基准（已入库，可独立核对）
+### 逆向基准（仓库只放 APK，产物一条命令重建）
 
-`re/jadx/`（反编译 Java）、`re/apktool/`（资源/布局/文案）、`zhiwan.apk`（一手输入）均已入库，
-文档里所有 `文件:行号` 引用都能直接打开核对。校验脚本：
+仓库只提交 `zhiwan.apk`（原版 App，一手输入，21 MB）；反编译产物约 130 MB 完全可再生产，
+**不入库**。新克隆 / 换机后先跑一次：
 
 ```bash
-python tools/collect-audit-refs.py          # 文档引用的源码是否都在 re/ 下
+pwsh -File tools/decompile.ps1      # Windows
+bash tools/decompile.sh             # macOS / Linux（Git Bash 亦可）
+```
+
+脚本自动定位 JDK、按需下载 jadx/apktool、反编译出 `re/jadx`、`re/apktool`、`re/jadx_extra`，
+并校验产物完整性。支持 `--skip-download`（用本地已有工具）与 `--dry-run`（只看命令）。
+详见 [tools/README.md](tools/README.md)。
+
+产物就绪后，文档里所有 `文件:行号` 引用都能直接打开核对，并可跑校验：
+
+```bash
+python tools/collect-audit-refs.py          # 文档引用的源码是否都在 re/ 下（CI 门禁）
 python tools/audit-panel.py visible         # 面板控件的真实可见性（XML+代码交叉）
 python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432   # 按括号深度读嵌套 if
 ```

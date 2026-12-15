@@ -26,7 +26,7 @@ git clone https://github.com/wenbin-wb/handjoy-k3-hos.git handjoy-k3
 | 方式 | 命令 |
 |---|---|
 | bundle（工作区根目录，约 6.2 MB） | `git clone handjoy-k3-hos-v2-<时间戳>.bundle handjoy-k3` |
-| 直接拷贝工作区 | 含 `zhiwan.apk` / `re/` / `tools/` 二进制（见 §1 说明），体积约 300 MB |
+| 直接拷贝工作区 | 会把 `re/`（反编译产物）与 `tools/`（工具二进制）一起带走，约 300 MB；离线最省事 |
 
 > 仓库**不含**签名配置：每台机器首次构建前执行下方第 2 步。
 
@@ -80,13 +80,22 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 **未入库（体积/敏感，需要时手动补齐）**
 
-| 路径 | 说明 |
-|---|---|
-| `zhiwan.apk` | 原版 APK（21 MB），逆向输入 |
-| `re/` | 反编译产物（137 MB：jadx 源码、apktool 资源、DEX） |
-| `tools/` | jadx/apktool/cfr 二进制（145 MB），按 `tools/README.md` 可重新下载 |
+| 路径 | 状态 | 说明 |
+|---|---|---|
+| `zhiwan.apk` | ✅ **已入库** | 原版 APK（21 MB），唯一的一手输入 |
+| `re/` | ❌ 不入库 | 反编译产物（约 130 MB：jadx 源码、apktool 资源、DEX），完全可再生产 |
+| `tools/jadx/`、`tools/*.jar` | ❌ 不入库 | jadx/apktool 二进制（约 145 MB），脚本按需下载 |
 
-补齐方式：从旧机器直接拷这三个目录，或按 `tools/README.md` 重新反编译 `zhiwan.apk`。
+**重建方式（新克隆 / 换机后的第一件事）**：
+
+```bash
+pwsh -File tools/decompile.ps1      # Windows
+bash tools/decompile.sh             # macOS / Linux（Git Bash 亦可）
+```
+
+自动定位 JDK、按需下载工具、反编译出 `re/jadx`、`re/apktool`、`re/jadx_extra`，并校验产物；
+`--skip-download` 用本地已有工具，`--dry-run` 只打印命令不写不删。
+也可从旧机器直接拷 `re/` 整个目录（等效）。详见 `tools/README.md`。
 
 ---
 
