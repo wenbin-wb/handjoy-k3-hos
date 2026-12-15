@@ -169,6 +169,12 @@ export struct EditorPage {
   @State pressedCodes: Array<number> = [];
   /** 双指缩放的基准半径（方向盘/摇杆） */
   private pinchBaseR: number = 0;
+  /**
+   * 当前编辑器里的数据来自哪里（保存名 / 'A空间' / 'M空间' / '预置:xxx'）。
+   * 用于「切换数据」列表里标出「当前」，对应原版载入界面把正在用的布局设为焦点
+   * （DragViewLoadContainer 用 ParamsFileBean 列表 + 选中项高亮）。
+   */
+  @State loadedFrom: string = '';
   /** 「设置游戏名称」弹窗的草稿名（gameId → 名字，对应原版 A/M 配置名）；须声明在 controller 之前 */
   @State gameNameDraft: string = '';
   /** 「设置游戏名称」弹窗（gameId → 名字） */
@@ -589,8 +595,9 @@ export struct EditorPage {
         .backgroundColor('#CC333333')
         .borderRadius(8)
         .onClick(() => {
-          this.loadKind = 0;
-          this.loadSelName = '';
+          // 打开时按「当前数据来源」预选，避免像原版那样一进来没有任何焦点、
+          // 用户不知道在改哪一份（原版是点列表项才产生焦点）
+          this.preselectLoaded();
           this.panelTab = 4;
           this.touch();
         })
@@ -750,6 +757,39 @@ export struct EditorPage {
     c.points = rest;
     this.touch();
     this.status = '已删除分身 ' + (j + 1) + '（剩 ' + rest.length + ' 个）';
+  }
+
+  /** 按当前数据来源预选列表项（切换数据浮层打开时调用） */
+  private preselectLoaded(): void {
+    this.loadKind = 0;
+    this.loadSelName = '';
+    if (this.loadedFrom === 'A空间') {
+      this.loadKind = 1;
+      return;
+    }
+    if (this.loadedFrom === 'M空间') {
+      this.loadKind = 2;
+      return;
+    }
+    if (this.loadedFrom.startsWith('预置:')) {
+      this.loadKind = 4;
+      this.loadSelName = this.loadedFrom.substring(3);
+      return;
+    }
+    const list: Array<EditedMappingMeta> = this.savedList;
+    const from: string = this.loadedFrom;
+    // 循环里不碰 @State（lint：循环内频繁读写状态变量），先收集结果再赋值
+    let found: boolean = false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].name === from) {
+        found = true;
+        break;
+      }
+    }
+    if (found) {
+      this.loadKind = 3;
+      this.loadSelName = from;
+    }
   }
 
   /** 底部「载入」：按选中的条目类型执行（读取外设 / 载入存档 / 导入预置），然后关浮层 */
@@ -1013,38 +1053,64 @@ export struct EditorPage {
   @Builder
   loadPanel(): void {
     Column() {
-      Text('模式说明：选择要载入的数据来源')
+      // 原版 dragv_setting_load.xml 的结构：列表（config_file_list_view）+ 底部
+      // 「模式说明：」标题 + 选中项描述（config_file_desc）+「返回 / 载入」按钮。
+      // 列表主体是**布局文件**（原版 ParamsFileBean）；「从键盘读取」和「官方预置」是
+      // 鸿蒙端的数据来源分组（原版这些入口在工具栏其它位置），分组呈现避免混淆。
+      Text('模式说明：')
         .fontSize(14)
+        .fontWeight(FontWeight.Bold)
         .fontColor(Color.White)
         .width('100%')
-        .padding(8)
+        .padding({ left: 8, right: 8, top: 8 })
+      Text(this.loadDesc())
+        .fontSize(11)
+        .fontColor('#AAAAAA')
+        .width('100%')
+        .padding({ left: 8, right: 8, bottom: 6 })
+
       List() {
-        // 读外设
+        // ---- 分组 1：从键盘读取（数据来源）----
         ListItem() {
-          this.loadRow('读取A空间到编辑器', this.loadKind === 1, '读取A空间到编辑器', 1)
+          Text('从键盘读取').fontSize(12).fontColor('#888888').width('100%')
+            .padding({ top: 6, bottom: 4, left: 8 })
         }
         ListItem() {
-          this.loadRow('读取M空间到编辑器', this.loadKind === 2, '读取M空间到编辑器', 2)
+          this.loadRow('A 空间', this.loadedFrom === 'A空间' ? '当前' : '', 1)
         }
-        // 本地存档
         ListItem() {
-          Text('本地存档').fontSize(12).fontColor('#888888').width('100%').padding({ top: 8, bottom: 4, left: 8 })
+          this.loadRow('M 空间', this.loadedFrom === 'M空间' ? '当前' : '', 2)
+        }
+
+        // ---- 分组 2：本地存档（原版列表主体）----
+        ListItem() {
+          Text(`本地存档（${this.savedList.length}）`).fontSize(12).fontColor('#888888').width('100%')
+            .padding({ top: 8, bottom: 4, left: 8 })
+        }
+        if (this.savedList.length === 0) {
+          ListItem() {
+            Text('还没有存档。用「更多 → 保存到本地」可以先存一份。')
+              .fontSize(11).fontColor('#777777').width('100%').padding({ left: 8, top: 4, bottom: 4 })
+          }
         }
         ForEach(this.savedList, (meta: EditedMappingMeta) => {
           ListItem() {
-            this.loadRow('「' + (meta.title.length > 0 ? meta.title : meta.name) + '」（' + meta.controls + ' 控件）',
-              this.loadKind === 3 && this.loadSelName === meta.name, meta.name, 3)
+            this.loadRow(meta.title.length > 0 ? meta.title : meta.name,
+              this.loadedFrom === meta.name ? '当前' : `${meta.controls} 控件`, 3, meta.name)
           }
-        }, (meta: EditedMappingMeta) => `sa-${meta.name}-${meta.updatedAt}`)
-        // 官方预置
+        }, (meta: EditedMappingMeta) => `sa-${meta.name}-${meta.updatedAt}-${this.loadKind}-${this.loadSelName}`)
+
+        // ---- 分组 3：官方预置 ----
         ListItem() {
-          Text('官方预置').fontSize(12).fontColor('#888888').width('100%').padding({ top: 8, bottom: 4, left: 8 })
+          Text('官方预置').fontSize(12).fontColor('#888888').width('100%')
+            .padding({ top: 8, bottom: 4, left: 8 })
         }
         ForEach(this.presetNames, (name: string) => {
           ListItem() {
-            this.loadRow('预置 ' + name, this.loadKind === 4 && this.loadSelName === name, name, 4)
+            this.loadRow(this.presetLabel(name),
+              this.loadedFrom === ('预置:' + name) ? '当前' : '', 4, name)
           }
-        }, (name: string) => `pr-${name}`)
+        }, (name: string) => `pr-${name}-${this.loadKind}-${this.loadSelName}`)
       }
       .width('100%')
       .layoutWeight(1)
@@ -1063,8 +1129,11 @@ export struct EditorPage {
         Button('载入')
           .width(100)
           .fontSize(13)
-          .backgroundColor('#1E64D6')
-          .fontColor(Color.White)
+          .backgroundColor(this.loadKind > 0 ? '#1E64D6' : '#333333')
+          .fontColor(this.loadKind > 0 ? Color.White : '#777777')
+          // 未选中时置灰并禁用：原版没选中时会静默 return（只打日志），
+          // 用户点了没反应更困惑，这里显式禁用。
+          .enabled(this.loadKind > 0)
           .onClick(() => {
             this.doLoadSelection();
           })
@@ -1080,27 +1149,91 @@ export struct EditorPage {
     .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
   }
 
+  /** 预置的展示名：rawfile 里是 xxx.d 的文件名，去掉扩展名后若太短就补个说明 */
+  private presetLabel(name: string): string {
+    const base: string = name.endsWith('.d') ? name.substring(0, name.length - 2) : name;
+    return base.length > 0 ? base : '未命名预置';
+  }
+
+  /** 选中项的描述（原版 config_file_desc：显示选中布局的 describe） */
+  private loadDesc(): string {
+    if (this.loadKind === 1) {
+      return '把键盘 A 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。';
+    }
+    if (this.loadKind === 2) {
+      return '把键盘 M 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。';
+    }
+    if (this.loadKind === 3) {
+      const list: Array<EditedMappingMeta> = this.savedList;
+      const sel: string = this.loadSelName;
+      for (let i = 0; i < list.length; i++) {
+        const m: EditedMappingMeta = list[i];
+        if (m.name === sel) {
+          const t: string = m.title.length > 0 ? m.title : m.name;
+          const d: string = m.desc.length > 0 ? m.desc : '（无描述）';
+          return `${t}：${m.controls} 个控件，${d}`;
+        }
+      }
+      return '选一个本地存档来载入。';
+    }
+    if (this.loadKind === 4) {
+      return `官方内置方案「${this.loadSelName}」，载入后可再编辑。`;
+    }
+    return '先在下面选一项，再点右下角「载入」。';
+  }
+
   /** 载入列表的一行（40dp，选中高亮；点行只选中不执行，底部「载入」执行） */
+  /**
+   * 「切换数据」列表的一行。
+   * 注意：**不能把 selected 当参数传**——@Builder 的参数按值传递、状态变化不会让
+   * Builder 重算（本仓已因此踩坑 5 次：StatusChip/InfoRow、SegBtn、InputPage.axisItem、
+   * KeyCap ForEach 键、这里）。改为在 Builder 内直接读 this.loadKind / this.loadSelName
+   * 生成依赖，才会随点击刷新。
+   */
   @Builder
-  loadRow(label: string, selected: boolean, selName: string, kind: number): void {
-    Row() {
+  loadRow(label: string, note: string, kind: number, selName: string = ''): void {
+    Row({ space: 8 }) {
+      Row()
+        .width(3)
+        .height(20)
+        .backgroundColor(this.isLoadSelected(kind, selName) ? '#7FD3FF' : '#00000000')
+        .borderRadius(2)
       Text(label)
         .fontSize(14)
-        .fontColor(Color.White)
+        .fontWeight(this.isLoadSelected(kind, selName) ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.isLoadSelected(kind, selName) ? Color.White : '#DDDDDD')
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (note.length > 0) {
+        Text(note)
+          .fontSize(11)
+          .fontColor(note === '当前' ? '#7FD3FF' : '#888888')
+      }
+      if (this.isLoadSelected(kind, selName)) {
+        Text('✓')
+          .fontSize(13)
+          .fontColor('#7FD3FF')
+      }
     }
     .width('100%')
-    .height(40)
-    .padding({ left: 12, right: 12 })
+    .height(44)
+    .padding({ left: 8, right: 12 })
     .margin({ bottom: 5 })
-    .backgroundColor(selected ? '#3355CC' : '#33000000')
+    .backgroundColor(this.isLoadSelected(kind, selName) ? '#2E4FA8' : '#1A1A1A')
     .borderRadius(8)
     .onClick(() => {
       this.loadKind = kind;
       this.loadSelName = selName;
     })
+  }
+
+  /** 某一行是否被选中（1/2 = A/M 空间按 kind 判定；3/4 = 按名字判定） */
+  private isLoadSelected(kind: number, selName: string): boolean {
+    if (this.loadKind !== kind) {
+      return false;
+    }
+    return kind === 1 || kind === 2 || this.loadSelName === selName;
   }
   // ---------------- 画布 ----------------
 
@@ -2248,7 +2381,9 @@ export struct EditorPage {
     }
     if (idx >= 0 && idx < types.length) {
       c.type = types[idx];
-      // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.j()/d(int) 的行为）
+      // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.d(int):176 就是
+      // points.add(new PointBeanPercent(getX(), getY()))，所以多个分身初始完全重叠，
+      // 原版也如此、靠用户拖动分开）。下面给出提示，避免用户以为只生成了一个。
       if (c.type === 8 && c.points.length < 2) {
         this.initDividePoints(c, 2);
       }
@@ -2258,7 +2393,12 @@ export struct EditorPage {
         c.endY = c.y;
       }
       this.touch();
-      this.status = '已切换为：' + items[idx].label;
+      if (c.type === 8) {
+        this.status = '已切换为：' + items[idx].label + '（' + c.points.length +
+          ' 个分身重叠在主键位置，拖动其中一个可分开）';
+      } else {
+        this.status = '已切换为：' + items[idx].label;
+      }
     }
   }
 
@@ -2920,6 +3060,7 @@ export struct EditorPage {
       const bytes: Uint8Array = rm.getRawFileContentSync(`presets_raw/${name}.d`);
       const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
       this.mapping = EditCodec.fromPresetText(text, this.gameId, this.slot);
+      this.loadedFrom = '预置:' + name;
       this.selectedUid = '';
       this.touch();
       this.status = `已导入预置 ${name}：${EditCodec.summary(this.mapping)}`;
@@ -2977,6 +3118,7 @@ export struct EditorPage {
       this.selectedUid = '';
       this.panelTab = 0;
       this.touch();
+      this.loadedFrom = slot === XyConst.SLOT_A ? 'A空间' : 'M空间';
       // A/M「配置名」等效（原版 DeviceInfoActivity.onReadDeviceInfoReady：
       // 设备只存 gameId，原版用本地游戏库反查名字，查不到显示 game_other「其他」）
       const gName: string = SettingsStore.getGameName(cfg.gameId);
@@ -2999,6 +3141,7 @@ export struct EditorPage {
       return;
     }
     this.mapping = m;
+    this.loadedFrom = name;
     this.selectedUid = '';
     this.touch();
     this.status = `已加载存档：${name}（${EditCodec.summary(m)}）`;
