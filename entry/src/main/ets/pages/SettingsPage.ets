@@ -540,15 +540,15 @@ export struct SettingsPage {
         title: '重置本地设置',
         message: '将清除隐私同意状态、自动重连/保活开关与外观偏好，下次启动需重新同意隐私声明。是否继续？',
         primaryButton: {
-          value: '取消',
-          action: (): void => {
-          }
-        },
-        secondaryButton: {
           value: '重置',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doReset();
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
           }
         }
       });

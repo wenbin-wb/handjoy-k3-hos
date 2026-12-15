@@ -205,8 +205,12 @@
       "value": "#4A2E86FF"
     },
     {
+      "name": "text_on_brand",
+      "value": "#FFFFFF"
+    },
+    {
       "name": "action_primary_desc",
-      "value": "#DCE9FF"
+      "value": "#EAF2FF"
     }
   ]
 }

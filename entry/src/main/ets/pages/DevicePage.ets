@@ -155,15 +155,15 @@ export struct DevicePage {
         title: `写入键位槽 ${this.targetSlot}`,
         message: `将把 ${this.cjzcNames(this.capturedKeys)} 写入设备槽位 ${this.targetSlot}（覆盖原值）。是否继续？`,
         primaryButton: {
-          value: '取消',
-          action: (): void => {
-          }
-        },
-        secondaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doWriteKeymap();
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
           }
         }
       });

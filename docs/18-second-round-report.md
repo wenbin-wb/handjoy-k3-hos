@@ -20,7 +20,7 @@
 | #27 反馈可信度 | ✅/部分 | 版本号 2.2.2 对齐；Settings openLink Promise 失败回退复制；新增 LoadingRow 并用于 PresetPage 加载；setPadType 返回值→DevicePage 按结果显示成功/失败；refreshInfo await；其余页面加载态未全量接入 |
 | #28 设置页对齐 | ✅/部分 | 新增「与安卓原版的差异」卡（映射加强/悬浮球/游戏模式不可用原因）+ 知识库入口；重置清空全部偏好 + 本地存档/自动存档 + 运行时状态；EntryAbility 冷启动读取保活；设置页 `onShown` 同步专业模式；Index `onPageShow` 同步隐私同意 |
 | #29 帮助与数据交换 | ✅ | 设备页新增「逍遥模式与 A/M 空间」卡（三段说明 + Win+Alt+1/2）；PresetPage 文件选择器导入 `.d/.json/.txt`、导出 `.d`；导入成功回填详情，「载入到编辑器」可用 |
-| #30 主题/无障碍 | 部分 | 深色 `brand` 改 #1E64D6 修复白字对比度（原 #4C9AFF）；新增多个 `accessibilityText`；弹窗主次按钮语义未全量重排 |
+| #30 主题/无障碍 | 部分 | 深色 `brand` 改 #1E64D6；新增 `text_on_brand`（白）与 `action_primary_desc`（#EAF2FF），`#DCE9FF` 清零；4+ 处「取消在 primary」弹窗改为主操作 primary（写入/删除/导入/重置）、取消 secondary；编辑器可点击节点 a11y 100% 与其余 padding/fontSize 数字未全清 |
 | #31 AppLog 异常 | ✅ | 新增 `LoggableError` + 四级别可选 err 重载（code/message、stack 写 DEBUG 缓冲）；104 处 catch 中 66 处日志全部补传异常对象（68 处调用）；38 处无日志为清理/默认值探测（注释说明）；docs/07 补异常日志约定 |
 | #32 常量/魔法值 | ✅/部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`、`screenMin` 回退 `EditConst.SCREEN_MIN_DEFAULT`；`SettingsStore` 槽位判断用 `XyConst.SLOT_M`；新增 `XiaoyaoCodec.decodeHeader()`，页面不再访问 38–41 包偏移；pages 下 5760/3240/1080 字面量已清零；toast 时长统一为 `AppConst.TOAST_DEFAULT_MS/TOAST_LONG_MS` |
 | #33 EditorPage 状态管理 | 未完成 | renderTick/53 @State/@Observed 未重构；ForEach 稳定 key 与拖拽性能属后续架构工作 |

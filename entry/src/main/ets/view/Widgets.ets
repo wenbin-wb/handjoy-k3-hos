@@ -171,11 +171,11 @@ export struct ActionTile {
     Column({ space: 4 }) {
       Text(this.title)
         .fontSize(13)
-        .fontColor(this.primary && this.isEnabled ? Color.White : $r('app.color.text_primary'))
+        .fontColor(this.primary && this.isEnabled ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
         .fontWeight(FontWeight.Medium)
       if (this.desc.length > 0) {
-        // 主色块上的说明文字色（#17）：原 #DCE9FF 收归 `action_primary_desc` 令牌（base/dark 同值），
-        // 不再在代码里保留裸十六进制色值。
+        // 主色块上的说明文字色（#17/#30）：`action_primary_desc` 令牌（base/dark 同值），
+        // 标题使用 `text_on_brand`（白）保证深色品牌底对比度 ≥3:1；不保留裸十六进制色值。
         Text(this.desc)
           .fontSize(10)
           .fontColor(this.primary && this.isEnabled ? $r('app.color.action_primary_desc') : $r('app.color.text_tertiary'))

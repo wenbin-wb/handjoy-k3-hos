@@ -526,15 +526,15 @@ export struct EditorPage {
         message: `${reason}。仍然导入会按整屏拉伸显示，映射点可能与游戏内按钮错位；建议重新截一张横屏游戏截图。`,
         autoCancel: false,
         primaryButton: {
-          value: '取消',
-          action: (): void => {
-            this.status = `已取消导入截图（${w}×${h}，比例 ${EditorPage.ratioText(w, h)} 与屏幕不一致）`;
-          }
-        },
-        secondaryButton: {
           value: '仍然导入',
           action: (): void => {
             this.copyAndLoadBackground(uri, dst, w, h);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+            this.status = `已取消导入截图（${w}×${h}，比例 ${EditorPage.ratioText(w, h)} 与屏幕不一致）`;
           }
         }
       });
@@ -1158,17 +1158,17 @@ export struct EditorPage {
                 message: `将删除「${name}」，删除后无法恢复。`,
                 autoCancel: true,
                 primaryButton: {
-                  value: '取消',
-                  action: (): void => {
-                  }
-                },
-                secondaryButton: {
                   value: '删除',
                   fontColor: $r('app.color.danger'),
                   action: (): void => {
                     EditStore.remove(name);
                     this.loadSavedList();
                     this.status = '已删除存档：' + name;
+                  }
+                },
+                secondaryButton: {
+                  value: '取消',
+                  action: (): void => {
                   }
                 }
               });
@@ -3227,15 +3227,15 @@ export struct EditorPage {
         message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 A 空间，` +
           `会覆盖 A 空间里原来的内容。设备仅支持写入 A 空间，M 空间仅支持读取。继续吗？`,
         primaryButton: {
-          value: '取消',
-          action: (): void => {
-          }
-        },
-        secondaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doWrite(false);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
           }
         }
       });
@@ -3510,15 +3510,15 @@ export struct EditorPage {
         message: '会替换当前画布为内置默认键位（找不到匹配预置时才清空）。当前未保存的修改不会保留。',
         autoCancel: true,
         primaryButton: {
-          value: '取消',
-          action: (): void => {
-          }
-        },
-        secondaryButton: {
           value: '恢复默认',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.restoreDefaultMap();
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
           }
         }
       });
