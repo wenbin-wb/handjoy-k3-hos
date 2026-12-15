@@ -41,8 +41,8 @@
 架构说明：#17/#33 需要把 3658 行 EditorPage 的画布/配置面板/工具栏/写入状态机与 53 个 @State 一起迁移到 @Observed/@ObjectLink 子组件；在无真机复测条件下强行拆分易引入拖拽/面板回归，因此保留 open 并记录方案，待专门一轮实施并真机回归后再合并。
 
 
-> 增量（Round 4）：EditorPage 顶部工具栏已拆到 `view/EditorToolbar.ets`（`EditorToolbarCallbacks` 回调交回业务），EditorPage 3658→约 3540 行（Round 4 工具栏）→约 3490 行（Round 5 子触点）；画布/配置面板/写入状态机与 #33 状态管理仍未拆，保持 open。
+> 增量（Round 4）：EditorPage 顶部工具栏已拆到 `view/EditorToolbar.ets`（`EditorToolbarCallbacks` 回调交回业务），EditorPage 3658→约 3540 行（Round 4 工具栏）→3504 行（Round 5 子触点）；画布/配置面板/写入状态机与 #33 状态管理仍未拆，保持 open。
 
 - 注：新增 `view/EditorToolbar.ets` 使用 `@Component + @Prop` 以便父组件状态变化时刷新，lint 新增 1 条既有类型的 custom-component 性能提示（0 error）。
 
-> 增量（Round 5）：子触点（分身点/蓝色松开点）收集与 `SubPoint` 类拆到 `editor/EditorSubPoints.ets`（纯数据函数 `collectSubPoints`），EditorPage 3543→约 3490 行；画布/配置面板/写入状态机与 #33 状态管理仍未拆。
+> 增量（Round 5）：子触点（分身点/蓝色松开点）收集与 `SubPoint` 类拆到 `editor/EditorSubPoints.ets`（纯数据函数 `collectSubPoints`），EditorPage 3543→3504 行；画布/配置面板/写入状态机与 #33 状态管理仍未拆。
