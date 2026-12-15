@@ -233,7 +233,7 @@ export class HjBleCentral {
     try {
       return access.getState() === access.BluetoothState.STATE_ON;
     } catch (e) {
-      AppLog.warn('ble', `读取蓝牙开关状态失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取蓝牙开关状态失败：${(e as BusinessError).code}`, e);
       return false;
     }
   }
@@ -473,7 +473,7 @@ export class HjBleCentral {
     try {
       return connection.getPairedDevices();
     } catch (e) {
-      AppLog.warn('ble', `读取已配对设备列表失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取已配对设备列表失败：${(e as BusinessError).code}`, e);
       return [];
     }
   }
@@ -483,7 +483,7 @@ export class HjBleCentral {
     try {
       return connection.getRemoteDeviceName(deviceId);
     } catch (e) {
-      AppLog.warn('ble', `读取设备名称失败 ${deviceId}：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取设备名称失败 ${deviceId}：${(e as BusinessError).code}`, e);
       return '';
     }
   }
@@ -493,7 +493,7 @@ export class HjBleCentral {
     try {
       paired = HjBleCentral.listPairedHjDevices();
     } catch (e) {
-      AppLog.warn('ble', `读取已配对设备失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取已配对设备失败：${(e as BusinessError).code}`, e);
       return;
     }
     for (let i = 0; i < paired.length; i++) {
@@ -839,7 +839,7 @@ export class HjBleCentral {
       }
       return ok;
     } catch (e) {
-      AppLog.warn('ble', `订阅通知失败 ${label}：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `订阅通知失败 ${label}：${(e as BusinessError).code}`, e);
       this.emitError(`订阅通知失败(${label})`);
       return false;
     }
@@ -991,7 +991,7 @@ export class HjBleCentral {
       }
       return rc;
     } catch (e) {
-      AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${(e as BusinessError).code}`);
+      AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${(e as BusinessError).code}`, e);
       return XyConst.ERR_EXCEPTION;
     }
   }
@@ -1018,7 +1018,7 @@ export class HjBleCentral {
       return new Uint8Array(r.characteristicValue);
     } catch (e) {
       this.lastReadErrorCode = XyConst.ERR_EXCEPTION;
-      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
+      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`, e);
       return new Uint8Array(0);
     }
   }
@@ -1311,7 +1311,7 @@ export class HjBleCentral {
       this.hooks.onRssi(rssi);
       return rssi;
     } catch (e) {
-      AppLog.warn('ble', `读取 RSSI 失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取 RSSI 失败：${(e as BusinessError).code}`, e);
       return 0;
     }
   }
@@ -1510,7 +1510,7 @@ export class HjBleCentral {
       }
       this.handleCharacteristicChange(result);
     } catch (e) {
-      AppLog.warn('ble', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`, e);
       this.emitError(`读取失败(${char.characteristicUuid})`);
     }
   }

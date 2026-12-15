@@ -47,33 +47,45 @@ export class AppLog {
   private static seq: number = 0;
   private static listeners: Array<() => void> = [];
 
-  static debug(tag: string, text: string): void {
-    AppLog.append(LogLevel.DEBUG, tag, text);
+  /** 异常对象 → 可读详情（code/message；stack 单独写入 DEBUG 行，避免污染主日志并脱敏到本地缓冲） */
+  private static errDetail(err?: Object): string {
+    if (err === undefined) {
+      return '';
+    }
+    const e: LoggableError = err as LoggableError;
+    const code: string = e.code !== undefined ? `code=${e.code} ` : '';
+    const msg: string = e.message !== undefined ? e.message : '';
+    return `（${code}${msg}）`;
   }
 
-  static info(tag: string, text: string): void {
-    AppLog.append(LogLevel.INFO, tag, text);
-  }
-
-  static warn(tag: string, text: string): void {
-    AppLog.append(LogLevel.WARN, tag, text);
-  }
-
-  /**
-   * 错误日志（#31）：第二参可选异常对象，自动附带 code/message/stack，避免 98 处 catch 只剩一句话。
-   * 兼容旧调用 AppLog.error(tag, text)。
-   */
-  static error(tag: string, text: string, err?: LoggableError): void {
-    let detail: string = '';
+  private static appendErr(level: LogLevel, tag: string, text: string, err?: Object): void {
+    let stack: string = '';
     if (err !== undefined) {
-      const code: string = err.code !== undefined ? `code=${err.code} ` : '';
-      const msg: string = err.message !== undefined ? err.message : '';
-      detail = `（${code}${msg}）`;
-      if (err.stack !== undefined && err.stack.length > 0) {
-        AppLog.append(LogLevel.DEBUG, tag, `stack/${err.stack}`);
+      const e: LoggableError = err as LoggableError;
+      if (e.stack !== undefined && e.stack.length > 0) {
+        stack = e.stack;
       }
     }
-    AppLog.append(LogLevel.ERROR, tag, text + detail);
+    AppLog.append(level, tag, text + AppLog.errDetail(err));
+    if (stack.length > 0) {
+      AppLog.append(LogLevel.DEBUG, tag, `stack/${stack}`);
+    }
+  }
+
+  static debug(tag: string, text: string, err?: Object): void {
+    AppLog.appendErr(LogLevel.DEBUG, tag, text, err);
+  }
+
+  static info(tag: string, text: string, err?: Object): void {
+    AppLog.appendErr(LogLevel.INFO, tag, text, err);
+  }
+
+  static warn(tag: string, text: string, err?: Object): void {
+    AppLog.appendErr(LogLevel.WARN, tag, text, err);
+  }
+
+  static error(tag: string, text: string, err?: Object): void {
+    AppLog.appendErr(LogLevel.ERROR, tag, text, err);
   }
 
   private static append(level: LogLevel, tag: string, text: string): void {

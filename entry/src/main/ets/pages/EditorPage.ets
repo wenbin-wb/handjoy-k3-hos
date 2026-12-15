@@ -356,7 +356,7 @@ export struct EditorPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '切换方向异常');
+      AppLog.warn('ui', '切换方向异常', e);
     }
   }
 
@@ -387,13 +387,13 @@ export struct EditorPage {
       this.bgPixelMap = undefined;
       this.bgPath = '';
       SettingsStore.setEditorBgUri('');
-      AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}`);
+      AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}`, e);
     } finally {
       if (file !== undefined) {
         try {
           fileIo.closeSync(file);
         } catch (e) {
-          AppLog.warn('ui', '关闭截图文件失败');
+          AppLog.warn('ui', '关闭截图文件失败', e);
         }
       }
     }
@@ -443,7 +443,7 @@ export struct EditorPage {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       this.status = `导入截图失败：code=${err.code} message=${err.message}`;
-      AppLog.warn('ui', `导入对齐背景失败：${err.code}`);
+      AppLog.warn('ui', `导入对齐背景失败：${err.code}`, e);
     }
   }
 
@@ -462,21 +462,21 @@ export struct EditorPage {
       return info.size;
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.warn('ui', `读取截图尺寸失败：code=${err.code} message=${err.message}`);
+      AppLog.warn('ui', `读取截图尺寸失败：code=${err.code} message=${err.message}`, e);
       return undefined;
     } finally {
       if (source !== undefined) {
         try {
           await source.release();
         } catch (e) {
-          AppLog.warn('ui', '释放截图 ImageSource 失败');
+          AppLog.warn('ui', '释放截图 ImageSource 失败', e);
         }
       }
       if (file !== undefined) {
         try {
           fileIo.closeSync(file);
         } catch (e) {
-          AppLog.warn('ui', '关闭截图来源失败');
+          AppLog.warn('ui', '关闭截图来源失败', e);
         }
       }
     }
@@ -497,7 +497,7 @@ export struct EditorPage {
       screenW = d.width;
       screenH = d.height;
     } catch (e) {
-      AppLog.warn('ui', '读取屏幕尺寸失败，跳过截图比例校验');
+      AppLog.warn('ui', '读取屏幕尺寸失败，跳过截图比例校验', e);
       return '';
     }
     const screenLong: number = Math.max(screenW, screenH);
@@ -540,7 +540,7 @@ export struct EditorPage {
       });
     } catch (e) {
       this.status = '截图比例确认弹窗打开失败，已取消导入';
-      AppLog.warn('ui', '截图比例确认弹窗打开失败');
+      AppLog.warn('ui', '截图比例确认弹窗打开失败', e);
     }
   }
 
@@ -553,14 +553,14 @@ export struct EditorPage {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       this.status = `导入截图失败：code=${err.code} message=${err.message}`;
-      AppLog.warn('ui', `拷贝对齐截图失败：${err.code}`);
+      AppLog.warn('ui', `拷贝对齐截图失败：${err.code}`, e);
       return;
     } finally {
       if (srcFile !== undefined) {
         try {
           fileIo.closeSync(srcFile);
         } catch (e) {
-          AppLog.warn('ui', '关闭截图来源失败');
+          AppLog.warn('ui', '关闭截图来源失败', e);
         }
       }
     }
@@ -599,7 +599,7 @@ export struct EditorPage {
       const d: display.Display = display.getDefaultDisplaySync();
       return EditorPage.ratioText(Math.max(d.width, d.height), Math.min(d.width, d.height));
     } catch (e) {
-      AppLog.warn('ui', '读取屏幕比例失败');
+      AppLog.warn('ui', '读取屏幕比例失败', e);
       return '';
     }
   }
@@ -615,7 +615,7 @@ export struct EditorPage {
       try {
         fileIo.unlinkSync(p);
       } catch (e) {
-        AppLog.warn('ui', '删除旧截图失败（可能不存在）');
+        AppLog.warn('ui', '删除旧截图失败（可能不存在）', e);
       }
     }
     this.status = '已清除对齐截图';
@@ -1173,7 +1173,7 @@ export struct EditorPage {
                 }
               });
             } catch (e) {
-              AppLog.warn('ui', '删除存档确认弹窗打开失败');
+              AppLog.warn('ui', '删除存档确认弹窗打开失败', e);
             }
           },
           onSelect: (name: string): void => {
@@ -3162,7 +3162,7 @@ export struct EditorPage {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       this.status = '读取失败：' + err.code + ' ' + err.message;
-      AppLog.warn('xy', `读取槽位 ${slot} 失败：${err.code} ${err.message}`);
+      AppLog.warn('xy', `读取槽位 ${slot} 失败：${err.code} ${err.message}`, e);
     } finally {
       this.busy = false;
     }
@@ -3240,7 +3240,7 @@ export struct EditorPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '编辑器写入确认失败');
+      AppLog.warn('ui', '编辑器写入确认失败', e);
     }
   }
 
@@ -3371,7 +3371,7 @@ export struct EditorPage {
       } else {
         const err: BusinessError = e as BusinessError;
         this.status = `写入异常：code=${err.code} ${err.message}`;
-        AppLog.warn('xy', `编辑器写入异常：code=${err.code} message=${err.message}`);
+        AppLog.warn('xy', `编辑器写入异常：code=${err.code} message=${err.message}`, e);
       }
     }
     this.busy = false;
@@ -3392,7 +3392,7 @@ export struct EditorPage {
     try {
       this.saveGuideDialog.open();
     } catch (e) {
-      AppLog.warn('ui', '保存成功引导弹窗打开失败');
+      AppLog.warn('ui', '保存成功引导弹窗打开失败', e);
     }
   }
 
@@ -3453,7 +3453,7 @@ export struct EditorPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '未保存修改确认弹窗打开失败');
+      AppLog.warn('ui', '未保存修改确认弹窗打开失败', e);
       onCancel();
     }
   }
@@ -3491,7 +3491,7 @@ export struct EditorPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '关闭确认弹窗打开失败');
+      AppLog.warn('ui', '关闭确认弹窗打开失败', e);
       this.doPop();
     }
   }
@@ -3523,7 +3523,7 @@ export struct EditorPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '恢复默认确认弹窗打开失败');
+      AppLog.warn('ui', '恢复默认确认弹窗打开失败', e);
     }
   }
 
@@ -3544,7 +3544,7 @@ export struct EditorPage {
           source = `默认预置 ${name}`;
         }
       } catch (e) {
-        AppLog.warn('ui', `恢复默认读取内置预置失败：${(e as BusinessError).code}`);
+        AppLog.warn('ui', `恢复默认读取内置预置失败：${(e as BusinessError).code}`, e);
       }
     }
     if (loaded === null) {
@@ -3602,7 +3602,7 @@ export struct EditorPage {
       const d: display.Display = display.getDefaultDisplaySync();
       return XyPresetBridge.ratioOfScreen(d.width, d.height);
     } catch (e) {
-      AppLog.warn('ui', '读取屏幕比例失败，按默认比例选预置行');
+      AppLog.warn('ui', '读取屏幕比例失败，按默认比例选预置行', e);
       return EditConst.RATIO_DEFAULT;
     }
   }

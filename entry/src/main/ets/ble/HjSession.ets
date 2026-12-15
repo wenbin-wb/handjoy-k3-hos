@@ -215,7 +215,7 @@ export class HjSession {
         try {
           this.listeners[i].onEvent(ev);
         } catch (e) {
-          AppLog.warn('ui', '输入事件回调异常');
+          AppLog.warn('ui', '输入事件回调异常', e);
         }
       }
     };
@@ -247,7 +247,7 @@ export class HjSession {
         try {
           this.listeners[i].onXiaoyao(st);
         } catch (e) {
-          AppLog.warn('ui', '逍遥状态回调异常');
+          AppLog.warn('ui', '逍遥状态回调异常', e);
         }
       }
       this.emitState();
@@ -284,7 +284,7 @@ export class HjSession {
       try {
         this.listeners[i].onState(snap);
       } catch (e) {
-        AppLog.warn('ui', '状态回调异常');
+        AppLog.warn('ui', '状态回调异常', e);
       }
     }
   }

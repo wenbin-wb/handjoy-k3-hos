@@ -28,7 +28,7 @@ export class PermissionUtil {
       return status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.warn('perm', `查询蓝牙权限状态失败：code=${err.code} message=${err.message}`);
+      AppLog.warn('perm', `查询蓝牙权限状态失败：code=${err.code} message=${err.message}`, e);
       return false;
     }
   }
@@ -47,7 +47,7 @@ export class PermissionUtil {
       return granted;
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.error('perm', `申请蓝牙权限失败：${err.code}`);
+      AppLog.error('perm', `申请蓝牙权限失败：${err.code}`, e);
       return false;
     }
   }

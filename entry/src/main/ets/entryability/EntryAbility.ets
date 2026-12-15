@@ -33,7 +33,7 @@ export default class EntryAbility extends UIAbility {
         this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
       }
     } catch (err) {
-      AppLog.warn('ui', '设置颜色模式失败');
+      AppLog.warn('ui', '设置颜色模式失败', err);
     }
     HjSession.get().autoReconnect = SettingsStore.getAutoReconnect();
     // 开发者选项：布局档位覆盖（-1 表示跟随窗口）

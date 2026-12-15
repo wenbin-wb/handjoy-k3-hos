@@ -38,7 +38,7 @@ export class BreakpointUtil {
     try {
       bp = ui.getWindowWidthBreakpoint();
     } catch (e) {
-      AppLog.warn('ui', '读取窗口断点失败，按紧凑档位渲染');
+      AppLog.warn('ui', '读取窗口断点失败，按紧凑档位渲染', e);
       return ScreenTier.COMPACT;
     }
     if (bp === WidthBreakpoint.WIDTH_XS || bp === WidthBreakpoint.WIDTH_SM) {

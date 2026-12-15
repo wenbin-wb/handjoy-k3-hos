@@ -359,7 +359,7 @@ export struct PresetPage {
       showToast(this.getUIContext(), '已读取文件并解析');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.warn('ui', `文件导入失败：${err.code}`);
+      AppLog.warn('ui', `文件导入失败：${err.code}`, e);
       showToast(this.getUIContext(), `文件导入失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
     }
   }
@@ -396,7 +396,7 @@ export struct PresetPage {
       showToast(this.getUIContext(), '已导出 .d 文件');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.warn('ui', `文件导出失败：${err.code}`);
+      AppLog.warn('ui', `文件导出失败：${err.code}`, e);
       showToast(this.getUIContext(), `文件导出失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
     }
   }

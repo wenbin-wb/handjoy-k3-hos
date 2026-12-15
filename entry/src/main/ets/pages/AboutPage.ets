@@ -217,7 +217,7 @@ export struct AboutPage {
         this.copyText(url);
       });
     } catch (e) {
-      AppLog.warn('ui', `打开链接参数非法：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `打开链接参数非法：${(e as BusinessError).code}`, e);
       this.copyText(url);
     }
   }
@@ -228,7 +228,7 @@ export struct AboutPage {
       await pasteboard.getSystemPasteboard().setData(data);
       showToast(this.getUIContext(), '已复制：' + text, AppConst.TOAST_DEFAULT_MS);
     } catch (e) {
-      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`, e);
       showToast(this.getUIContext(), '复制失败', AppConst.TOAST_DEFAULT_MS);
     }
   }

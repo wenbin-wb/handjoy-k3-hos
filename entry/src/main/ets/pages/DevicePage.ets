@@ -168,7 +168,7 @@ export struct DevicePage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '键位槽写入确认失败');
+      AppLog.warn('ui', '键位槽写入确认失败', e);
     }
   }
 
@@ -314,7 +314,7 @@ export struct DevicePage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', 'A/M 说明弹窗失败');
+      AppLog.warn('ui', 'A/M 说明弹窗失败', e);
     }
   }
 

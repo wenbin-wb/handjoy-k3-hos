@@ -321,7 +321,7 @@ export struct SettingsPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '激活说明弹窗失败');
+      AppLog.warn('ui', '激活说明弹窗失败', e);
     }
   }
 
@@ -335,7 +335,7 @@ export struct SettingsPage {
         this.copyToClipboard(url);
       });
     } catch (e) {
-      AppLog.warn('ui', `打开链接失败：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `打开链接失败：${(e as BusinessError).code}`, e);
       this.copyToClipboard(url);
     }
   }
@@ -346,7 +346,7 @@ export struct SettingsPage {
       await pasteboard.getSystemPasteboard().setData(data);
       showToast(this.getUIContext(), '链接已复制，可在浏览器打开', AppConst.TOAST_DEFAULT_MS);
     } catch (e) {
-      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`, e);
     }
   }
 
@@ -553,7 +553,7 @@ export struct SettingsPage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '重置确认弹窗失败');
+      AppLog.warn('ui', '重置确认弹窗失败', e);
     }
   }
 
@@ -568,7 +568,7 @@ export struct SettingsPage {
       }
       EditStore.clearAuto();
     } catch (e) {
-      AppLog.warn('ui', `清除本地存档失败：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `清除本地存档失败：${(e as BusinessError).code}`, e);
     }
     this.modelOverride = -1;
     this.modelOverrideName = '自动识别';
@@ -600,7 +600,7 @@ export struct SettingsPage {
         ctx.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
       }
     } catch (e) {
-      AppLog.warn('ui', '切换颜色模式失败');
+      AppLog.warn('ui', '切换颜色模式失败', e);
     }
   }
 

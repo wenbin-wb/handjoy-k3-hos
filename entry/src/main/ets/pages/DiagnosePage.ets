@@ -100,7 +100,7 @@ export struct DiagnosePage {
       const items: Array<PresetTestItem> = await runPresetLibrarySelfTest(rm);
       this.presetItems = this.presetItems.concat(items);
     } catch (e) {
-      AppLog.warn('biz', '预置资源自检失败');
+      AppLog.warn('biz', '预置资源自检失败', e);
     }
   }
 

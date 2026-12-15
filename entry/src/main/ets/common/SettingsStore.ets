@@ -22,7 +22,7 @@ export class SettingsStore {
       SettingsStore.store = preferences.getPreferencesSync(ctx, options);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.error('biz', `设置存储初始化失败：${err.code}`);
+      AppLog.error('biz', `设置存储初始化失败：${err.code}`, e);
     }
   }
 
@@ -76,7 +76,7 @@ export class SettingsStore {
         AppLog.warn('biz', `设置写入失败：${e.code}`);
       });
     } catch (e) {
-      AppLog.warn('biz', '设置写入异常');
+      AppLog.warn('biz', '设置写入异常', e);
     }
   }
 
@@ -92,7 +92,7 @@ export class SettingsStore {
         AppLog.warn('biz', `清空设置失败：${e.code}`);
       });
     } catch (e) {
-      AppLog.warn('biz', '清空设置异常');
+      AppLog.warn('biz', '清空设置异常', e);
     }
   }
 

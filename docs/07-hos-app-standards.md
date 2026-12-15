@@ -156,3 +156,9 @@ entry/src/main/ets/
 | `ContainerReader`（API 26 组件级断点） | 现有页面级断点已满足需求；组件级断点适合复杂自适应组件，后续做「输入可视化」重布局时可引入。 |
 | 原子化服务/卡片 | 本工具属长时连接型应用，不适合原子化投递。 |
 | 2in1 `inputEventClient` 注入预研 | 需 `ohos.permission.CONTROL_DEVICE` 与 ACL 授权，个人开发者无法获取；仅在文档中记录，不实现。 |
+
+
+### 异常日志约定（#31）
+
+- `AppLog.warn/info/error/debug(tag, text, err?)` 第三参传异常对象：主日志自动带 `code`/`message`，`stack` 写入同 tag 的 DEBUG 行（仅本地缓冲，不打印到 hilog）。
+- `catch` 块必须记录异常对象；只有清理阶段的二次异常/返回默认值的纯探测允许注释后忽略，且不得吞掉业务失败。
