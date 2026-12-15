@@ -3,6 +3,7 @@
  * 规范：NavDestination 页面；设置项按设备能力矩阵置灰并给出原因，不做「看起来能用其实不支持」的假按钮。
  */
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import { AppConst } from '../common/AppConst';
 import { HjProtoGen } from '../ble/HjBleCentral';
 import { HjConnectType, HjPadType } from '../common/HjConst';
 import { XyConst } from '../common/XyUuids';
@@ -66,7 +67,7 @@ export struct DevicePage {
       this.snap = s;
     };
     this.listener.onError = (msg: string): void => {
-      showToast(this.getUIContext(), msg, 2000);
+      showToast(this.getUIContext(), msg, AppConst.TOAST_DEFAULT_MS);
     };
     this.listener.onInput = (): void => {
     };
@@ -328,7 +329,7 @@ export struct DevicePage {
             isEnabled: this.snap.connected,
             onTap: async (): Promise<void> => {
               await this.session.refreshInfo();
-              showToast(this.getUIContext(), '设备信息查询已发送', 2000);
+              showToast(this.getUIContext(), '设备信息查询已发送', AppConst.TOAST_DEFAULT_MS);
             }
           })
             .layoutWeight(1)
@@ -433,11 +434,11 @@ export struct DevicePage {
               .backgroundColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
               .onClick(() => {
                 if (!this.canSetRecoil()) {
-                  showToast(this.getUIContext(), `压枪配置不可用：${this.recoilUnavailableReason()}`, 2000);
+                  showToast(this.getUIContext(), `压枪配置不可用：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
                 if (!this.recoilReady()) {
-                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', 2000);
+                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
                 // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
@@ -535,11 +536,11 @@ export struct DevicePage {
   /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
   private async saveRecoil(slot: number, value: number): Promise<void> {
     if (!this.canSetRecoil()) {
-      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, 2000);
+      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
       return;
     }
     if (!this.recoilReady()) {
-      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', 2000);
+      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     const cur: Array<number> = this.recoilValues();
@@ -554,9 +555,9 @@ export struct DevicePage {
     }
     const rc: number = await this.session.writeRecoilConfig(payload);
     if (rc === XyConst.ERR_OK) {
-      showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, 2000);
+      showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, AppConst.TOAST_DEFAULT_MS);
     } else {
-      showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, 2000);
+      showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
     }
   }
 
@@ -586,7 +587,7 @@ export struct DevicePage {
               .enabled(this.canSetPadType())
               .onClick(async () => {
                 const ok: boolean = await this.session.setPadType(HjPadType.ABSOLUTE);
-                showToast(this.getUIContext(), ok ? '触摸板=绝对 已生效' : '触摸板=绝对 设置失败（见错误提示）', 2000);
+                showToast(this.getUIContext(), ok ? '触摸板=绝对 已生效' : '触摸板=绝对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为绝对模式')
             Button('相对')
@@ -597,7 +598,7 @@ export struct DevicePage {
               .enabled(this.canSetPadType())
               .onClick(async () => {
                 const ok: boolean = await this.session.setPadType(HjPadType.RELATIVE);
-                showToast(this.getUIContext(), ok ? '触摸板=相对 已生效' : '触摸板=相对 设置失败（见错误提示）', 2000);
+                showToast(this.getUIContext(), ok ? '触摸板=相对 已生效' : '触摸板=相对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为相对模式')
           }
@@ -768,9 +769,9 @@ export struct DevicePage {
   private async switchHid(): Promise<void> {
     const ok: boolean = await this.session.setConnectType(HjConnectType.HID);
     if (ok) {
-      showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', 2000);
+      showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', AppConst.TOAST_DEFAULT_MS);
     } else {
-      showToast(this.getUIContext(), '切换失败，请查看页面提示或重试', 2000);
+      showToast(this.getUIContext(), '切换失败，请查看页面提示或重试', AppConst.TOAST_DEFAULT_MS);
     }
   }
 }

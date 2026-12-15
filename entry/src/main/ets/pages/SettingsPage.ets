@@ -177,7 +177,7 @@ export struct SettingsPage {
     this.modelOverrideName = type < 0 ? '自动识别' : label;
     SettingsStore.setDeviceTypeOverride(type);
     SettingsStore.setDeviceTypeOverrideName(type < 0 ? '' : label);
-    showToast(this.getUIContext(), type < 0 ? '已改为自动识别设备型号' : `已指定型号：${label}（重新连接后生效）`, 1600);
+    showToast(this.getUIContext(), type < 0 ? '已改为自动识别设备型号' : `已指定型号：${label}（重新连接后生效）`, AppConst.TOAST_DEFAULT_MS);
   }
 
   @Builder
@@ -291,7 +291,7 @@ export struct SettingsPage {
       tid = 979; // Tmax（官方 id 9）
     }
     if (tid === 0) {
-      showToast(this.getUIContext(), '该设备暂无设置教程', 1600);
+      showToast(this.getUIContext(), '该设备暂无设置教程', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=' + tid + '&extra=');
@@ -344,7 +344,7 @@ export struct SettingsPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      showToast(this.getUIContext(), '链接已复制，可在浏览器打开', 1600);
+      showToast(this.getUIContext(), '链接已复制，可在浏览器打开', AppConst.TOAST_DEFAULT_MS);
     } catch (e) {
       AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
     }
@@ -584,7 +584,7 @@ export struct SettingsPage {
     KeepAlive.start();
     // 主题真正跟随系统（旧实现只改状态，不调用 setColorMode）
     this.setColorMode(0);
-    showToast(this.getUIContext(), '已重置本地设置与存档，重新进入应用生效', 2500);
+    showToast(this.getUIContext(), '已重置本地设置与存档，重新进入应用生效', AppConst.TOAST_LONG_MS);
   }
 
   private setColorMode(mode: number): void {

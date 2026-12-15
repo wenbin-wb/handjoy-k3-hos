@@ -4,6 +4,7 @@
  * 说明：鸿蒙端无法注入触摸，这里提供「配置数据可读、可校验、可导出」能力，便于与原安卓版配置互通。
  */
 import { common } from '@kit.AbilityKit';
+import { AppConst } from '../common/AppConst';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { resourceManager } from '@kit.LocalizationKit';
@@ -359,7 +360,7 @@ export struct PresetPage {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       AppLog.warn('ui', `文件导入失败：${err.code}`);
-      showToast(this.getUIContext(), `文件导入失败：${err.code} ${err.message}`, 2200);
+      showToast(this.getUIContext(), `文件导入失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
     }
   }
 
@@ -396,7 +397,7 @@ export struct PresetPage {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       AppLog.warn('ui', `文件导出失败：${err.code}`);
-      showToast(this.getUIContext(), `文件导出失败：${err.code} ${err.message}`, 2200);
+      showToast(this.getUIContext(), `文件导出失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
     }
   }
 

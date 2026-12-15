@@ -25,7 +25,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { AppLog } from '../common/AppLog';
-import { RouteName } from '../common/AppConst';
+import { RouteName , AppConst} from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SegBtn, DirKeyCell } from '../view/EditorWidgets';
 import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
@@ -3212,7 +3212,7 @@ export struct EditorPage {
     const blocked: string = this.writeBlockedReason();
     if (blocked.length > 0) {
       this.status = '无法写入：' + blocked;
-      showToast(this.getUIContext(), this.status, 2500);
+      showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
       return;
     }
     // 与 doWrite 用同一份「已同步当前设备画像」的副本校验：如连接 Tmax(type=4) 时能提示鼠标段会被丢弃

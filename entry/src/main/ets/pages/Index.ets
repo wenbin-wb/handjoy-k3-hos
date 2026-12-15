@@ -6,7 +6,7 @@
 import { common } from '@kit.AbilityKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjScanItem } from '../ble/HjBleCentral';
-import { RouteName } from '../common/AppConst';
+import { RouteName , AppConst} from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
 import { PermissionUtil, PermState } from '../common/PermissionUtil';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
@@ -49,7 +49,7 @@ struct Index {
     };
     this.listener.onError = (msg: string): void => {
       this.lastError = msg;
-      showToast(this.getUIContext(), msg, 2600);
+      showToast(this.getUIContext(), msg, AppConst.TOAST_LONG_MS);
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
@@ -85,7 +85,7 @@ struct Index {
     const ok: boolean = await PermissionUtil.request(ctx);
     this.permState = ok ? PermState.GRANTED : PermState.DENIED;
     if (!ok) {
-      showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', 2000);
+      showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', AppConst.TOAST_DEFAULT_MS);
     }
     return ok;
   }
