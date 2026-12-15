@@ -42,3 +42,5 @@
 
 
 > 增量（Round 4）：EditorPage 顶部工具栏已拆到 `view/EditorToolbar.ets`（`EditorToolbarCallbacks` 回调交回业务），EditorPage 3658→约 3540 行；画布/配置面板/写入状态机与 #33 状态管理仍未拆，保持 open。
+
+- 注：新增 `view/EditorToolbar.ets` 使用 `@Component + @Prop` 以便父组件状态变化时刷新，lint 新增 1 条既有类型的 custom-component 性能提示（0 error）。
