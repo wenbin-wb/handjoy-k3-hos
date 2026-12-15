@@ -81,9 +81,10 @@ APKTOOL_JAR="$TOOLS/apktool.jar"
 fetch() {  # fetch <url> <outfile>
   local url="$1" out="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fL --retry 3 --connect-timeout 30 -o "$out" "$url"
+    # 工具包体积较大（jadx ~110 MB、apktool ~20 MB），超时给足；支持断点续传
+    curl -fL --retry 3 --connect-timeout 30 --max-time 1800 -C - -o "$out" "$url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -O "$out" "$url"
+    wget --tries=3 --timeout=60 --continue -O "$out" "$url"
   else
     return 1
   fi
@@ -97,7 +98,7 @@ ensure_jadx() {
   fi
   local url="https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip"
   local tmp; tmp="$(mktemp -d)"
-  info "下载 jadx ${JADX_VERSION} ..."
+  info "下载 jadx ${JADX_VERSION}（约 110 MB，慢速网络需数分钟）..."
   if [[ $DRY_RUN -eq 0 ]]; then
     if fetch "$url" "$tmp/jadx.zip" && command -v unzip >/dev/null 2>&1; then
       mkdir -p "$JADX_DIR"
@@ -122,7 +123,7 @@ ensure_apktool() {
     return 1
   fi
   local url="https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
-  info "下载 apktool ${APKTOOL_VERSION} ..."
+  info "下载 apktool ${APKTOOL_VERSION}（约 20 MB）..."
   if [[ $DRY_RUN -eq 0 ]]; then
     if fetch "$url" "$APKTOOL_JAR"; then
       info "apktool 就绪：$APKTOOL_JAR"

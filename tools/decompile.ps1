@@ -92,10 +92,10 @@ function Get-Jadx {
     }
     $url = "https://github.com/skylot/jadx/releases/download/v$JadxVersion/jadx-$JadxVersion.zip"
     $zip = Join-Path $env:TEMP "jadx-$JadxVersion.zip"
-    Info "下载 jadx $JadxVersion ..."
+    Info "下载 jadx $JadxVersion（约 110 MB，慢速网络需数分钟）..."
     try {
         if (-not $DryRun) {
-            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 300
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 900
             New-Item -ItemType Directory -Force -Path $JadxDir | Out-Null
             Expand-Archive -Path $zip -DestinationPath $JadxDir -Force
             Remove-Item $zip -Force -ErrorAction SilentlyContinue
@@ -117,10 +117,10 @@ function Get-Apktool {
         return $false
     }
     $url = "https://github.com/iBotPeaches/Apktool/releases/download/v$ApktoolVersion/apktool_$($ApktoolVersion).jar"
-    Info "下载 apktool $ApktoolVersion ..."
+    Info "下载 apktool $ApktoolVersion（约 20 MB）..."
     try {
         if (-not $DryRun) {
-            Invoke-WebRequest -Uri $url -OutFile $ApktoolJar -UseBasicParsing -TimeoutSec 300
+            Invoke-WebRequest -Uri $url -OutFile $ApktoolJar -UseBasicParsing -TimeoutSec 900
         }
         Info "apktool 就绪：$ApktoolJar"
         return $true

@@ -47,6 +47,10 @@ re/jadx_extra/  上面两个 dex 的 Java 反编译
 | apktool | 2.9.3 | `https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar` | `tools/apktool.jar` |
 
 前置依赖：**JDK 11+**（DevEco Studio 自带的 JBR 就行，脚本会自动找）。
+
+> **首次运行会下载约 130 MB 工具**（jadx 完整包 110 MB + apktool 20 MB，jadx 官方只提供
+> 含 GUI 的完整发行包）。慢速网络下可能要几分钟；脚本超时已放宽到 15–30 分钟并支持断点续传。
+> 不想等就从旧机器把 `tools/jadx/` 和 `tools/apktool.jar` 拷过来，用 `--skip-download`。
 `unzip`（macOS/Linux 自带；Windows 上 Git Bash 也有，脚本还会回退到 Python 的 zipfile）。
 
 要固定其他版本：
