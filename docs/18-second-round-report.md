@@ -46,3 +46,5 @@
 - 注：新增 `view/EditorToolbar.ets` 使用 `@Component + @Prop` 以便父组件状态变化时刷新，lint 新增 1 条既有类型的 custom-component 性能提示（0 error）。
 
 > 增量（Round 5）：子触点（分身点/蓝色松开点）收集与 `SubPoint` 类拆到 `editor/EditorSubPoints.ets`（纯数据函数 `collectSubPoints`），EditorPage 3543→3504 行；画布/配置面板/写入状态机与 #33 状态管理仍未拆。
+
+> 增量（Round 6）：截图比例校验/显示（`ratioText`/`screenRatioText`/`checkBackgroundRatio`）拆到 `editor/EditorBackground.ets`，EditorPage 3504→3446 行。

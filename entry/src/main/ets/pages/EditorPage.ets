@@ -32,6 +32,7 @@ import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
 import { EditorToolbar, EditorToolbarCallbacks } from '../view/EditorToolbar';
 import { SubPoint, collectSubPoints } from '../editor/EditorSubPoints';
+import { checkBackgroundRatio, ratioText, screenRatioText } from '../editor/EditorBackground';
 import { showToast } from '../view/Toast';
 import {
   CfgItem,
@@ -228,8 +229,6 @@ export struct EditorPage {
   private static readonly STRATEGY_UTMAN_COMPAT: number = 3;
   /** 连续点击默认频率：DragViewConfigKeyRepeatUtman.java:27 `q = 5`、:135-137 `freq == 0 → setFreq(q)` */
   private static readonly REPEAT_FREQ_DEFAULT: number = 5;
-  /** 截图比例告警阈值：截图横屏比例与当前屏幕横屏比例相差超过 5% 即提示（#16） */
-  private static readonly BG_RATIO_TOLERANCE: number = 0.05;
   /** 方向切换请求序号（#14：防止异步 getLastWindow 的晚到回调覆盖「已退出页面」的竖屏恢复） */
   private orientationSeq: number = 0;
 
@@ -418,7 +417,7 @@ export struct EditorPage {
       if (size !== undefined) {
         w = size.width;
         h = size.height;
-        const reason: string = this.checkBackgroundRatio(w, h);
+        const reason: string = checkBackgroundRatio(w, h);
         if (reason.length > 0) {
           this.confirmImportBackground(result.photoUris[0], dst, w, h, reason);
           return;
@@ -469,42 +468,6 @@ export struct EditorPage {
     }
   }
 
-  /**
-   * 校验截图比例（#16）：竖屏（w < h）或与当前屏幕横屏比例相差超过 5% 时返回提示原因；空串 = 可接受。
-   * 只提示、不静默拉伸：由用户选择「仍然导入」或「取消」。
-   */
-  private checkBackgroundRatio(w: number, h: number): string {
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-      return '';
-    }
-    let screenW: number = 0;
-    let screenH: number = 0;
-    try {
-      const d: display.Display = display.getDefaultDisplaySync();
-      screenW = d.width;
-      screenH = d.height;
-    } catch (e) {
-      AppLog.warn('ui', '读取屏幕尺寸失败，跳过截图比例校验', e);
-      return '';
-    }
-    const screenLong: number = Math.max(screenW, screenH);
-    const screenShort: number = Math.min(screenW, screenH);
-    if (screenLong <= 0 || screenShort <= 0) {
-      return '';
-    }
-    if (w < h) {
-      return `截图为竖屏（${w}×${h}），编辑器画布是横屏（屏幕 ${screenW}×${screenH}），导入后会按整屏拉伸并与游戏画面错位，建议在游戏横屏状态下重新截图`;
-    }
-    const shotRatio: number = w / h;
-    const screenRatio: number = screenLong / screenShort;
-    const diff: number = Math.abs(shotRatio - screenRatio) / screenRatio;
-    if (diff > EditorPage.BG_RATIO_TOLERANCE) {
-      return `截图比例 ${shotRatio.toFixed(2)}:1（${w}×${h}）与屏幕横屏比例 ${screenRatio.toFixed(2)}:1` +
-        `（${screenW}×${screenH}）相差 ${(diff * 100).toFixed(0)}%`;
-    }
-    return '';
-  }
-
   /** 截图比例异常时的确认弹窗（#16）：取消 = 不导入；仍然导入 = 拷贝进沙箱并加载 */
   private confirmImportBackground(uri: string, dst: string, w: number, h: number, reason: string): void {
     try {
@@ -521,7 +484,7 @@ export struct EditorPage {
         secondaryButton: {
           value: '取消',
           action: (): void => {
-            this.status = `已取消导入截图（${w}×${h}，比例 ${EditorPage.ratioText(w, h)} 与屏幕不一致）`;
+            this.status = `已取消导入截图（${w}×${h}，比例 ${ratioText(w, h)} 与屏幕不一致）`;
           }
         }
       });
@@ -558,8 +521,8 @@ export struct EditorPage {
       // 新截图默认全不透明并显示：避免沿用上次调低的透明度导致导入后看不见
       this.bgOpacity = 1;
       this.bgVisible = true;
-      const shotRatio: string = EditorPage.ratioText(w, h);
-      const screenRatio: string = this.screenRatioText();
+      const shotRatio: string = ratioText(w, h);
+      const screenRatio: string = screenRatioText();
       const sizePart: string = w > 0 && h > 0
         ? `${w}×${h}（${w < h ? '竖屏' : '横屏'}，比例 ${shotRatio}${screenRatio.length > 0 ? '；屏幕 ' + screenRatio : ''}）`
         : '（未读取到尺寸，未做比例校验）';
@@ -568,27 +531,6 @@ export struct EditorPage {
       this.status = '截图已保存，但读取失败（可能不是图片格式）';
     }
     AppLog.info('ui', `编辑器已导入对齐背景 ${w}×${h}`);
-  }
-
-  /** 宽高 → 长边/短边比例文字（如 2.23:1）；非法值返回 '-' */
-  private static ratioText(w: number, h: number): string {
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-      return '-';
-    }
-    const long: number = Math.max(w, h);
-    const short: number = Math.min(w, h);
-    return `${(long / short).toFixed(2)}:1`;
-  }
-
-  /** 当前屏幕横屏比例文字（长边/短边）；读取失败返回空串 */
-  private screenRatioText(): string {
-    try {
-      const d: display.Display = display.getDefaultDisplaySync();
-      return EditorPage.ratioText(Math.max(d.width, d.height), Math.min(d.width, d.height));
-    } catch (e) {
-      AppLog.warn('ui', '读取屏幕比例失败', e);
-      return '';
-    }
   }
 
   private clearBackground(): void {
