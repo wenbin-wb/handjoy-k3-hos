@@ -8,6 +8,17 @@
 #           需要时：Expand-Archive -Path .\zhiwan.apk -DestinationPath .\re\apk
 #   这样 docs/13、docs/14、docs/15 里所有 `文件:行号` 证据都能被独立验证，
 #   不再依赖「从旧机器拷贝 re/」这种外部前提。
+# re/ 只允许「反编译产物」入库；根下散落的其它文件（分析脚本、UI dump、lint 结果等）
+# 一律忽略，避免临时文件混进版本库（此前 re/ 整体被 ignore 挡住了这个问题）
+/re/*
+!/re/apktool/
+!/re/jadx/
+!/re/jadx_extra/
+!/re/extra/
+!/re/jars/
+!/re/README.md
+
+# re/apk 只是 unzip zhiwan.apk 的中间产物，可由 apk 重新生成，不重复存
 /re/apk/
 /re.zip
 
