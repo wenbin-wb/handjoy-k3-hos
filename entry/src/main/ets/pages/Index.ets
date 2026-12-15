@@ -32,6 +32,8 @@ struct Index {
   @State privacyAgreed: boolean = false;
   /** 蓝牙权限：PermState.UNKNOWN/GRANTED/DENIED */
   @State permState: number = PermState.UNKNOWN;
+  /** 最近一次连接/扫描错误（#25：蓝牙未开等给出持续引导而非一闪而过的 toast） */
+  @State lastError: string = '';
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
@@ -46,7 +48,8 @@ struct Index {
       this.scanItems = items;
     };
     this.listener.onError = (msg: string): void => {
-      showToast(this.getUIContext(), msg, 2000);
+      this.lastError = msg;
+      showToast(this.getUIContext(), msg, 2600);
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
@@ -256,7 +259,7 @@ struct Index {
           ActionTile({
             title: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描设备'),
             desc: this.snap.connecting ? `正在连接 ${this.snap.deviceName.length > 0 ? this.snap.deviceName : '设备'}…`
-              : (this.snap.scanning ? `正在搜索附近的键盘（已发现 ${this.scanItems.length} 台）`
+              : (this.snap.scanning ? `正在搜索附近的键盘（已发现 ${this.scanItems.length} 台，约 8 秒后结束）`
                 : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限')),
             primary: true,
             // #40：未授权时也要可点——点击后先拉起权限申请；旧实现 isEnabled=false 把授权分支变成死代码
@@ -290,6 +293,25 @@ struct Index {
             .layoutWeight(1)
         }
         .width('100%')
+
+        if (this.lastError.length > 0) {
+          Column({ space: 3 }) {
+            Text(this.lastError)
+              .fontSize(10)
+              .fontColor($r('app.color.danger'))
+              .width('100%')
+            if (this.lastError.indexOf('蓝牙未开启') >= 0 || this.lastError.indexOf('2900003') >= 0) {
+              Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，可点「重新申请」检查权限。')
+                .fontSize(10)
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding(8)
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+        }
 
         Row({ space: 8 }) {
           StatusChip({

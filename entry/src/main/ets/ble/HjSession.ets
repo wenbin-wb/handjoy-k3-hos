@@ -477,8 +477,8 @@ export class HjSession {
     return ok;
   }
 
-  async setPadType(type: number): Promise<void> {
-    await this.ble.setPadType(type);
+  async setPadType(type: number): Promise<boolean> {
+    return await this.ble.setPadType(type);
   }
 
   async requestKeymap(slot: number): Promise<void> {

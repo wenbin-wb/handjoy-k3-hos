@@ -200,6 +200,26 @@ export struct ActionTile {
   }
 }
 
+/** 加载中提示（#27：统一 LoadingProgress + 文案，替代各页纯文字“正在读取…”） */
+@Builder
+export function LoadingRow(text: string) {
+  Row({ space: 8 }) {
+    LoadingProgress()
+      .width(18)
+      .height(18)
+      .color($r('app.color.brand'))
+    Text(text)
+      .fontSize(11)
+      .fontColor($r('app.color.text_tertiary'))
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+  }
+  .width('100%')
+  .justifyContent(FlexAlign.Center)
+  .padding({ top: 12, bottom: 12 })
+  .accessibilityText(text)
+}
+
 /** 空状态提示（纯展示，用 Builder） */
 @Builder
 export function EmptyTip(text: string) {

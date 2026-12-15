@@ -15,9 +15,9 @@
 | #22 断连残留逍遥状态 | ✅（第一轮） | `cleanup()` 清 11 个 xy* 引用与 `xyStatus`；真机断连/重连正常；本轮关闭 |
 | #23 GATT 19 配对失效 | ✅（平台边界） | 本机 SDK 无解绑 API；`describeBleError(19)` 与连接超时文案给出「系统蓝牙忽略设备→重新连接」步骤 |
 | #24 恢复默认/添加按键分档 | ✅（手柄布局边界） | 恢复默认优先按当前机型/比例载入内置预置，失败才 blank，带二次确认与来源状态；添加按键按 `adapter.a.b()`：1/3/6 键鼠、2/4/5 手柄、8 Xmax 提示；手柄方向键布局本版未实现（明确提示） |
-| #25 首页连接体验 | ✅/部分 | 冷启动读取上次设备；连接中按钮变「取消连接」；扫描显示已发现 N 台；错误/权限引导保留 |
+| #25 首页连接体验 | ✅ | 冷启动读取上次设备；连接中按钮变「取消连接」；扫描显示已发现 N 台 + 约 8 秒；`lastError` 持续显示错误卡片，蓝牙未开时给出系统设置路径 |
 | #26 误触与写入互斥 | ✅ | 删除存档二次确认 + 44vp 热区；写入 busy 遮罩/门禁/`writeBlockedReason` 前置原因；工具栏入口 minHeight 44vp |
-| #27 反馈可信度 | 部分 | 版本号 AppScope 改 2.2.2 与 AppConst 一致；Settings `openLink` Promise 失败回退复制；诊断清空已有；LoadingProgress/LoadingRow 与 setPadType 全面 await 分支未全部完成 |
+| #27 反馈可信度 | ✅/部分 | 版本号 2.2.2 对齐；Settings openLink Promise 失败回退复制；新增 LoadingRow 并用于 PresetPage 加载；setPadType 返回值→DevicePage 按结果显示成功/失败；refreshInfo await；其余页面加载态未全量接入 |
 | #28 设置页对齐 | ✅/部分 | 新增「与安卓原版的差异」卡（映射加强/悬浮球/游戏模式不可用原因）+ 知识库入口；重置清空全部偏好 + 本地存档/自动存档 + 运行时状态；EntryAbility 冷启动读取保活；设置页 `onShown` 同步专业模式；Index `onPageShow` 同步隐私同意 |
 | #29 帮助与数据交换 | ✅ | 设备页新增「逍遥模式与 A/M 空间」卡（三段说明 + Win+Alt+1/2）；PresetPage 文件选择器导入 `.d/.json/.txt`、导出 `.d`；导入成功回填详情，「载入到编辑器」可用 |
 | #30 主题/无障碍 | 部分 | 深色 `brand` 改 #1E64D6 修复白字对比度（原 #4C9AFF）；新增多个 `accessibilityText`；弹窗主次按钮语义未全量重排 |
@@ -25,7 +25,7 @@
 | #32 常量/魔法值 | 部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`；`screenMin` 回退用 `EditConst.SCREEN_MIN_DEFAULT`；toast 时长/slot 裸数字/包偏移尚未全清 |
 | #33 EditorPage 状态管理 | 未完成 | renderTick/53 @State/@Observed 未重构；ForEach 稳定 key 与拖拽性能属后续架构工作 |
 | #34 工程卫生 | 部分 | `deviceTypes` 补 `2in1`；删除未使用 `@ohos/hypium/@ohos/hamock`；零引用导出/自检分包未全做 |
-| #35 文档不符 | 部分 | 本轮报告/README/HANDOFF 更新；docs/07、14、16 的 6 处逐条修订未全部完成（见遗留） |
+| #35 文档不符 | ✅ | docs/07 颜色/字符串声明改为可核对口径；docs/14 固件升级归类/待机键表述修正；docs/16 补第二轮说明；HANDOFF 签名说明对齐 + 示例文件 |
 | #36 第二轮总览 | — | 保持 open，待全部项收口 |
 | #37 buildDeviceToKey 升序劫持 | ✅ | 反解改优先级：键盘（排除手柄/鼠标保留码段）→ 鼠标 25/26/27 → 手柄 1..15 兜底；新增 XiaoyaoSelfTest A/F 反解断言；`Xiaoyao 82/82` |
 | #38 CustomDialog 静态捕获 | ✅ | 压枪弹窗每次打开重建 controller（slot/value 最新）；游戏名弹窗同样重建；删除旧 `recoilEditSlot/Value` 状态 |

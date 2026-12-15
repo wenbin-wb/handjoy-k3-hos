@@ -1581,12 +1581,12 @@ export class HjBleCentral {
   }
 
   /** 设置触摸板模式（仅 V1 有该命令） */
-  async setPadType(type: number): Promise<void> {
+  async setPadType(type: number): Promise<boolean> {
     if (this.gen === HjProtoGen.V2) {
       this.emitError('V2 设备协议内无「触摸板模式」命令（0xFFF0 服务未定义），该设置不可用');
-      return;
+      return false;
     }
-    await this.writeFrame(HjFrameBuilder.setPadType(type));
+    return await this.writeFrame(HjFrameBuilder.setPadType(type));
   }
 
   /** 请求设备内 PUBG 键位槽（仅 V1 有该命令） */

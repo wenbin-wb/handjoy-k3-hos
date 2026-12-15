@@ -13,7 +13,7 @@ import { MappingKey, MappingPreset, PresetParseResult, MappingConst } from '../m
 import { PresetLibrary, PresetMeta } from '../mapping/PresetLibrary';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { HjSession } from '../ble/HjSession';
-import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip } from '../view/Widgets';
+import { SectionCard, InfoRow, StatusChip, ActionTile, EmptyTip, LoadingRow } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 import { AppLog } from '../common/AppLog';
@@ -106,7 +106,11 @@ export struct PresetPage {
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
         if (this.metas.length === 0) {
-          EmptyTip(this.loading ? '正在读取…' : '没有可用的内置预设')
+          if (this.loading) {
+            LoadingRow('正在读取内置预设…')
+          } else {
+            EmptyTip('没有可用的内置预设')
+          }
         } else {
           ForEach(this.metas, (meta: PresetMeta, idx: number) => {
             Row({ space: 10 }) {
@@ -147,7 +151,11 @@ export struct PresetPage {
             .fontColor($r('app.color.danger'))
             .width('100%')
         } else if (this.detailKeys.length === 0) {
-          EmptyTip(this.loading ? '正在读取…' : '没有可用的内置预设')
+          if (this.loading) {
+            LoadingRow('正在读取内置预设…')
+          } else {
+            EmptyTip('没有可用的内置预设')
+          }
         } else {
           InfoRow({ label: '游戏包名', value: this.detailGame })
           InfoRow({ label: '适用机型', value: `${this.detailDevice}` })

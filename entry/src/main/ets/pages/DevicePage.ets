@@ -326,9 +326,9 @@ export struct DevicePage {
             title: '刷新设备信息',
             desc: '重新读一次设备信息',
             isEnabled: this.snap.connected,
-            onTap: (): void => {
-              this.session.refreshInfo();
-              showToast(this.getUIContext(), '已发送查询命令', 2000);
+            onTap: async (): Promise<void> => {
+              await this.session.refreshInfo();
+              showToast(this.getUIContext(), '设备信息查询已发送', 2000);
             }
           })
             .layoutWeight(1)
@@ -584,9 +584,9 @@ export struct DevicePage {
               .backgroundColor($r('app.color.btn_secondary_bg'))
               .fontColor($r('app.color.text_primary'))
               .enabled(this.canSetPadType())
-              .onClick(() => {
-                this.session.setPadType(HjPadType.ABSOLUTE);
-                showToast(this.getUIContext(), '已下发：触摸板=绝对', 2000);
+              .onClick(async () => {
+                const ok: boolean = await this.session.setPadType(HjPadType.ABSOLUTE);
+                showToast(this.getUIContext(), ok ? '触摸板=绝对 已生效' : '触摸板=绝对 设置失败（见错误提示）', 2000);
               })
               .accessibilityText('设置触摸板为绝对模式')
             Button('相对')
@@ -595,9 +595,9 @@ export struct DevicePage {
               .backgroundColor($r('app.color.btn_secondary_bg'))
               .fontColor($r('app.color.text_primary'))
               .enabled(this.canSetPadType())
-              .onClick(() => {
-                this.session.setPadType(HjPadType.RELATIVE);
-                showToast(this.getUIContext(), '已下发：触摸板=相对', 2000);
+              .onClick(async () => {
+                const ok: boolean = await this.session.setPadType(HjPadType.RELATIVE);
+                showToast(this.getUIContext(), ok ? '触摸板=相对 已生效' : '触摸板=相对 设置失败（见错误提示）', 2000);
               })
               .accessibilityText('设置触摸板为相对模式')
           }

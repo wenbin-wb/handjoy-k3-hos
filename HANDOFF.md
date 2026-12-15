@@ -46,7 +46,7 @@ devecocli build
 devecocli run --device <真机序列号>     # devecocli device list 查看
 ```
 
-> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）。
+> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）；本地签名材料可参考 `build-profile.local.json5.example`（示例不含真实口令）。
 > 若 `devecocli build` 报签名相关错误，先执行上面第 2 步。
 >
 > 生成签名后该文件会被本地修改。想让 `git status` 保持干净，可执行：
