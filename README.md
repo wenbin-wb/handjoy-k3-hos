@@ -15,7 +15,7 @@
 | 你的诉求 | 结果 |
 |---|---|
 | 逆向这个 APK | ✅ 完成：BLE 私有协议、映射数据模型、触摸注入链路全部还原（docs/01–03） |
-| 鸿蒙端复刻「键鼠映射成游戏触摸」 | ❌ **平台禁止**（非实现取舍）：鸿蒙无障碍手势注入 API 自 API 12 废弃且无替代；唯一公开注入 API 需系统级权限且仅 PC/2in1；手机/平板无法获得全屏可交互悬浮层（docs/04 附官方出处） |
+| 鸿蒙端复刻「键鼠映射成游戏触摸」 | ❌ **平台禁止**（非实现取舍）：鸿蒙无障碍手势注入 API 自 API 12 废弃且无替代；唯一公开注入 API 需系统级权限且仅 PC/2in1；手机/平板无法获得全屏可交互悬浮层（`docs/04` 附官方出处） |
 | 让 K3 重新可用 | ✅ **确定路径**：App 内「切换为 HID 模式」→ 系统蓝牙配对 → 即标准蓝牙键鼠。这是平台允许、且可验证的方案 |
 | 鸿蒙端做到安卓原版全部功能，并更完善/更规范 | ✅ 除「触摸注入 / 宏执行」外全部落地，并补齐安卓版没有的能力（见下表） |
 
@@ -29,7 +29,7 @@
 | 设备侧设置（触摸板模式 / 键位槽读写） | ✅ 按型号 | K3 支持键位槽**读取 + 录制写入**；不支持触摸板模式；不支持项置灰并说明原因 |
 | 实时输入测试（键盘高亮 / 鼠标 / 摇杆 / 触摸板 / 事件流 / 原始帧 / 演示数据） | ✅ | 无硬件可用「演示数据」按钮验证解析链路 |
 | 映射预置（5 个出厂预设，解析 / 校验 / 导入 / 导出 `.d`） | ✅ | 与原版配置格式互通 |
-| 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（docs/08），写入需真机联调后才开放 |
+| 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（见 `docs/archive/08-firmware-oad.md`），写入需真机联调后才开放 |
 | 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 26 + 31 + 55 + 41 项；日志可复制或导出文件 |
 | 深浅色 / 中英双语 / 手机-平板-2in1 自适应 | ✅ | 断点三档 + 资源令牌 |
 | 首启隐私声明 / **运行时权限申请** / 权限最小化 / 后台保活 | ✅ | 未授权时扫描置灰并引导申请；蓝牙长时任务可开关 |
@@ -71,27 +71,52 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 
 ## 五、文档
 
+### 先读这四份（结论都在这里）
+
 | 文档 | 内容 |
 |---|---|
-| [docs/01-ble-protocol.md](docs/01-ble-protocol.md) | **BLE 设备协议**：服务/特征值、0x67 帧、22 个上行 CMD、9 条下行命令、键值体系、证据索引 |
-| [docs/02-touch-injection-protocol.md](docs/02-touch-injection-protocol.md) | 原版触摸注入链路（端口/包结构/三种模式） |
+| [docs/14-android-parity-audit.md](docs/14-android-parity-audit.md) | **功能迁移盘点**：已实现 9 域逐项对照、平台不可行 8 类、原版死代码 9 处、已知差异 8 条 —— 回答「功能有没有搬全」 |
+| [docs/15-android-alignment-audit.md](docs/15-android-alignment-audit.md) | **代码级对齐审核**：编码器已逐字节等于安卓，但发现 12 项接线缺陷（高 5 中 7，已建 Issue）—— 回答「逻辑是否等于原版」 |
+| [docs/13-interaction-redesign.md](docs/13-interaction-redesign.md) | **编辑器 1:1 复刻全记录**：四轮复核、面板控件实证、已知偏差速查、过程截图索引 |
+| [docs/12-realdevice-verification.md](docs/12-realdevice-verification.md) | **K3 真机验证（P0）**：实测值、完整十六进制、返回码、缺陷修复、未通过项 |
+
+### 协议与实现参考
+
+| 文档 | 内容 |
+|---|---|
+| [docs/01-ble-protocol.md](docs/01-ble-protocol.md) | BLE 设备协议：服务/特征值、0x67 帧、22 个上行 CMD、9 条下行命令、键值体系 |
 | [docs/03-mapping-model.md](docs/03-mapping-model.md) | 键位映射数据模型与运行时引擎 |
-| [docs/04-harmonyos-capability.md](docs/04-harmonyos-capability.md) | 鸿蒙能力调研（注入/悬浮层/后台/BLE，官方出处） |
-| [docs/05-方案与使用说明.md](<docs/05-方案与使用说明.md>) | v1 详细方案与使用说明（协议细节仍适用） |
-| [docs/06-复核报告.md](<docs/06-复核报告.md>) | 独立复核报告与整改记录 |
-| [docs/07-hos-app-standards.md](docs/07-hos-app-standards.md) | **鸿蒙规范落地清单**（断点/主题/i18n/隐私/长时任务/架构/测试） |
-| [docs/08-firmware-oad.md](docs/08-firmware-oad.md) | 固件升级协议（K3 链路、4 阶段流程、风险） |
-| [docs/09-mapping-presets.md](docs/09-mapping-presets.md) | 映射预置数据层与 5 个内置预设 |
-| [docs/10-v2变更与验收.md](docs/10-v2变更与验收.md) | **v2 变更、功能对照、验证矩阵、未验证项** |
+| [docs/09-mapping-presets.md](docs/09-mapping-presets.md) | 映射预置数据层与内置预设 |
 | [docs/11-xiaoyao-protocol.md](docs/11-xiaoyao-protocol.md) | **逍遥模式协议**：0x2000 服务族、分块写入、指令流 opcode、坐标/键码换算、回读与错误码 |
+| [docs/04-harmonyos-capability.md](docs/04-harmonyos-capability.md) | **鸿蒙能力调研**：触摸注入/悬浮窗/后台保活逐条路线的结论与官方出处（"为什么做不到"的唯一权威记录） |
+| [docs/07-hos-app-standards.md](docs/07-hos-app-standards.md) | 鸿蒙规范落地清单（断点/主题/i18n/隐私/长时任务/架构/测试） |
+
+### 归档（不再维护）
+
+`docs/archive/` 放的是被取代但仍有追溯价值的材料（早期复核报告、固件升级协议），
+见 [docs/archive/README.md](docs/archive/README.md)。新读者不必读。
+
+### 逆向基准（已入库，可独立核对）
+
+`re/jadx/`（反编译 Java）、`re/apktool/`（资源/布局/文案）、`zhiwan.apk`（一手输入）均已入库，
+文档里所有 `文件:行号` 引用都能直接打开核对。校验脚本：
+
+```bash
+python tools/collect-audit-refs.py          # 文档引用的源码是否都在 re/ 下
+python tools/audit-panel.py visible         # 面板控件的真实可见性（XML+代码交叉）
+python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432   # 按括号深度读嵌套 if
+```
 
 ## 六、验证状态
 
-- 全量清理构建 **0 告警**；`devecocli check lint` **0 error**（2 条性能建议已论证保留）
-- 模拟器（MatePad Pro 13 / API 26）安装、启动、六页渲染通过
-- 协议自检 **22/22**、映射预置自检 **31/31**
-- 深色模式、紧凑（手机）/扩展（平板/2in1）版式均截图验证
-- **未验证**：真实 K3 硬件（连接/按键/HID 切换/键位槽回包），以及手机/2in1 真机版式
+- 全量清理构建 **0 告警**；`devecocli check lint` **0 error / 7 warning**（均为有意为之的
+  `@Component` vs `@Builder` 取舍，见 `docs/14` §7）
+- 协议自检 **42 项断言全部通过**
+- **真机已验证**（Pura 80 Pro+ / API 26）：连接、设备信息、回读 A 空间（225 字节）、
+  压枪配置读取（0x2010/0x2011）、扫描过滤、连接超时、编辑器面板与分身模式、
+  切换数据浮层、官方预置载入（16 控件渲染）
+- 真机**未验证**：写入类操作（P0-4~7，键盘映射至今零改动，A 空间 225 字节备份在
+  `docs/shots/realdevice/slot-A-readback-225B.txt`）、M 空间回读（设备返回 2900099，与安卓原版一致）
 
 ## 七、重要提示
 

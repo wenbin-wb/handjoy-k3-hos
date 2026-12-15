@@ -63,15 +63,12 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 |---|---|
 | **仓库根即 DevEco 工程**（ArkTS / Stage 模型 / API 26）：`entry/`、`AppScope/`、`hvigor/`、`build-profile.json5` 等直接位于根目录；`docs/`、`re/`、`tools/` 与之平级。入口 `entry/src/main/ets/pages/Index.ets` |
 | `docs/01-ble-protocol.md` | BLE 设备协议（0x67 帧、22 上行命令、9 下行命令、键值体系） |
-| `docs/02-touch-injection-protocol.md` | 原版手机侧注入链路（Android 专有，参考用） |
 | `docs/03-mapping-model.md` | 映射数据模型（`.d` JSON schema、控件类型、引擎） |
 | `docs/04-harmonyos-capability.md` | 鸿蒙能力调研（注入不可行的官方依据） |
-| `docs/05-方案与使用说明.md` | v1 详细方案与使用说明 |
-| `docs/06-复核报告.md` | 两轮独立复核 + 整改记录（§9/§10 为逍遥模式） |
+| `docs/archive/06-复核报告.md` | 早期两轮独立复核过程（已归档：缺陷全修，方法论沉淀进 `tools/`） |
 | `docs/07-hos-app-standards.md` | 鸿蒙规范落地清单 |
-| `docs/08-firmware-oad.md` | 固件升级协议（只读，未开放写入） |
+| `docs/archive/08-firmware-oad.md` | 固件升级协议（已归档：本仓只读不写，理由见 docs/14 §2 第 5 条） |
 | `docs/09-mapping-presets.md` | 映射预置数据层 |
-| **`docs/10-v2变更与验收.md`** | v2 功能对照、验证矩阵、未实现项 |
 | **`docs/11-xiaoyao-protocol.md`** | **逍遥模式协议**：0x2000 服务族、分块写入、指令流 opcode、坐标/键码换算、回读 |
 | **`docs/12-realdevice-verification.md`** | **真机验证报告（P0）**：实测值、完整十六进制、返回码、12 项缺陷修复、未通过项 |
 | **`docs/13-interaction-redesign.md`** | 编辑器 1:1 复刻全记录（四轮复核、已知偏差速查） |
@@ -152,7 +149,7 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 1. **写坏映射**：写前自动备份（回读）、写后校验；若写坏可写回备份或切另一槽位。
 2. **不要把 A 套写到 M 套**：界面按槽位选择，写回使用对应备份。
-3. **固件升级**：**不要做**。docs/08 显示原版无回读校验、无断点续传、≥99% 错误会当成功。
+3. **固件升级**：**不要做**。`docs/archive/08-firmware-oad.md` 显示原版无回读校验、无断点续传、≥99% 错误会当成功。
 4. **gameId 未知**：原版来自云端题库；当前手填。可从回读包**第 6 字节**反推（勾选「手动 hex」查看）。
 5. **A/M 语义未确认**：文案是「两套可切换配置」，真机验证后再定 UI 文案。
 
