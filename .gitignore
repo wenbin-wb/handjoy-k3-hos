@@ -39,6 +39,9 @@
 # 交接用的 git bundle
 /*.bundle
 
+# 一次性提交信息文件（用 git commit -F 时生成）
+/msg.txt
+
 # 通用忽略
 node_modules/
 oh_modules/
