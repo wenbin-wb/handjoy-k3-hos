@@ -50,3 +50,5 @@
 > 增量（Round 6）：截图比例校验/显示（`ratioText`/`screenRatioText`/`checkBackgroundRatio`）拆到 `editor/EditorBackground.ets`，EditorPage 3504→3446 行。
 
 > 增量（Round 9）：设置面板 `cfgPanel()` 与头部徽标 `cfgKeyBadge()` 拆到 `view/EditorConfigPanel.ets`（596 行；单个对象字面量 @Builder + Host 回调，刷新依赖经父页现算），`EditorPage` 3729→3395 行；`cfgKindBySelection` 迁至 `editor/EditorConfigTable.ets`。画布方向/视角单例与背景仍在页内。
+
+> 增量（Round 10）：方向盘/视角单例节点拆到 `view/EditorDirectionNode.ets`（103 行）/`view/EditorMouseNode.ets`（85 行），画布五个节点（按键/摇杆/子触点/方向/视角）全部为 @Observed + @ObjectLink 子组件，`canvasArea()` 内已无 live renderTick；EditorPage 3395→3445 行（新增同步/手势回调，模板移出）。

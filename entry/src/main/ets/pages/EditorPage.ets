@@ -50,6 +50,15 @@ import {
   EditorSubPointNode,
   EditorSubPointState
 } from '../view/EditorSubPointNode';
+import {
+  EDITOR_DIRECTION_SIZE_VP,
+  EditorDirectionNode,
+  EditorDirectionState
+} from '../view/EditorDirectionNode';
+import {
+  EditorMouseNode,
+  EditorMouseState
+} from '../view/EditorMouseNode';
 import { SubPoint, SubPointCollector } from '../editor/EditorSubPoints';
 import { checkBackgroundRatio, ratioText, screenRatioText } from '../editor/EditorBackground';
 import { showToast } from '../view/Toast';
@@ -111,6 +120,15 @@ export struct EditorPage {
   private subPointStatesById: Map<string, EditorSubPointState> =
     new Map<string, EditorSubPointState>();
   private subPointCollector: SubPointCollector = new SubPointCollector();
+  /**
+   * 画布方向盘/视角的单例视图状态（#17）：各自最多一个控件，不走 ForEach；
+   * 节点见 view/EditorDirectionNode.ets / view/EditorMouseNode.ets。present 控制节点挂载/卸载，
+   * vpX/vpY/sizeVp 由 syncDirectionStates()/syncMouseStates() 字段级标脏（不读整包 @State/renderTick）。
+   */
+  @State directionPresent: boolean = false;
+  @State directionState: EditorDirectionState = new EditorDirectionState();
+  @State mousePresent: boolean = false;
+  @State mouseState: EditorMouseState = new EditorMouseState();
   @State busy: boolean = false;
   /**
    * 对齐背景：游戏截图 + 不透明度。
@@ -251,8 +269,7 @@ export struct EditorPage {
   //   drag_dor_view_width/height  = 55dp（方向盘、视角）
   //   drag_motion_view_width/height = 60dp（摇杆）
   private static readonly KEY_SIZE_VP: number = EDITOR_KEY_SIZE_VP;
-  private static readonly DOR_SIZE_VP: number = 55;
-  private static readonly MOUSE_SIZE_VP: number = 55;
+  private static readonly DOR_SIZE_VP: number = EDITOR_DIRECTION_SIZE_VP;
   private static readonly MOTION_SIZE_VP: number = EDITOR_MOTION_SIZE_VP;
   /** 画布子触点（分身点/松开点）的直径（vp） */
   private static readonly SUB_POINT_VP: number = 24;
@@ -701,10 +718,12 @@ export struct EditorPage {
       this.snap = this.session.snapshot();
       this.loadSavedList();
       this.consumePendingPreset();
-      // 覆盖期间可能清过按下态/面板态（如去设备测试返回）：把按键/摇杆/子触点视图状态对齐当前模型与页面状态
+      // 覆盖期间可能清过按下态/面板态（如去设备测试返回）：把按键/摇杆/子触点/方向/视角视图状态对齐当前模型与页面状态
       this.syncKeyStates();
       this.syncMotionStates();
       this.syncSubPointStates();
+      this.syncDirectionStates();
+      this.syncMouseStates();
       // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
       // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
       this.session.setConfigModeRequired(true);
@@ -1236,104 +1255,33 @@ export struct EditorPage {
       // 摇杆 = DragViewMotion 的 rs_mode_normal（右摇杆）/ ls_mode_normal（左摇杆）
 
       // 方向盘（DragViewDor：背景 r_bg + 四方向箭头图标）
-      // 条件里读 renderTick：touch() 只递增 renderTick，渲染不读它就不会重绘
-      if (this.renderTick >= 0 && this.mapping.direction !== null) {
-        Stack({ alignContent: Alignment.Center }) {
-          Circle()
-            .width('100%')
-            .height('100%')
-            .fill($r('app.color.editor_fill_scrim'))
-            .stroke(Color.White)
-            .strokeWidth(1)
-            .strokeDashArray([1, 2])
-          Image($r('app.media.icon_shangxiazuoyou_gao'))
-            .width('78%')
-            .height('78%')
-            .objectFit(ImageFit.Contain)
-            .draggable(false)
-        }
-        .width(this.dirSizeVp())
-        .height(this.dirSizeVp())
-        .position({
-          x: this.dirCx() - this.dirSizeVp() / 2,
-          y: this.dirCy() - this.dirSizeVp() / 2
+      // #17：单例节点抽到 view/EditorDirectionNode.ets（@Observed/@ObjectLink）；是否显示由 directionPresent
+      // 控制（原实现 direction===null 时不渲染），位置/尺寸由 syncDirectionStates() 字段级同步，不依赖 renderTick。
+      if (this.directionPresent) {
+        EditorDirectionNode({
+          state: this.directionState,
+          onTapDirection: (): void => {
+            this.onDirectionTap();
+          },
+          onDirectionPanStart: (): void => {
+            this.onDirectionPanStart();
+          },
+          onDirectionPanUpdate: (offsetX: number, offsetY: number): void => {
+            this.onDirectionPanUpdate(offsetX, offsetY);
+          },
+          onDirectionPanCancel: (): void => {
+            this.onDirectionPanCancel();
+          },
+          onDirectionPanEnd: (): void => {
+            this.onDirectionPanEnd();
+          },
+          onDirectionPinchStart: (): void => {
+            this.onDirectionPinchStart();
+          },
+          onDirectionPinchUpdate: (scale: number): void => {
+            this.onDirectionPinchUpdate(scale);
+          }
         })
-        .accessibilityText('方向盘控件：点击编辑，拖动移动，双指缩放半径')
-        .onClick(() => {
-          this.selectedUid = EditConst.UID_DIRECTION;
-          this.panelTab = 1;
-          this.touch();
-        })
-        .gesture(
-          // 平移与双指缩放并行（安卓：拖动 + 双指放大调半径，drag_view_config_direction_basic_setting
-          // 「方向键，可在映射界面双指放大」；缩放即改 r，视图大小随 r）
-          GestureGroup(GestureMode.Parallel,
-            PanGesture({ fingers: 1 })
-              .onActionStart(() => {
-                this.dragInProgress = true;
-                if (this.mapping.direction === null) {
-                  return;
-                }
-                this.dragUid = EditConst.UID_DIRECTION;
-                this.dragBaseX = this.mapping.direction.centerX;
-                this.dragBaseY = this.mapping.direction.centerY;
-                this.dragLastOffsetX = 0;
-                this.dragLastOffsetY = 0;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
-                  return;
-                }
-                this.dragLastOffsetX = event.offsetX;
-                this.dragLastOffsetY = event.offsetY;
-                this.mapping.direction.centerX =
-                  this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-                this.mapping.direction.centerY =
-                  this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-                this.touch();
-              })
-              .onActionCancel(() => {
-                this.dragInProgress = false;
-                this.dragUid = '';
-              })
-              .onActionEnd(() => {
-                this.dragInProgress = false;
-                // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
-                if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
-                  return;
-                }
-                const cx: number = this.toVpX(this.mapping.direction.centerX);
-                const cy: number = this.toVpY(this.mapping.direction.centerY);
-                if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
-                  cy >= this.delY && cy <= this.delY + this.delH) {
-                  this.mapping.direction = null;
-                  if (this.selectedUid === EditConst.UID_DIRECTION) {
-                    this.selectedUid = '';
-                    this.panelTab = 0;
-                  }
-                  this.touch();
-                  this.status = '已删除方向盘';
-                }
-              }),
-            PinchGesture({ fingers: 2 })
-              .onActionStart(() => {
-                if (this.mapping.direction !== null) {
-                  this.pinchBaseR = this.mapping.direction.r;
-                }
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (this.mapping.direction === null) {
-                  return;
-                }
-                // 缩放改半径（安卓视图尺寸=r*2，捏合缩放即调 r）；UI 改动半径后必须清 hasRDevice/rDevice，
-                // 否则编码仍用回读的旧 rDevice（#3，EditModel 约定由 EditorPage 负责）
-                this.mapping.direction.r = this.clamp(this.pinchBaseR * event.scale, 40, 600);
-                this.mapping.direction.hasRDevice = false;
-                this.mapping.direction.rDevice = 0;
-                this.touch();
-              })
-          )
-        )
       }
 
       // 摇杆（DragViewMotion：背景 r_bg + rs_mode_normal 右摇杆 / ls_mode_normal 左摇杆）
@@ -1396,83 +1344,27 @@ export struct EditorPage {
       }, (st: EditorSubPointState) => st.uid)
 
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
-      if (this.renderTick >= 0 && this.mapping.mouse !== null) {
-        Stack({ alignContent: Alignment.Center }) {
-          Circle()
-            .width(EditorPage.MOUSE_SIZE_VP)
-            .height(EditorPage.MOUSE_SIZE_VP)
-            .fill($r('app.color.editor_fill_scrim'))
-            .stroke(Color.White)
-            .strokeWidth(1)
-            .strokeDashArray([1, 2])
-          Image($r('app.media.icon_shubiao'))
-            .width('82%')
-            .height('82%')
-            .objectFit(ImageFit.Contain)
-            .draggable(false)
-        }
-        .width(EditorPage.MOUSE_SIZE_VP)
-        .height(EditorPage.MOUSE_SIZE_VP)
-        .position({
-          x: this.mouseCx() - EditorPage.MOUSE_SIZE_VP / 2,
-          y: this.mouseCy() - EditorPage.MOUSE_SIZE_VP / 2
+      // #17：单例节点抽到 view/EditorMouseNode.ets（@Observed/@ObjectLink）；是否显示由 mousePresent
+      // 控制（原实现 mouse===null 时不渲染），位置由 syncMouseStates() 字段级同步，不依赖 renderTick。
+      if (this.mousePresent) {
+        EditorMouseNode({
+          state: this.mouseState,
+          onTapMouse: (): void => {
+            this.onMouseTap();
+          },
+          onMousePanStart: (): void => {
+            this.onMousePanStart();
+          },
+          onMousePanUpdate: (offsetX: number, offsetY: number): void => {
+            this.onMousePanUpdate(offsetX, offsetY);
+          },
+          onMousePanCancel: (): void => {
+            this.onMousePanCancel();
+          },
+          onMousePanEnd: (): void => {
+            this.onMousePanEnd();
+          }
         })
-        .accessibilityText('视角控件：点击编辑，拖动移动')
-        .onClick(() => {
-          // 选中视角并打开它的设置（此前误设为方向盘的 id）
-          this.selectedUid = EditConst.UID_MOUSE;
-          this.panelTab = 1;
-          this.touch();
-        })
-        .gesture(
-          PanGesture({ fingers: 1 })
-            .onActionStart(() => {
-              this.dragInProgress = true;
-              if (this.mapping.mouse === null) {
-                return;
-              }
-              this.dragUid = EditConst.UID_MOUSE;
-              this.dragBaseX = this.mapping.mouse.centerX;
-              this.dragBaseY = this.mapping.mouse.centerY;
-              this.dragLastOffsetX = 0;
-              this.dragLastOffsetY = 0;
-            })
-            .onActionUpdate((event: GestureEvent) => {
-              if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
-                return;
-              }
-              this.dragLastOffsetX = event.offsetX;
-              this.dragLastOffsetY = event.offsetY;
-              this.mapping.mouse.centerX =
-                this.clamp(this.dragBaseX + this.vpToDesignX(event.offsetX), 0, EditorPage.DESIGN_W);
-              this.mapping.mouse.centerY =
-                this.clamp(this.dragBaseY + this.vpToDesignY(event.offsetY), 0, EditorPage.DESIGN_H);
-              this.touch();
-            })
-            .onActionCancel(() => {
-              this.dragInProgress = false;
-              this.dragUid = '';
-            })
-            .onActionEnd(() => {
-              this.dragInProgress = false;
-              // 拖到删除图标（dev_denoter）上松手 = 删除
-              if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
-                return;
-              }
-              const cx: number = this.toVpX(this.mapping.mouse.centerX);
-              const cy: number = this.toVpY(this.mapping.mouse.centerY);
-              if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
-                cy >= this.delY && cy <= this.delY + this.delH) {
-                this.mapping.mouse = null;
-                if (this.selectedUid === EditConst.UID_MOUSE) {
-                  this.selectedUid = '';
-                  this.panelTab = 0;
-                }
-                this.touch();
-                this.status = '已删除视角';
-              }
-            })
-        )
       }
 
       // 控件 —— 1:1 对应安卓 drag_item_view.xml：
@@ -1508,10 +1400,12 @@ export struct EditorPage {
       this.canvasH = Number(newArea.height);
       // #39：记录画布全局原点，删除区（工具栏全局坐标）与控件（画布局部坐标）统一换算
       this.recordCanvasOrigin(newArea);
-      // 画布尺寸变化后按键/摇杆/子触点的 vp 坐标要重算（换算在父页，子组件只读 vpX/vpY）
+      // 画布尺寸变化后按键/摇杆/子触点/方向/视角的 vp 坐标要重算（换算在父页，子组件只读 vpX/vpY）
       this.syncKeyStates();
       this.syncMotionStates();
       this.syncSubPointStates();
+      this.syncDirectionStates();
+      this.syncMouseStates();
     })
   }
 
@@ -1889,44 +1783,15 @@ export struct EditorPage {
     return ms[this.motionSel];
   }
 
-  /** 方向盘中心（vp）。读 renderTick：嵌套对象字段（direction.centerX）的修改 ArkUI 观察不到，
-   *  不读它的话拖动时位置表达式不会重算——这是方向盘/视角此前「拖不动」的根因（普通按键靠
-   *  ForEach 键函数里的 renderTick 整体重建，所以能动）。 */
-  private dirCx(): number {
-    const tick: number = this.renderTick;
-    const d: XyDirection | null = this.mapping.direction;
-    return d === null || tick < 0 ? 0 : this.toVpX(d.centerX);
-  }
-
-  private dirCy(): number {
-    const tick: number = this.renderTick;
-    const d: XyDirection | null = this.mapping.direction;
-    return d === null || tick < 0 ? 0 : this.toVpY(d.centerY);
-  }
-
-  /** 视角中心（vp），同上需 renderTick 依赖 */
-  private mouseCx(): number {
-    const tick: number = this.renderTick;
-    const m: XyMouse | null = this.mapping.mouse;
-    return m === null || tick < 0 ? 0 : this.toVpX(m.centerX);
-  }
-
-  private mouseCy(): number {
-    const tick: number = this.renderTick;
-    const m: XyMouse | null = this.mapping.mouse;
-    return m === null || tick < 0 ? 0 : this.toVpY(m.centerY);
-  }
-
   /**
-   * 方向盘/摇杆的显示直径（vp）＝ 2r 按屏幕换算——安卓直接用 r*2px 建视图
-   * （DragViewContainer.java:1326-1331 方向盘、:1414-1422 摇杆；r<=0 回退 55/60dp）。
+   * 方向盘显示直径（vp）＝ 2r 按屏幕换算——安卓直接用 r*2px 建视图
+   * （DragViewContainer.java:1326-1331 方向盘；r<=0 回退 55dp）。
    * r 的单位是「短边=screenMin 的屏幕上的 px」→ 直径 vp = 2r/screenMin*画布短边vp。
-   * 读 renderTick：r 的修改不被观察，不读它缩放时尺寸不会变。
+   * 由 syncDirectionStates() 调用，结果写入 EditorDirectionState.sizeVp（不再读 renderTick）。
    */
   private dirSizeVp(): number {
-    const tick: number = this.renderTick;
     const d: XyDirection | null = this.mapping.direction;
-    if (d === null || tick < 0) {
+    if (d === null) {
       return EditorPage.DOR_SIZE_VP;
     }
     const shortVp: number = Math.min(this.canvasW, this.canvasH);
@@ -2101,6 +1966,8 @@ export struct EditorPage {
     this.syncKeyStates();
     this.syncMotionStates();
     this.syncSubPointStates();
+    this.syncDirectionStates();
+    this.syncMouseStates();
   }
 
   /**
@@ -2297,6 +2164,56 @@ export struct EditorPage {
     }
   }
 
+  /**
+   * 同步方向盘单例视图状态（#17）：present 控制节点挂载/卸载，vpX/vpY/sizeVp 只在变化时写 @Observed 字段。
+   * direction===null 时只隐藏节点（状态保留，重新添加会被覆盖），不再依赖 renderTick 让整包 @State 重算。
+   */
+  private syncDirectionStates(): void {
+    const d: XyDirection | null = this.mapping.direction;
+    const present: boolean = d !== null;
+    if (this.directionPresent !== present) {
+      this.directionPresent = present;
+    }
+    if (d === null) {
+      return;
+    }
+    const vpX: number = this.toVpX(d.centerX);
+    const vpY: number = this.toVpY(d.centerY);
+    const sizeVp: number = this.dirSizeVp();
+    if (this.directionState.vpX !== vpX) {
+      this.directionState.vpX = vpX;
+    }
+    if (this.directionState.vpY !== vpY) {
+      this.directionState.vpY = vpY;
+    }
+    if (this.directionState.sizeVp !== sizeVp) {
+      this.directionState.sizeVp = sizeVp;
+    }
+  }
+
+  /**
+   * 同步视角单例视图状态（#17）：present 控制节点挂载/卸载，vpX/vpY 只在变化时写 @Observed 字段
+   * （固定 55vp 尺寸在 view/EditorMouseNode.ets 内，不走状态）。
+   */
+  private syncMouseStates(): void {
+    const m: XyMouse | null = this.mapping.mouse;
+    const present: boolean = m !== null;
+    if (this.mousePresent !== present) {
+      this.mousePresent = present;
+    }
+    if (m === null) {
+      return;
+    }
+    const vpX: number = this.toVpX(m.centerX);
+    const vpY: number = this.toVpY(m.centerY);
+    if (this.mouseState.vpX !== vpX) {
+      this.mouseState.vpX = vpX;
+    }
+    if (this.mouseState.vpY !== vpY) {
+      this.mouseState.vpY = vpY;
+    }
+  }
+
   // ---------------- 画布普通按键手势（由 view/EditorKeyNode.ets 回调，按 uid 查当前模型） ----------------
 
   /** 点按键：飞到面板徽标位（安卓把按键视图本身动画到面板左上角） */
@@ -2471,6 +2388,139 @@ export struct EditorPage {
     ms[idx].hasRDevice = false;
     ms[idx].rDevice = 0;
     this.touch();
+  }
+
+  // ---------------- 画布方向盘/视角手势（由 view/EditorDirectionNode.ets、view/EditorMouseNode.ets 回调） ----------------
+
+  private onDirectionTap(): void {
+    this.selectedUid = EditConst.UID_DIRECTION;
+    this.panelTab = 1;
+    this.touch();
+  }
+
+  private onDirectionPanStart(): void {
+    this.dragInProgress = true;
+    if (this.mapping.direction === null) {
+      return;
+    }
+    this.dragUid = EditConst.UID_DIRECTION;
+    this.dragBaseX = this.mapping.direction.centerX;
+    this.dragBaseY = this.mapping.direction.centerY;
+    this.dragLastOffsetX = 0;
+    this.dragLastOffsetY = 0;
+  }
+
+  private onDirectionPanUpdate(offsetX: number, offsetY: number): void {
+    if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
+      return;
+    }
+    this.dragLastOffsetX = offsetX;
+    this.dragLastOffsetY = offsetY;
+    this.mapping.direction.centerX =
+      this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
+    this.mapping.direction.centerY =
+      this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    this.touch();
+  }
+
+  private onDirectionPanCancel(): void {
+    this.dragInProgress = false;
+    this.dragUid = '';
+  }
+
+  private onDirectionPanEnd(): void {
+    this.dragInProgress = false;
+    // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
+    if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
+      return;
+    }
+    const cx: number = this.toVpX(this.mapping.direction.centerX);
+    const cy: number = this.toVpY(this.mapping.direction.centerY);
+    if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+      cy >= this.delY && cy <= this.delY + this.delH) {
+      this.mapping.direction = null;
+      if (this.selectedUid === EditConst.UID_DIRECTION) {
+        this.selectedUid = '';
+        this.panelTab = 0;
+      }
+      this.touch();
+      this.status = '已删除方向盘';
+    }
+  }
+
+  private onDirectionPinchStart(): void {
+    if (this.mapping.direction !== null) {
+      this.pinchBaseR = this.mapping.direction.r;
+    }
+  }
+
+  private onDirectionPinchUpdate(scale: number): void {
+    if (this.mapping.direction === null) {
+      return;
+    }
+    // 缩放改半径（安卓视图尺寸=r*2，捏合缩放即调 r）；UI 改动半径后必须清 hasRDevice/rDevice，
+    // 否则编码仍用回读的旧 rDevice（#3，EditModel 约定由 EditorPage 负责）
+    this.mapping.direction.r = this.clamp(this.pinchBaseR * scale, 40, 600);
+    this.mapping.direction.hasRDevice = false;
+    this.mapping.direction.rDevice = 0;
+    this.touch();
+  }
+
+  private onMouseTap(): void {
+    // 选中视角并打开它的设置（此前误设为方向盘的 id）
+    this.selectedUid = EditConst.UID_MOUSE;
+    this.panelTab = 1;
+    this.touch();
+  }
+
+  private onMousePanStart(): void {
+    this.dragInProgress = true;
+    if (this.mapping.mouse === null) {
+      return;
+    }
+    this.dragUid = EditConst.UID_MOUSE;
+    this.dragBaseX = this.mapping.mouse.centerX;
+    this.dragBaseY = this.mapping.mouse.centerY;
+    this.dragLastOffsetX = 0;
+    this.dragLastOffsetY = 0;
+  }
+
+  private onMousePanUpdate(offsetX: number, offsetY: number): void {
+    if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
+      return;
+    }
+    this.dragLastOffsetX = offsetX;
+    this.dragLastOffsetY = offsetY;
+    this.mapping.mouse.centerX =
+      this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
+    this.mapping.mouse.centerY =
+      this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    this.touch();
+  }
+
+  private onMousePanCancel(): void {
+    this.dragInProgress = false;
+    this.dragUid = '';
+  }
+
+  private onMousePanEnd(): void {
+    this.dragInProgress = false;
+    // 拖到删除图标（dev_denoter）上松手 = 删除
+    if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
+      return;
+    }
+    const cx: number = this.toVpX(this.mapping.mouse.centerX);
+    const cy: number = this.toVpY(this.mapping.mouse.centerY);
+    if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
+      cy >= this.delY && cy <= this.delY + this.delH) {
+      this.mapping.mouse = null;
+      if (this.selectedUid === EditConst.UID_MOUSE) {
+        this.selectedUid = '';
+        this.panelTab = 0;
+      }
+      this.touch();
+      this.status = '已删除视角';
+    }
   }
 
   private current(): EditControl | null {
