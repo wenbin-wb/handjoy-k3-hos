@@ -67,6 +67,10 @@
     {
       "name": "nav_editor",
       "value": "Editor"
+    },
+    {
+      "name": "nav_help",
+      "value": "Quick Start"
     }
   ]
 }

@@ -65,7 +65,10 @@ import {
 } from '../view/EditorMouseNode';
 import { SubPoint, SubPointCollector } from '../editor/EditorSubPoints';
 import { checkBackgroundRatio, ratioText, screenRatioText } from '../editor/EditorBackground';
+import { EditorInsets, EditorSafeArea } from '../editor/EditorSafeArea';
 import { showToast } from '../view/Toast';
+import { EditorGuideCard } from '../view/EditorGuideCard';
+import { EditorHelpOverlay } from '../view/EditorHelpOverlay';
 import {
   CfgItem,
   CfgKind,
@@ -94,6 +97,19 @@ export struct EditorPage {
    */
   @State capturing: boolean = false;
   @State status: string = '';
+  /**
+   * #83：AvoidArea 四边安全内缩（vp，含最小 12vp）。
+   * 只作用于工具栏 / 状态行 / 面板 / 浮层等可交互控件与文字容器；
+   * 画布尺寸仍由 canvasArea.onAreaChange 的 canvasW/canvasH 决定（全屏 1:1 对齐，不混用）。
+   */
+  @State insetLeft: number = EditorSafeArea.MIN_VP;
+  @State insetTop: number = EditorSafeArea.MIN_VP;
+  @State insetRight: number = EditorSafeArea.MIN_VP;
+  @State insetBottom: number = EditorSafeArea.MIN_VP;
+  /** #86：空画布 3 步引导「不再提示」只记本进程（AppStorage），不落盘、不改 SettingsStore */
+  @StorageLink('editorGuideDismissed') guideDismissed: boolean = false;
+  /** #86：「更多 → 使用帮助」浮层开关（页面内浮层，不新建路由） */
+  @State helpVisible: boolean = false;
   @State savedList: Array<EditedMappingMeta> = [];
   @State presetNames: Array<string> = [];
   @State presetIndex: number = -1;
@@ -314,9 +330,110 @@ export struct EditorPage {
   /** 面板飞入落位 / 关闭淡出定时器句柄（#68C）；离页或重排时必须 clear，防止离页后仍改状态 */
   private flyTimer: number = -1;
   private closeTimer: number = -1;
+  /** #83：窗口避让区 —— 最近一次 getLastWindow 取到的窗口 + on('avoidAreaChange') 回调引用（离页必须 off） */
+  private avoidWin: window.Window | undefined = undefined;
+  private avoidSeq: number = 0;
+  private avoidCb: (data: window.AvoidAreaOptions) => void = (data: window.AvoidAreaOptions): void => {
+    // 事件只告诉「哪类区域变了」；三类一起重读最简单也最稳（都是同步轻量调用）
+    const win: window.Window | undefined = this.avoidWin;
+    if (win === undefined) {
+      return;
+    }
+    AppLog.info('ui', `避让区变化：type=${data.type}`);
+    this.refreshAvoidAreas(win);
+  };
+  /** #86：引导「不再提示」AppStorage 键（须与 @StorageLink 字面量一致） */
+  private static readonly GUIDE_KEY: string = 'editorGuideDismissed';
+  /** #86：工具栏顶部最小间距（原 topMargin=33）与安全区追加间距 */
+  private static readonly TOOLBAR_MIN_TOP: number = 33;
+  private static readonly TOOLBAR_SAFE_GAP: number = 28;
+
+  /**
+   * #83：注册窗口避让区监听（aboutToAppear 调）。getLastWindow 晚到回调用 avoidSeq 丢弃。
+   * 依据本机 SDK @ohos.window.d.ts：
+   *   on('avoidAreaChange', Callback<AvoidAreaOptions>) / off('avoidAreaChange', callback)
+   *   getWindowAvoidArea(AvoidAreaType.TYPE_CUTOUT | TYPE_SYSTEM | TYPE_NAVIGATION_INDICATOR)
+   */
+  private bindAvoidArea(): void {
+    const seq: number = ++this.avoidSeq;
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      window.getLastWindow(ctx).then((win: window.Window) => {
+        if (seq !== this.avoidSeq) {
+          return; // 页面已退出或有更新的绑定请求
+        }
+        this.avoidWin = win;
+        try {
+          win.on('avoidAreaChange', this.avoidCb);
+        } catch (e) {
+          AppLog.warn('ui', '监听避让区变化失败', e);
+        }
+        this.refreshAvoidAreas(win);
+      }).catch((e: BusinessError) => {
+        if (seq === this.avoidSeq) {
+          AppLog.warn('ui', `取窗口（避让区）失败：code=${e.code} message=${e.message}`);
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '绑定避让区监听异常', e);
+    }
+  }
+
+  /** #83：离页解除监听（aboutToDisappear 调；连同晚到的 getLastWindow 回调一起作废） */
+  private unbindAvoidArea(): void {
+    this.avoidSeq++;
+    const win: window.Window | undefined = this.avoidWin;
+    this.avoidWin = undefined;
+    if (win !== undefined) {
+      try {
+        win.off('avoidAreaChange', this.avoidCb);
+      } catch (e) {
+        AppLog.warn('ui', '解除避让区监听失败', e);
+      }
+    }
+  }
+
+  /** #83：读三类 AvoidArea（px→vp + 最小 12vp）刷新四边状态；失败保留旧值，绝不把安全区清 0 */
+  private refreshAvoidAreas(win: window.Window): void {
+    try {
+      const cutout: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      const system: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const navigation: window.AvoidArea =
+        win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      const toVp: (px: number) => number = (px: number): number => this.getUIContext().px2vp(px);
+      const insets: EditorInsets = EditorSafeArea.compute(cutout, system, navigation, toVp);
+      this.insetLeft = insets.left;
+      this.insetTop = insets.top;
+      this.insetRight = insets.right;
+      this.insetBottom = insets.bottom;
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('ui', `读取避让区失败：code=${err.code} message=${err.message}`);
+    }
+  }
+
+  /** #86：A/M 空间 → 玩家语言（括号里保留 A/M 仅供排障注释，不展示） */
+  private slotLabel(slot: number): string {
+    return slot === XyConst.SLOT_M ? '配置 2（备用 / 手动）' : '配置 1（常用 / 自动）';
+  }
+
+  /** #86：两套键位的游戏内切换快捷键 */
+  private slotShortcut(slot: number): string {
+    return slot === XyConst.SLOT_M ? 'Win+Alt+2' : 'Win+Alt+1';
+  }
+
+  /** #86：空画布引导卡显示条件（没导入截图 && 没点「不再提示」；本进程 AppStorage 记忆） */
+  private guideCardVisible(): boolean {
+    const hasBg: boolean = this.bgPixelMap !== undefined || this.bgPath.length > 0;
+    return !hasBg && !this.guideDismissed;
+  }
 
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    // #86：引导「不再提示」只记本进程（AppStorage）；已点过则保持 true，不落盘
+    if (AppStorage.get<boolean>(EditorPage.GUIDE_KEY) === undefined) {
+      AppStorage.setOrCreate<boolean>(EditorPage.GUIDE_KEY, false);
+    }
     // 先取一次真实连接快照：新建映射的 deviceType 要用当前设备型号（#5/#9）
     this.snap = this.session.snapshot();
     this.mapping = EditCodec.blank();
@@ -341,6 +458,8 @@ export struct EditorPage {
     // 否则 loadBackground 期间用户返回或退后台时，aboutToDisappear 已发 HID/竖屏，
     // 晚到的异步续体又会把设备切回 CONFIG 并重新锁横屏（键鼠停在配置模式 = 死锁风险）。
     this.applyOrientation(true);
+    // #83：注册窗口避让区监听（在第一个 await 之前同步发起；监听回调在各面板/工具栏等 @State 上生效）
+    this.bindAvoidArea();
     // 进入编辑：把设备切到配置模式（connectType=1），按键数据才会上报给 App。
     // 依据 drag/DragViewActivity.java:167-169：onStart 里 f.a().a(f.a().f(), 1)
     // #14：同时置「需要配置模式」标记，退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG
@@ -420,6 +539,8 @@ export struct EditorPage {
     this.saveAutoIfDirty();
     // #68C：离页前清掉面板飞入/关闭定时器
     this.clearPanelTimers();
+    // #83：解除 avoidAreaChange 监听（getLastWindow 晚到回调由 avoidSeq 丢弃）
+    this.unbindAvoidArea();
     // #68A：释放对齐截图 PixelMap，避免每次导入/离页留下原生内存
     const oldBg: image.PixelMap | undefined = this.bgPixelMap;
     this.bgPixelMap = undefined;
@@ -445,6 +566,7 @@ export struct EditorPage {
     this.macroPanelOpen = false;
     this.macroBindId = 0;
     this.macroNotice = '';
+    this.helpVisible = false;
   }
 
   /** 释放 PixelMap（#68A）；失败只记录不抛出，替换/清除/离页共用 */
@@ -472,7 +594,12 @@ export struct EditorPage {
           return; // 已有更新的方向请求（如页面已退出恢复竖屏），丢弃旧续体
         }
         const o: window.Orientation = landscape ? window.Orientation.LANDSCAPE : window.Orientation.UNSPECIFIED;
-        win.setPreferredOrientation(o).catch((e: BusinessError) => {
+        win.setPreferredOrientation(o).then(() => {
+          // #83：旋转完成后补读一次（avoidAreaChange 在某些机型/全屏隐藏系统栏时不保证触发）
+          if (landscape && seq === this.orientationSeq) {
+            this.refreshAvoidAreas(win);
+          }
+        }).catch((e: BusinessError) => {
           AppLog.warn('ui', `切换方向失败：code=${e.code} message=${e.message}`);
         });
         // 沉浸式全屏：内容铺到状态栏/导航条之下，隐藏这两条系统栏，消除截图上下的黑边。
@@ -734,7 +861,37 @@ export struct EditorPage {
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
-        .margin({ top: 33 })
+        // #83：工具栏按 AvoidArea 左右内缩；顶部在原 33vp 与「安全区 + 28vp」取大，
+        // 避免挖孔/状态栏包住工具栏，也避免与下方状态摘要行叠字
+        .padding({ left: this.insetLeft, right: this.insetRight })
+        .margin({ top: Math.max(EditorPage.TOOLBAR_MIN_TOP, this.insetTop + EditorPage.TOOLBAR_SAFE_GAP) })
+        // #86：首次未导入截图时的 3 步对齐卡片（放在面板/浮层之前 → 打开面板时自动被盖住）。
+        // 卡片只占中间区域，外层用 HitTestMode.Transparent 让卡片外的点击继续落到画布。
+        if (this.guideCardVisible() && !this.busy && this.panelTab === 0 && !this.macroPanelOpen &&
+          !this.helpVisible) {
+          Column() {
+            EditorGuideCard({
+              onPick: (): void => {
+                this.importBackground();
+              },
+              onDismiss: (): void => {
+                this.guideDismissed = true;
+                this.status = '已关闭对齐引导；需要时可点顶部「导入游戏截图」';
+              }
+            })
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .padding({
+            left: this.insetLeft + 12,
+            right: this.insetRight + 12,
+            top: this.insetTop + 12,
+            bottom: this.insetBottom + 12
+          })
+          .hitTestBehavior(HitTestMode.Transparent)
+        }
         if (this.panelTab > 0) {
           this.panelOverlay()
         }
@@ -748,6 +905,10 @@ export struct EditorPage {
             notice: this.macroNotice,
             pendingKeyLabel: this.macroPendingLabel(),
             tick: this.renderTick,
+            insetLeft: this.insetLeft,
+            insetTop: this.insetTop,
+            insetRight: this.insetRight,
+            insetBottom: this.insetBottom,
             callbacks: this.macroCb
           })
             .width('100%')
@@ -792,7 +953,8 @@ export struct EditorPage {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .width('100%')
-          .padding({ left: 10, right: 10, top: 6 })
+          // #83：状态/摘要行按 AvoidArea 左右与顶部内缩
+          .padding({ left: this.insetLeft + 10, right: this.insetRight + 10, top: this.insetTop + 6 })
         }
         // #15（独立验收严重项）：写入/读取键盘期间的全屏遮罩，阻断画布手势/工具栏/浮层点击，
         // 避免异步窗口内修改映射（写完后只按写入前捕获的指纹清 dirty，新编辑仍保持未保存）。
@@ -815,6 +977,18 @@ export struct EditorPage {
           .hitTestBehavior(HitTestMode.Block)
           .accessibilityText('正在与键盘通信，请稍候')
           .onClick(() => {
+          })
+        }
+        // #86：「更多 → 使用帮助」模态浮层（4 条核心事实 + 快捷键速查 + 排查流），不新建路由
+        if (this.helpVisible) {
+          EditorHelpOverlay({
+            insetLeft: this.insetLeft,
+            insetTop: this.insetTop,
+            insetRight: this.insetRight,
+            insetBottom: this.insetBottom,
+            onClose: (): void => {
+              this.helpVisible = false;
+            }
           })
         }
       }
@@ -844,6 +1018,10 @@ export struct EditorPage {
       this.syncSubPointStates();
       this.syncDirectionStates();
       this.syncMouseStates();
+      // #83：导航返回 / 从其它页面回到编辑器后补读一次避让区（旋转后可能已变）
+      if (this.avoidWin !== undefined) {
+        this.refreshAvoidAreas(this.avoidWin);
+      }
       // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
       // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
       this.session.setConfigModeRequired(true);
@@ -855,6 +1033,11 @@ export struct EditorPage {
     // 系统返回键：有未保存修改时二次确认「放弃修改？」。
     // 依据本机 SDK：NavDestination.onBackPressed(callback: () => boolean)，返回 true 拦截默认返回、false 走默认 pop。
     .onBackPressed(() => {
+      // #86：帮助浮层最上层，返回键先关帮助
+      if (this.helpVisible) {
+        this.helpVisible = false;
+        return true;
+      }
       // #60：先退面板/浮层这一层，再走 busy/dirty 的退出确认。
       // #82：宏面板最上层；捕获中先取消捕获，再按返回才关闭面板
       if (this.macroPanelOpen) {
@@ -953,6 +1136,9 @@ export struct EditorPage {
     };
     cb.onImportBg = (): void => {
       this.importBackground();
+    };
+    cb.onHelp = (): void => {
+      this.helpVisible = true;
     };
     cb.onDemo = (): void => {
       this.demoKeyPress();
@@ -1215,6 +1401,10 @@ export struct EditorPage {
           savedList: this.savedList,
           presetNames: this.presetNames,
           loadedFrom: this.loadedFrom,
+          insetLeft: this.insetLeft,
+          insetTop: this.insetTop,
+          insetRight: this.insetRight,
+          insetBottom: this.insetBottom,
           onClose: (): void => {
             this.panelTab = 0;
           },
@@ -1234,6 +1424,10 @@ export struct EditorPage {
           savedList: this.savedList,
           initialDesc: this.mapping.desc,
           defaultName: this.defaultSaveName(),
+          insetLeft: this.insetLeft,
+          insetTop: this.insetTop,
+          insetRight: this.insetRight,
+          insetBottom: this.insetBottom,
           onClose: (): void => {
             this.panelTab = 0;
           },
@@ -1284,6 +1478,10 @@ export struct EditorPage {
         // 每个字段的读取都会登记 @State/renderTick 依赖，值变化即触发面板刷新。
         EditorConfigPanel({
           host: this.panelHost,
+          insetLeft: this.insetLeft,
+          insetTop: this.insetTop,
+          insetRight: this.insetRight,
+          insetBottom: this.insetBottom,
           funcName: this.cfgFuncName(),
           items: this.cfgItems(),
           selKey: this.cfgItems()[this.cfgSel()].key,
@@ -1384,7 +1582,7 @@ export struct EditorPage {
           .objectFit(ImageFit.Fill)
           .draggable(false)
           .interpolation(ImageInterpolation.High)
-      } else if (this.bgPixelMap === undefined) {
+      } else if (this.bgPixelMap === undefined && !this.guideCardVisible()) {
         Text('请在键盘上按一个键，画面上会出现对应的按键\n把它拖到游戏里的按钮位置，再点它可以改功能')
           .fontSize(12)
           .fontColor($r('app.color.editor_text_tertiary'))
@@ -2117,7 +2315,7 @@ export struct EditorPage {
     MacroStore.syncBindings(this.mapping);
     const slot: number = MacroStore.slotOfMacro(this.mapping, macroId);
     this.macroNotice = slot >= 0
-      ? `已把「${m.name}」绑定到按键「${this.keyName(code)}」（保存到外设后占槽位 ${slot}）`
+      ? `已把「${m.name}」绑定到按键「${this.keyName(code)}」（保存到键盘后占槽位 ${slot}）`
       : `已把「${m.name}」绑定到按键「${this.keyName(code)}」，但该宏没有动作：不占槽、不会下发`;
     this.status = this.macroNotice;
     this.touch();
@@ -3529,23 +3727,24 @@ export struct EditorPage {
     // #15（独立验收严重项）：读取期间置 busy（UI 遮罩 + handleInput/返回门禁），
     // 并在 finally 复位；否则读取窗口内的编辑会在读取完成时被整份替换而丢失。
     this.busy = true;
-    this.status = '正在读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间…';
+    const slotName: string = this.slotLabel(slot);
+    this.status = '正在读取「' + slotName + '」…';
     try {
       const bytes: Uint8Array = await this.session.readDeviceMap(slot);
       if (bytes.length === 0) {
         const err: number = this.session.getLastMapReadError();
         if (err !== 0) {
-          this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + `空间读取失败（错误码 ${err}）：` +
-            '不是“空间是空的”，请靠近键盘后重试';
+          this.status = `「${slotName}」读取失败（错误码 ${err}）：` +
+            '不是“配置是空的”，请靠近键盘后重试';
         } else {
-          this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间为空（读取成功但设备没有映射数据）';
+          this.status = `「${slotName}」为空（读取成功但设备没有映射数据）`;
         }
         return;
       }
       // 完整性校验：协议布局由 XiaoyaoCodec.decodeHeader() 解析，页面不再直接访问包头偏移（#32）
       const hdr: XyHeaderInfo = XiaoyaoCodec.decodeHeader(bytes);
       if (bytes.length < XyConst.MIN_BLOB || !hdr.ok) {
-        this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间数据不完整（' + bytes.length + ' 字节），未载入';
+        this.status = `「${slotName}」的数据不完整（` + bytes.length + ' 字节），未载入';
         return;
       }
       const streamLen: number = hdr.streamLength;
@@ -3570,7 +3769,7 @@ export struct EditorPage {
           reasons.push(cfg.decodeError);
         }
         const detail: string = reasons.join('；');
-        this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间数据无法完整解析，未载入：' + detail;
+        this.status = `「${slotName}」的数据无法完整解析，未载入：` + detail;
         showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
         AppLog.warn('xy', `读取槽位 ${slot} 拒绝载入：${detail}（${bytes.length} 字节）`);
         return;
@@ -3602,9 +3801,10 @@ export struct EditorPage {
       // A/M「配置名」等效（原版 DeviceInfoActivity.onReadDeviceInfoReady：
       // 设备只存 gameId，原版用本地游戏库反查名字，查不到显示 game_other「其他」）
       const gName: string = SettingsStore.getGameName(cfg.gameId);
-      this.status = '已读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间：' + cfg.keys.length + ' 个控件' +
+      this.status = '已读取「' + slotName + '」：' + cfg.keys.length + ' 个控件' +
         (cfg.direction !== null ? ' + 方向盘' : '') + '，游戏：' + (gName.length > 0 ? gName : '其他') +
-        '，已备份到手机' + (relinked > 0 ? `；已按槽位关联回宏库 ${relinked} 个按键宏` : '');
+        '，已备份到手机' + (relinked > 0 ? `；已按槽位关联回宏库 ${relinked} 个按键宏` : '') +
+        `；游戏内按 ${this.slotShortcut(slot)} 切换到这套键位`;
       AppLog.info('xy', `读取槽位 ${slot} 进编辑器成功 ${bytes.length} 字节`);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
@@ -3654,7 +3854,8 @@ export struct EditorPage {
    */
   private confirmWrite(slot: number = XyConst.SLOT_A): void {
     const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
-    const spaceName: string = target === XyConst.SLOT_M ? 'M' : 'A';
+    const slotName: string = this.slotLabel(target);
+    const otherName: string = this.slotLabel(target === XyConst.SLOT_M ? XyConst.SLOT_A : XyConst.SLOT_M);
     // #15：写入进行中禁止再次弹确认/重入
     if (this.busy) {
       this.status = '正在与键盘通信，请稍候';
@@ -3676,12 +3877,10 @@ export struct EditorPage {
     }
     try {
       this.getUIContext().showAlertDialog({
-        title: `保存到键盘（${spaceName} 空间）`,
-        message: target === XyConst.SLOT_M
-          ? `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 M 空间，` +
-            '会覆盖 M 空间里原来的内容（A 空间不受影响）。继续吗？'
-          : `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 A 空间，` +
-            '会覆盖 A 空间里原来的内容。继续吗？',
+        title: `保存到键盘 · ${slotName}`,
+        message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的` +
+          `「${slotName}」，会覆盖这一套原来的内容（「${otherName}」不受影响）。` +
+          `游戏内按 ${this.slotShortcut(target)} 切换到这套键位，继续吗？`,
         primaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
@@ -3708,11 +3907,13 @@ export struct EditorPage {
     MacroStore.normalizeLibraryOrder(this.mapping);
     const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
     const spaceName: string = target === XyConst.SLOT_M ? 'M' : 'A';
+    const slotName: string = this.slotLabel(target);
+    const shortcut: string = this.slotShortcut(target);
     // #15（独立验收严重项）：记录「本次要写入的内容」指纹；写入期间即使发生编辑，
     // 成功后也只把这一份指纹记为干净基线，不会把未写入的新编辑误标为已保存。
     const writeFp: string = this.mappingFingerprint();
     this.busy = true;
-    this.status = `正在保存到键盘 ${spaceName} 空间…`;
+    this.status = `正在保存到键盘「${slotName}」…`;
     try {
       // #5：写入前把当前连接设备的真实画像（deviceType/firmware/strategyCode）写到 clone 上再编码，
       // 不改 this.mapping（不污染 #15 未保存指纹；写失败也不会留下脏画像）。
@@ -3772,7 +3973,7 @@ export struct EditorPage {
             // #80 真机实测：K3 上读 M 空间（0x2103）返回 2900099（读不到/未初始化），
             // 但原版安卓写 M 前并不读备份、直接经 0x2102 + header[3]=2 下发（acv.java:276-281）。
             // M 首次写入只能在没有备份的情况下进行——明确告知而不是悄悄跳过备份；A 空间不受影响。
-            backupNote = `；写前读不到 M 空间（错误码 ${readErr}），未能备份 M 原内容（A 空间不受影响）`;
+            backupNote = `；写前读不到「${slotName}」（错误码 ${readErr}），未能备份原内容（配置 1 不受影响）`;
             AppLog.warn('xy', `编辑器写前读取 M 空间失败（${readErr}），按原版继续写入 M（无备份）`);
           } else {
             // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
@@ -3782,7 +3983,7 @@ export struct EditorPage {
             return;
           }
         } else {
-          backupNote = `；写前 ${spaceName} 空间为空（读取成功，按首次写入处理）`;
+          backupNote = `；写前「${slotName}」为空（读取成功，按首次写入处理）`;
           AppLog.info('xy', `编辑器写入前 ${spaceName} 空间为空（读取成功）`);
         }
       }
@@ -3802,7 +4003,7 @@ export struct EditorPage {
         const rbErr: number = this.session.getLastMapReadError();
         if (rbErr !== 0 && target === XyConst.SLOT_M) {
           // #80：M 空间写后回读同样可能 2900099；写返回 0 但无法校验 → 如实告知，不刷新 clean 基线
-          this.status = `已向 M 空间下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效` +
+          this.status = `已向「${slotName}」下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效` +
             backupNote + fwNote;
           AppLog.warn('xy', `编辑器 M 空间写后回读失败（${rbErr}），无法校验`);
           this.busy = false;
@@ -3822,8 +4023,9 @@ export struct EditorPage {
         }
         diff += Math.abs(after.length - blob.length);
         this.status = (diff === 0
-          ? `写入${spaceName} 空间${rcText}并校验一致（${blob.length} 字节）✅`
-          : `写入 ${spaceName} 空间完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`) +
+          ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅` +
+            `；游戏内按 ${shortcut} 使用，直接切回桌面打开游戏即可`
+          : `写入「${slotName}」完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`) +
           backupNote + fwNote;
         if (diff === 0) {
           // #82：映射写成功并校验一致后，按 acv.java:255-272 的收集顺序逐个写 0x2100。
@@ -3837,8 +4039,9 @@ export struct EditorPage {
           }
           const macroCount: number = MacroStore.collectDeviceMacros(profiled).length;
           if (macroCount > 0) {
-            this.status = `写入${spaceName} 空间${rcText}并校验一致（${blob.length} 字节）✅` +
-              `；按键宏 ${macroCount} 个已写入 0x2100` + backupNote + fwNote;
+            this.status = `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅` +
+              `；按键宏 ${macroCount} 个已写入 0x2100` +
+              `；游戏内按 ${shortcut} 使用，直接切回桌面打开游戏即可` + backupNote + fwNote;
           }
           // 写入校验一致：用**写入前捕获的指纹**刷新干净基线（#15），而非当前 mapping；
           // 若写入期间仍有编辑，当前 mapping 与 writeFp 不同，仍保持 dirty。
@@ -3848,7 +4051,7 @@ export struct EditorPage {
           EditStore.clearAuto();
           if (closeAfter) {
             // #20：保存并关闭——写入成功才 pop；失败路径已经留在页内并显示原因
-            this.status = `已保存到键盘 ${spaceName} 空间，正在关闭…`;
+            this.status = `已保存到键盘「${slotName}」，正在关闭…`;
             this.busy = false;
             this.doPop();
             return;
@@ -3971,7 +4174,8 @@ export struct EditorPage {
     try {
       this.getUIContext().showAlertDialog({
         title: '未保存的修改',
-        message: '可以把当前映射写入键盘 A 空间后再关闭；写入失败会留在本页。也可以直接放弃修改。',
+        message: '可以把当前键位写进键盘「配置 1（常用 / 自动）」后再关闭（游戏内按 Win+Alt+1 使用）；' +
+          '写入失败会留在本页。也可以直接放弃修改。',
         autoCancel: true,
         primaryButton: {
           value: '保存并关闭',

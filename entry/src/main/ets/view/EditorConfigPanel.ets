@@ -102,6 +102,11 @@ export class EditorConfigPanelHost {
 export class EditorConfigPanelParams {
   /** 动作回调集合（EditorPage 一次性绑定，身份稳定） */
   host: EditorConfigPanelHost = new EditorConfigPanelHost();
+  /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
+  insetLeft: number = 0;
+  insetTop: number = 0;
+  insetRight: number = 0;
+  insetBottom: number = 0;
 
   // ---- 左栏：头部功能名 + 徽标 + 功能项列表 ----
   /** 当前功能名（cfgFuncName；原版 drag_config_state_func） */
@@ -585,11 +590,17 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           // 按键宏（type23）：#82 起可在工具栏「按键宏」宏面板里编辑动作、重新绑定/解绑；
           // 保存到外设时映射写入成功后逐个写 0x2100（回读的槽位索引也能原样写回）
           else if (params.currentType === XyOp.TYPE_MACRO_UTMAN) {
-            Text('按键宏：点工具栏「按键宏」打开宏面板，编辑点击/滑动动作并绑定/解绑按键；保存到外设时随映射写入 0x2100。')
+            Text('按键宏：点工具栏「按键宏」打开宏面板，编辑点击/滑动动作并绑定/解绑按键；保存到键盘时随映射写入 0x2100。')
               .fontSize(10)
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           }
+          // #86：压枪 4 档说明。K3 的逍遥模式面板不出现「辅助射击」项（EditorConfigTable 注释：
+          // acj 对 K3 不给 22），所以这里不做专属面板，只保留通用按键面板上的一行玩家说明。
+          Text('压枪 4 档：游戏内按 Win / Ctrl + 1~4 切换；需在键位配置中设置【辅助射击】按键后生效。')
+            .fontSize(10)
+            .fontColor($r('app.color.editor_text_tertiary'))
+            .width('100%')
         }
       }
       .width('100%')
@@ -626,7 +637,13 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
   .height('100%')
   // 根背景 = 原版 black_test（纯黑不透明）：面板打开整屏盖住游戏截图与工具栏，杜绝文字透底重叠
   .backgroundColor($r('app.color.editor_bg'))
-  .padding(5)
+  // #83：整屏面板同样按 AvoidArea 内缩（左右栏 / 底部保存按钮都不贴挖孔、圆角、导航条）
+  .padding({
+    left: params.insetLeft + 5,
+    top: params.insetTop + 5,
+    right: params.insetRight + 5,
+    bottom: params.insetBottom + 5
+  })
   // 面板淡入 / 淡出（原版 alpha 0↔1，300ms，DragViewConfigContainer.java:326、:343）
   .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
 }

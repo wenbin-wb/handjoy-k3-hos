@@ -24,6 +24,8 @@ export class RouteName {
   static readonly DIAGNOSE: string = 'diagnose';
   static readonly SETTINGS: string = 'settings';
   static readonly ABOUT: string = 'about';
+  /** #86：使用必看 / 快捷键速查（首页与设置页共用） */
+  static readonly HELP: string = 'help';
 }
 
 /** 持久化键（@ohos.data.preferences） */

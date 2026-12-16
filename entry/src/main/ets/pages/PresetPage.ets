@@ -12,7 +12,9 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { PresetCodec } from '../mapping/PresetCodec';
 import { MappingKey, MappingPreset, PresetParseResult, MappingConst } from '../mapping/MappingTypes';
-import { PresetLibrary, PresetMeta } from '../mapping/PresetLibrary';
+import { PresetLibrary, PresetMeta, PresetGroup } from '../mapping/PresetLibrary';
+import { CatalogConst, CatalogGame, CatalogGames } from '../mapping/CatalogModel';
+import { CatalogSync, CatalogSyncResult } from '../mapping/CatalogSync';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { XyConst } from '../common/XyUuids';
@@ -31,7 +33,14 @@ import { AppLog } from '../common/AppLog';
 export struct PresetPage {
   @State tier: number = ScreenTier.COMPACT;
   @State metas: Array<PresetMeta> = [];
-  @State selected: number = -1;
+  /** 按游戏分组的预置列表（metas 经关键词过滤后再分组） */
+  @State groups: Array<PresetGroup> = [];
+  /** 游戏目录（缓存的在线 games.json 优先，缺口用 rawfile 内置补齐） */
+  @State games: Array<CatalogGame> = [];
+  /** 搜索关键词：游戏中文名 / 别名 / 包名，大小写不敏感 */
+  @State query: string = '';
+  /** 当前选中的预置 = `source:name`（过滤后不用下标，避免选中错位） */
+  @State selectedKey: string = '';
   @State detailTitle: string = '';
   @State detailGame: string = '';
   @State detailDevice: number = 0;
@@ -42,6 +51,14 @@ export struct PresetPage {
   @State importText: string = '';
   @State importResult: string = '';
   @State loading: boolean = false;
+  /** 在线目录：正在检查 / 状态文案 / 自定义源编辑 */
+  @State syncing: boolean = false;
+  @State syncStatus: string = '';
+  @State showSourceEditor: boolean = false;
+  @State sourceUrl: string = '';
+  @State sourceDraft: string = '';
+  @State lastSyncText: string = '';
+  @State detailGameName: string = '';
   /** 专业模式：虚拟坐标系等技术细节仅此模式下显示 */
   @State developerMode: boolean = false;
   /** 外设连接态：一键「应用」仅在已连接时可用（未连接点击给出先连接提示） */
@@ -62,6 +79,10 @@ export struct PresetPage {
       this.connected = s.connected;
     };
     this.session.addListener(this.listener);
+    this.sourceUrl = SettingsStore.getCatalogUrl();
+    this.sourceDraft = this.sourceUrl;
+    const syncedAt: string = SettingsStore.getCatalogSyncedAt();
+    this.lastSyncText = syncedAt.length > 0 ? `上次同步：${syncedAt}` : '';
     this.loadSaved();
     this.loadList();
   }
@@ -87,24 +108,134 @@ export struct PresetPage {
   private async loadList(): Promise<void> {
     this.loading = true;
     try {
-      this.metas = await PresetLibrary.listBuiltin(this.rm());
+      const builtin: Array<PresetMeta> = await PresetLibrary.listBuiltin(this.rm());
+      const builtinGames: CatalogGames = await PresetLibrary.loadGames(this.rm());
+      const cachedGames: CatalogGames = CatalogSync.loadCachedGames(this.filesDir());
+      const online: Array<PresetMeta> = CatalogSync.listCachedPresets(this.filesDir());
+      const mergedGames: Array<CatalogGame> = PresetPage.mergeGames(builtinGames.games, cachedGames.games);
+      const merged: Array<PresetMeta> = PresetPage.mergeMetas(builtin, online);
+      // 在线缓存里的游戏名可能比内置记录新：按合并后的 games 重新关联一遍（循环内用局部量，不读 @State）
+      for (let i = 0; i < merged.length; i++) {
+        PresetLibrary.annotate(merged[i], mergedGames);
+      }
+      this.games = mergedGames;
+      this.metas = merged;
+      this.applyFilter();
     } catch (e) {
       AppLog.warn('ui', `读取内置预设失败：${(e as BusinessError).code}`, e);
       this.detailError = `读取内置预设失败：${(e as BusinessError).code}`;
     }
     this.loading = false;
-    if (this.metas.length > 0 && this.selected < 0) {
-      await this.selectIndex(0);
+    // 选中的内置预置被同名的在线预置顶替时（source 变了）按名字重新选中，避免高亮丢失
+    const metas: Array<PresetMeta> = this.metas;
+    const prevKey: string = this.selectedKey;
+    let hasSelected: boolean = false;
+    for (let i = 0; i < metas.length; i++) {
+      if (PresetPage.metaKey(metas[i]) === prevKey) {
+        hasSelected = true;
+        break;
+      }
+    }
+    if (!hasSelected && prevKey.length > 0) {
+      const sep: number = prevKey.indexOf(':');
+      const prevName: string = sep >= 0 ? prevKey.substring(sep + 1) : prevKey;
+      for (let i = 0; i < metas.length; i++) {
+        if (metas[i].name === prevName) {
+          await this.selectMeta(metas[i]);
+          hasSelected = true;
+          break;
+        }
+      }
+    }
+    if (!hasSelected && metas.length > 0) {
+      await this.selectMeta(metas[0]);
     }
   }
 
-  private async selectIndex(idx: number): Promise<void> {
-    if (idx < 0 || idx >= this.metas.length) {
+  /** 应用私有目录 filesDir：在线目录缓存与在线预置都在这里 */
+  private filesDir(): string {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      return ctx.filesDir;
+    } catch (e) {
+      AppLog.warn('ui', '读取 filesDir 失败', e);
+      return '';
+    }
+  }
+
+  /** 合并游戏目录：缓存优先（在线更新可能新增游戏），内置里缓存没有的游戏补在后面 */
+  private static mergeGames(builtin: Array<CatalogGame>, cached: Array<CatalogGame>): Array<CatalogGame> {
+    if (cached.length === 0) {
+      return builtin;
+    }
+    const out: Array<CatalogGame> = [];
+    for (let i = 0; i < cached.length; i++) {
+      out.push(cached[i]);
+    }
+    for (let i = 0; i < builtin.length; i++) {
+      let found: boolean = false;
+      for (let j = 0; j < cached.length; j++) {
+        if (cached[j].id === builtin[i].id) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        out.push(builtin[i]);
+      }
+    }
+    return out;
+  }
+
+  /** 合并预置：同一个预设 id 的在线版本覆盖内置版本（带「在线」标签），其余合并 */
+  private static mergeMetas(builtin: Array<PresetMeta>, online: Array<PresetMeta>): Array<PresetMeta> {
+    const out: Array<PresetMeta> = [];
+    for (let i = 0; i < builtin.length; i++) {
+      let replaced: boolean = false;
+      for (let j = 0; j < online.length; j++) {
+        if (online[j].name === builtin[i].name) {
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        out.push(builtin[i]);
+      }
+    }
+    for (let i = 0; i < online.length; i++) {
+      out.push(online[i]);
+    }
+    return out;
+  }
+
+  /** 按当前关键词重新分组（按游戏中文名 / 别名 / 包名搜索，大小写不敏感） */
+  private applyFilter(): void {
+    const filtered: Array<PresetMeta> = PresetLibrary.filterByQuery(this.games, this.metas, this.query);
+    this.groups = PresetLibrary.grouped(this.games, filtered);
+  }
+
+  private static metaKey(meta: PresetMeta): string {
+    return `${meta.source}:${meta.name}`;
+  }
+
+  private isSelected(meta: PresetMeta): boolean {
+    return this.selectedKey === PresetPage.metaKey(meta);
+  }
+
+  /** 预置来源：内置读 rawfile，在线读 catalog_cache（缓存写入前已校验） */
+  private loadMetaPreset(meta: PresetMeta): Promise<PresetParseResult> {
+    if (meta.source === CatalogConst.SOURCE_ONLINE) {
+      return CatalogSync.loadCachedPreset(this.filesDir(), meta.name);
+    }
+    return PresetLibrary.loadBuiltin(this.rm(), meta.name);
+  }
+
+  private async selectMeta(meta: PresetMeta): Promise<void> {
+    if (meta === null || meta === undefined) {
       return;
     }
-    this.selected = idx;
-    const meta: PresetMeta = this.metas[idx];
-    const r: PresetParseResult = await PresetLibrary.loadBuiltin(this.rm(), meta.name);
+    this.selectedKey = PresetPage.metaKey(meta);
+    const r: PresetParseResult = await this.loadMetaPreset(meta);
     if (!r.ok) {
       this.detailError = r.error;
       this.detailKeys = [];
@@ -113,6 +244,7 @@ export struct PresetPage {
     this.detailError = '';
     this.detailTitle = r.preset.title.length > 0 ? r.preset.title : meta.name;
     this.detailGame = r.preset.game;
+    this.detailGameName = meta.gameName.length > 0 ? meta.gameName : '';
     this.detailDevice = r.preset.device;
     this.detailRatio = r.preset.ratio;
     this.detailKeys = r.preset.keys;
@@ -142,59 +274,188 @@ export struct PresetPage {
 
   @Builder
   listCard(): void {
-    SectionCard({ title: '内置方案', subtitle: `${this.metas.length} 个` }) {
-      Column({ space: 6 }) {
-        Text('这些是安卓版 App 自带的键位方案，可以直接用。')
+    SectionCard({ title: '官方预置 / 推荐配置', subtitle: `${this.metas.length} 个` }) {
+      Column({ space: 8 }) {
+        Text('这些是安卓版 App 自带的键位方案，可以直接用。游戏中文名按包名推断，仅供参考。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
+        TextInput({ text: this.query, placeholder: '搜索游戏名或别名，例如：吃鸡、和平、CF' })
+          .fontSize(12)
+          .height($r('app.float.touch_min'))
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+          .onChange((v: string) => {
+            this.query = v;
+            this.applyFilter();
+          })
+
+        Row({ space: 8 }) {
+          Button(this.syncing ? '正在检查…' : '检查在线配置更新')
+            .height($r('app.float.touch_min'))
+            .layoutWeight(1)
+            .fontSize(12)
+            .backgroundColor($r('app.color.btn_secondary_bg'))
+            .fontColor($r('app.color.text_primary'))
+            .enabled(!this.syncing)
+            .onClick(() => {
+              this.checkOnline();
+            })
+            .accessibilityText('检查在线配置更新；失败时继续使用内置库')
+          Text(this.sourceUrl.length > 0 ? '改配置源' : '自定义配置源')
+            .fontSize(12)
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+            .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 64 })
+            .onClick(() => {
+              this.sourceDraft = this.sourceUrl;
+              this.showSourceEditor = !this.showSourceEditor;
+            })
+            .accessibilityText('设置自定义配置源')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+        }
+        .width('100%')
+
+        if (this.syncStatus.length > 0) {
+          Text(this.syncStatus)
+            .fontSize(11)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+        }
+        if (this.lastSyncText.length > 0) {
+          Text(this.lastSyncText)
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        }
+        if (this.sourceUrl.length > 0 && !this.showSourceEditor) {
+          Text(`自定义配置源：${this.sourceUrl}`)
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        }
+        if (this.showSourceEditor) {
+          TextInput({ text: this.sourceDraft, placeholder: '配置源地址（指向包含 index.json 的 catalog 目录）' })
+            .fontSize(11)
+            .height($r('app.float.touch_min'))
+            .backgroundColor($r('app.color.bg_card_alt'))
+            .borderRadius($r('app.float.radius_chip'))
+            .onChange((v: string) => {
+              this.sourceDraft = v;
+            })
+          Row({ space: 8 }) {
+            Button('保存配置源')
+              .height($r('app.float.touch_min'))
+              .layoutWeight(1)
+              .fontSize(12)
+              .backgroundColor($r('app.color.brand'))
+              .fontColor($r('app.color.text_on_brand'))
+              .onClick(() => {
+                this.saveSource();
+              })
+            Button('恢复内置源')
+              .height($r('app.float.touch_min'))
+              .layoutWeight(1)
+              .fontSize(12)
+              .backgroundColor($r('app.color.btn_secondary_bg'))
+              .fontColor($r('app.color.text_primary'))
+              .onClick(() => {
+                this.clearSource();
+              })
+          }
+          .width('100%')
+          Text('只支持 http/https，例如 https://…/catalog；保存后点「检查在线配置更新」生效。留空 = 只用内置源。')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+            .lineHeight(16)
+        }
+
         if (this.metas.length === 0) {
           if (this.loading) {
             LoadingRow('正在读取内置预设…')
           } else {
             EmptyTip('没有可用的内置预设')
           }
+        } else if (this.groups.length === 0) {
+          EmptyTip('没有匹配的预置，换个关键词试试')
         } else {
-          ForEach(this.metas, (meta: PresetMeta, idx: number) => {
-            Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text(meta.title.length > 0 ? meta.title : meta.name)
-                  .fontSize(13)
+          ForEach(this.groups, (group: PresetGroup) => {
+            Column({ space: 2 }) {
+              Row({ space: 6 }) {
+                Text(group.gameName)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.text_primary'))
-                Text(`${meta.game} · ${meta.keyCount} 键`)
+                Text(`${group.presets.length} 个方案`)
                   .fontSize(10)
                   .fontColor($r('app.color.text_tertiary'))
               }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
+              .width('100%')
+              .padding({ top: 10, bottom: 2 })
 
-              StatusChip({ text: this.selected === idx ? '当前' : '查看', kind: this.selected === idx ? 1 : 0 })
-              // 一键应用（#82-2）：已连接才可用；未连接点击给出「先连接」提示
-              Text(this.applying ? '写入中…' : '应用')
-                .fontSize(12)
-                .fontColor(this.connected ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
-                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .backgroundColor($r('app.color.brand_soft'))
-                .borderRadius($r('app.float.radius_chip'))
+              if (group.aliasesText.length > 0) {
+                Text(`别名：${group.aliasesText}`)
+                  .fontSize(10)
+                  .fontColor($r('app.color.text_tertiary'))
+                  .width('100%')
+              }
+              ForEach(group.presets, (meta: PresetMeta) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Row({ space: 6 }) {
+                      Text(meta.title.length > 0 ? meta.title : meta.name)
+                        .fontSize(13)
+                        .fontColor($r('app.color.text_primary'))
+                      if (meta.source === CatalogConst.SOURCE_ONLINE) {
+                        Text('在线')
+                          .fontSize(9)
+                          .fontColor($r('app.color.brand_text'))
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .backgroundColor($r('app.color.brand_soft'))
+                          .borderRadius($r('app.float.radius_chip'))
+                      }
+                    }
+                    Text(`${meta.keyCount} 键${meta.ratio.length > 0 ? ' · ' + meta.ratio : ''}`)
+                      .fontSize(10)
+                      .fontColor($r('app.color.text_tertiary'))
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  StatusChip({
+                    text: this.isSelected(meta) ? '当前' : '查看',
+                    kind: this.isSelected(meta) ? 1 : 0
+                  })
+                  // 一键应用（#82-2）：已连接才可用；未连接点击给出「先连接」提示
+                  Text(this.applying ? '写入中…' : '应用')
+                    .fontSize(12)
+                    .fontColor(this.connected ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .backgroundColor($r('app.color.brand_soft'))
+                    .borderRadius($r('app.float.radius_chip'))
+                    .constraintSize({ minHeight: $r('app.float.touch_min') })
+                    .enabled(!this.applying)
+                    .onClick(() => {
+                      this.askApplyMeta(meta);
+                    })
+                    .accessibilityText(`应用预设 ${meta.title} 到外设 A 空间`)
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                }
+                .width('100%')
+                .padding({ top: 8, bottom: 8 })
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
-                .enabled(!this.applying)
                 .onClick(() => {
-                  this.askApplyBuiltin(idx);
+                  this.selectMeta(meta);
                 })
-                .accessibilityText(`应用预设 ${meta.title} 到外设 A 空间`)
+                .accessibilityText(`预设 ${meta.title}，${meta.keyCount} 个键位`)
                 .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilitySelected(this.isSelected(meta))
+                Divider().color($r('app.color.divider'))
+              }, (meta: PresetMeta) => `${meta.source}-${meta.name}`)
             }
             .width('100%')
-            .padding({ top: 8, bottom: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.selectIndex(idx);
-            })
-            .accessibilityText(`预设 ${meta.title}，${meta.keyCount} 个键位`)
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .accessibilitySelected(this.selected === idx)
-            Divider().color($r('app.color.divider'))
-          }, (meta: PresetMeta, idx: number) => `${idx}-${meta.name}`)
+          }, (group: PresetGroup) => group.gameId.length > 0 ? group.gameId : 'other')
         }
       }
       .width('100%')
@@ -266,6 +527,9 @@ export struct PresetPage {
             EmptyTip('没有可用的内置预设')
           }
         } else {
+          if (this.detailGameName.length > 0) {
+            InfoRow({ label: '游戏', value: this.detailGameName })
+          }
           InfoRow({ label: '游戏包名', value: this.detailGame })
           InfoRow({ label: '适用机型', value: `${this.detailDevice}` })
           InfoRow({ label: '宽高比', value: this.detailRatio })
@@ -307,7 +571,7 @@ export struct PresetPage {
 
           // 载入到编辑器：预置 → .d 文本 → AppStorage 暂存 → 编辑器页 aboutToAppear 载入并写映射。
           // （此前 doImport 只解析展示、结果丢弃——映射页删除后「预置→编辑器→写入键盘」链路断裂，这是补环）
-          Button('载入到编辑器')
+          Button('进入编辑器微调')
             .width('100%')
             .height($r('app.float.touch_min'))
             .fontSize(14)
@@ -316,9 +580,9 @@ export struct PresetPage {
             .onClick(() => {
               this.loadIntoEditor();
             })
-            .accessibilityText('载入到编辑器；已连接时直接进入键位设置，未连接时先暂存')
+            .accessibilityText('进入编辑器微调；已连接时直接进入键位设置，未连接时先暂存')
           // 一键应用（#82-2）：确认后直接写 0x2102 A 空间（写前备份、写后回读校验）
-          Button(this.applying ? '正在写入 A 空间…' : '应用到外设（A 空间）')
+          Button(this.applying ? '正在写入键盘…' : '直接写入键盘（推荐）')
             .width('100%')
             .height($r('app.float.touch_min'))
             .fontSize(14)
@@ -328,7 +592,7 @@ export struct PresetPage {
             .onClick(() => {
               this.askApplyDetail();
             })
-            .accessibilityText('把当前方案应用到外设 A 空间，会覆盖 A 空间当前映射')
+            .accessibilityText('直接写入键盘：把当前方案写入外设常用配置（A 空间），会覆盖当前映射')
           // #59：说明暂存语义（AppStorage 仅本次进程内有效），避免「已载入到编辑器」误导
           Text('已连接：直接进入键位设置并载入；未连接：先暂存，连接后进入键位设置会自动载入。')
             .fontSize(10)
@@ -496,19 +760,26 @@ export struct PresetPage {
     return mapping;
   }
 
-  private askApplyBuiltin(idx: number): void {
-    if (idx < 0 || idx >= this.metas.length || !this.canApplyNow()) {
+  /** 预置在界面上的显示名（也用于 last_applied_preset）：游戏中文名 · 标题（比例） */
+  private static metaLabel(meta: PresetMeta): string {
+    const title: string = meta.title.length > 0 ? meta.title : meta.name;
+    const gameName: string = meta.gameName.length > 0 ? meta.gameName : meta.game;
+    const base: string = gameName.length > 0 ? `${gameName} · ${title}` : title;
+    return meta.ratio.length > 0 ? `${base}（${meta.ratio}）` : base;
+  }
+
+  private askApplyMeta(meta: PresetMeta): void {
+    if (meta === null || meta === undefined || !this.canApplyNow()) {
       return;
     }
-    const meta: PresetMeta = this.metas[idx];
-    PresetLibrary.loadBuiltin(this.rm(), meta.name).then((r: PresetParseResult): void => {
+    this.loadMetaPreset(meta).then((r: PresetParseResult): void => {
       if (!r.ok) {
         showToast(this.getUIContext(), `预置读取失败：${r.error}`, AppConst.TOAST_LONG_MS);
         return;
       }
       const mapping: EditMapping | null = this.presetToMapping(r.preset);
       if (mapping !== null) {
-        this.confirmApply(mapping, meta.title.length > 0 ? meta.title : meta.name);
+        this.confirmApply(mapping, PresetPage.metaLabel(meta));
       }
     }).catch((e: BusinessError): void => {
       AppLog.warn('ui', `应用预置前读取失败：${e.code}`, e);
@@ -559,14 +830,14 @@ export struct PresetPage {
     }
     try {
       this.getUIContext().showAlertDialog({
-        title: '应用到外设（A 空间）',
-        message: `将把「${label}」（${mapping.controls.length} 个按键）写入键盘 A 空间，` +
-          '覆盖 A 空间当前映射。是否继续？',
+        title: '直接写入键盘',
+        message: `将把「${label}」（${mapping.controls.length} 个按键）写入键盘常用配置` +
+          '（配置 1 / A 空间），覆盖当前映射。是否继续？',
         primaryButton: {
-          value: '覆盖并应用',
+          value: '覆盖并写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
-            this.doApply(mapping);
+            this.doApply(mapping, label);
           }
         },
         secondaryButton: {
@@ -580,7 +851,7 @@ export struct PresetPage {
     }
   }
 
-  private async doApply(mapping: EditMapping): Promise<void> {
+  private async doApply(mapping: EditMapping, label: string): Promise<void> {
     if (this.applying) {
       return;
     }
@@ -650,6 +921,7 @@ export struct PresetPage {
       diff += Math.abs(after.length - blob.length);
       if (diff === 0) {
         showToast(this.getUIContext(), `已应用到外设 A 空间并校验一致（${blob.length} 字节）`, AppConst.TOAST_LONG_MS);
+        this.rememberApplied(label);
       } else {
         showToast(this.getUIContext(),
           `已写入 A 空间但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`, AppConst.TOAST_LONG_MS);
@@ -703,6 +975,87 @@ export struct PresetPage {
     showToast(this.getUIContext(), '已暂存；连接键盘后进入键位设置会自动载入', AppConst.TOAST_LONG_MS);
   }
 
+  /**
+   * 记录上次成功应用的预置名：AppStorage 的同名键供首页即时展示（r5-home 的
+   * `PersistentStorage.persistProp('last_applied_preset', '')` 会接住），SettingsStore 供重启兜底。
+   */
+  private rememberApplied(label: string): void {
+    try {
+      SettingsStore.setLastAppliedPresetName(label);
+      AppStorage.setOrCreate<string>('last_applied_preset', label);
+    } catch (e) {
+      AppLog.warn('ui', '记录上次应用预置失败', e);
+    }
+  }
+
+  // ------------------------------------------------------------ #84 在线目录
+
+  /** 手动检查在线配置更新：不阻塞主流程；失败/离线 → 继续用旧缓存 + 内置库 */
+  private async checkOnline(): Promise<void> {
+    if (this.syncing) {
+      return;
+    }
+    this.syncing = true;
+    this.syncStatus = '正在检查…';
+    try {
+      const r: CatalogSyncResult = await CatalogSync.sync(this.filesDir(), SettingsStore.getCatalogUrl());
+      if (r.updated) {
+        const at: string = PresetPage.nowText();
+        SettingsStore.setCatalogSyncedAt(at);
+        SettingsStore.setCatalogSyncedVersion(r.updatedAt);
+        this.lastSyncText = `上次同步：${at}`;
+        this.syncStatus = `更新成功 ${r.presetCount} 项`;
+        await this.loadList();
+      } else if (r.ok) {
+        this.syncStatus = '已是最新';
+      } else {
+        this.syncStatus = '离线使用内置库';
+      }
+    } catch (e) {
+      AppLog.warn('ui', '检查在线配置更新异常', e);
+      this.syncStatus = '离线使用内置库';
+    }
+    this.syncing = false;
+  }
+
+  /** 保存自定义配置源（空串 = 清空，只用内置源） */
+  private saveSource(): void {
+    const raw: string = this.sourceDraft.trim();
+    if (raw.length === 0) {
+      this.clearSource();
+      return;
+    }
+    if (!CatalogSync.isValidSourceUrl(raw)) {
+      showToast(this.getUIContext(), '配置源需以 http:// 或 https:// 开头', AppConst.TOAST_LONG_MS);
+      return;
+    }
+    const normalized: string = CatalogSync.normalizeSourceUrl(raw);
+    SettingsStore.setCatalogUrl(normalized);
+    this.sourceUrl = normalized;
+    this.sourceDraft = normalized;
+    this.showSourceEditor = false;
+    showToast(this.getUIContext(), '已保存自定义配置源；点「检查在线配置更新」生效', AppConst.TOAST_LONG_MS);
+  }
+
+  private clearSource(): void {
+    SettingsStore.setCatalogUrl('');
+    this.sourceUrl = '';
+    this.sourceDraft = '';
+    this.showSourceEditor = false;
+    showToast(this.getUIContext(), '已恢复内置配置源', AppConst.TOAST_DEFAULT_MS);
+  }
+
+  private static pad2(n: number): string {
+    return n < 10 ? '0' + n : `${n}`;
+  }
+
+  /** 本地时间文本（YYYY-MM-DD HH:mm） */
+  private static nowText(): string {
+    const d: Date = new Date();
+    return `${d.getFullYear()}-${PresetPage.pad2(d.getMonth() + 1)}-${PresetPage.pad2(d.getDate())} ` +
+      `${PresetPage.pad2(d.getHours())}:${PresetPage.pad2(d.getMinutes())}`;
+  }
+
   /** 解析输入并回填详情；返回是否成功（#73：调用方只在成功时提示成功） */
   private doImport(): boolean {
     const text: string = this.importText.trim();
@@ -725,9 +1078,10 @@ export struct PresetPage {
     this.detailDevice = result.preset.device;
     this.detailRatio = result.preset.ratio;
     this.detailGame = result.preset.game;
+    this.detailGameName = '';
     this.detailKeys = result.preset.keys;
     this.detailJson = result.preset.rawJson;
-    this.selected = -1;
+    this.selectedKey = '';
     return true;
   }
 

@@ -4,14 +4,16 @@
  * 首启隐私声明，全量资源化字符串/颜色。
  */
 import { common } from '@kit.AbilityKit';
+import { access } from '@kit.ConnectivityKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjScanItem } from '../ble/HjBleCentral';
 import { RouteName , AppConst} from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
 import { PermissionUtil, PermState } from '../common/PermissionUtil';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, StatusChip, ActionTile } from '../view/Widgets';
+import { SectionCard, StatusChip, ActionTile, InfoRow } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
+import { SafeAreaWatcher, SafeInsets } from '../view/SafeArea';
 import { showToast } from '../view/Toast';
 import { AppLog } from '../common/AppLog';
 import { DevicePage } from './DevicePage';
@@ -21,6 +23,13 @@ import { EditorPage } from './EditorPage';
 import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
+import { HelpPage } from './HelpPage';
+
+/** #86：首次连接 3 步引导的「不再提示」标记（AppStorage，进程内记住） */
+const HOME_GUIDE_KEY: string = 'homeGuideDismissed';
+/** #86：PresetPage 一键应用成功后写入的方案显示名（读不到时回退配置 1） */
+const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
+const FALLBACK_PLAN_NAME: string = '配置 1（常用 / 自动）';
 
 @Entry
 @Component
@@ -35,12 +44,39 @@ struct Index {
   @State permState: number = PermState.UNKNOWN;
   /** 最近一次连接/扫描错误（#25：蓝牙未开等给出持续引导而非一闪而过的 toast） */
   @State lastError: string = '';
+  /** #86：蓝牙开关状态（关闭时才显示引导条） */
+  @State btOn: boolean = true;
+  /** #86：首次连接 3 步引导（可关闭，不挡主操作） */
+  @State guideVisible: boolean = false;
+  @State guideDismissed: boolean = false;
+  /** #83：固定 header 的左右避让内缩（滚动区由 PageContainer 自己处理） */
+  @State headerInsetLeft: number = 0;
+  @State headerInsetRight: number = 0;
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
+  private headerSafeWatcher: SafeAreaWatcher = new SafeAreaWatcher();
+  /** 系统蓝牙开关变化：只刷新首页引导条（不用轮询） */
+  private btStateCb: (state: access.BluetoothState) => void = (state: access.BluetoothState): void => {
+    this.btOn = state === access.BluetoothState.STATE_ON;
+  };
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    // #86：上次应用方案名（与 r5-catalog 的 PresetPage 约定同名的 AppStorage 键）；持久化以便重启后仍显示
+    try {
+      PersistentStorage.persistProp<string>(LAST_APPLIED_PRESET_KEY, '');
+    } catch (e) {
+      AppLog.warn('ui', '持久化「上次应用方案」失败', e);
+    }
+    // #86：首次连接引导「不再提示」标记
+    const guideSeen: boolean | undefined = AppStorage.get<boolean>(HOME_GUIDE_KEY);
+    if (guideSeen === undefined) {
+      AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
+      this.guideDismissed = false;
+    } else {
+      this.guideDismissed = guideSeen;
+    }
     this.session.init();
     this.listener.onState = (s: ConnSnapshot): void => {
       this.snap = s;
@@ -51,6 +87,7 @@ struct Index {
       }
       // #78：设置页重置后 HjSession.setDeveloperMode(false) 会广播状态；不依赖 Index.onPageShow
       this.syncFromSettings();
+      this.syncGuide();
     };
     this.listener.onScan = (items: Array<HjScanItem>): void => {
       this.scanItems = items;
@@ -64,6 +101,7 @@ struct Index {
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
+    this.syncGuide();
     // #56：上次设备由 ConnSnapshot.lastDeviceId/lastDeviceName 提供（HjSession.init 从偏好灌入），
     // 不再在首页就地改写 snap.deviceId 的冷启动补丁。
     this.scanItems = this.session.scanResult;
@@ -72,9 +110,27 @@ struct Index {
     this.privacyAgreed = SettingsStore.getPrivacyAgreed();
     this.privacyVisible = !this.privacyAgreed;
 
+    // #86：监听系统蓝牙开关（授权后 stateChange 回调用于显示/隐藏引导条）
+    try {
+      access.on('stateChange', this.btStateCb);
+    } catch (e) {
+      AppLog.warn('ui', '监听蓝牙开关状态失败', e);
+    }
+    this.refreshBluetoothState();
+
     // 已同意隐私后：查询蓝牙权限（未授权则等待用户点扫描时申请）
     if (this.privacyAgreed) {
       this.refreshPermission();
+    }
+    // #83：横屏挖孔屏左右避让（header 在 PageContainer 外，需要自己收一份）
+    try {
+      const winCtx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.headerSafeWatcher.start(winCtx, (insets: SafeInsets): void => {
+        this.headerInsetLeft = insets.left;
+        this.headerInsetRight = insets.right;
+      }, (px: number): number => this.getUIContext().px2vp(px));
+    } catch (e) {
+      AppLog.warn('ui', '首页 header 安全区初始化失败（保持原边距）', e);
     }
   }
 
@@ -82,6 +138,16 @@ struct Index {
   private refreshPermission(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.permState = PermissionUtil.isGranted(ctx) ? PermState.GRANTED : PermState.DENIED;
+    this.refreshBluetoothState();
+  }
+
+  /** #86：读取系统蓝牙开关（不能读时按「已开」处理，避免误导） */
+  private refreshBluetoothState(): void {
+    try {
+      this.btOn = access.getState() === access.BluetoothState.STATE_ON;
+    } catch (e) {
+      AppLog.warn('ui', '读取蓝牙开关状态失败', e);
+    }
   }
 
   /** 申请蓝牙权限（用户主动触发或首次扫描前） */
@@ -97,6 +163,43 @@ struct Index {
 
   aboutToDisappear(): void {
     this.session.removeListener(this.listener);
+    this.headerSafeWatcher.stop();
+    try {
+      access.off('stateChange', this.btStateCb);
+    } catch (e) {
+      AppLog.warn('ui', '解除蓝牙开关监听失败', e);
+    }
+  }
+
+  /** #86：连上键盘后首次展示 3 步上手引导；断开后收起（已点「不再提示」则不再显示） */
+  private syncGuide(): void {
+    if (!this.snap.connected) {
+      this.guideVisible = false;
+      return;
+    }
+    if (!this.guideDismissed) {
+      this.guideVisible = true;
+    }
+  }
+
+  private dismissGuide(): void {
+    this.guideDismissed = true;
+    this.guideVisible = false;
+    AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, true);
+  }
+
+  /** #86：当前生效方案。优先用 PresetPage 一键应用成功后的方案名，没有就回退配置 1 */
+  private currentPlanText(): string {
+    const applied: string | undefined = AppStorage.get<string>(LAST_APPLIED_PRESET_KEY);
+    if (applied !== undefined && applied.length > 0) {
+      return applied;
+    }
+    // r5-catalog 同时把方案名写进 SettingsStore（重启后即使 AppStorage 丢失也能显示）
+    const saved: string = SettingsStore.getLastAppliedPresetName();
+    if (saved.length > 0) {
+      return saved;
+    }
+    return FALLBACK_PLAN_NAME;
   }
 
   /**
@@ -141,6 +244,8 @@ struct Index {
       SettingsPage()
     } else if (name === RouteName.ABOUT) {
       AboutPage()
+    } else if (name === RouteName.HELP) {
+      HelpPage()
     }
   }
 
@@ -191,16 +296,11 @@ struct Index {
   /** 首页滚动区内容（放在 @Builder 里供 PageContainer 插槽复用，保留父组件 this） */
   @Builder
   homeList(): void {
-    // 安卓主界面只有一条标题（device_select_title：「请选择您当前使用的设备」）
-    Text('请选择您当前使用的设备')
-      .fontSize(15)
-      .fontWeight(FontWeight.Medium)
-      .fontColor($r('app.color.text_primary'))
-      .width('100%')
-
-    // 未连接：连接操作 + 权限 + 状态
+    // #86：默认极简首页。未连接 → 连接卡 + 扫描结果；已连接 → 设备/方案 + 4 个核心操作。
     if (!this.snap.connected) {
       this.connectCard()
+      // #86：使用必看 / 快捷键速查入口（连接卡下方，显眼但克制）
+      this.helpEntry()
     }
     // 扫描结果（安卓主界面主体就是设备列表）。
     // 渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况，否则空态永不求值
@@ -208,9 +308,13 @@ struct Index {
     if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0)) {
       this.scanCard()
     }
-    // 已连接：设备 + 大入口「键位设置」+ 次级入口（安卓连接后即进键位设置）
     if (this.snap.connected) {
       this.connectedCard()
+      this.helpEntry()
+    }
+    // #86：RSSI / 设备地址 / 协议编号只收进专业模式（设备详情页也保留一份）
+    if (this.snap.connected && this.snap.developerMode) {
+      this.techInfoCard()
     }
     if (this.snap.statusText.length > 0) {
       Text(this.snap.statusText)
@@ -239,7 +343,7 @@ struct Index {
           .fontColor($r('app.color.text_primary'))
         Row({ space: 6 }) {
           StatusChip({ text: this.snap.connected ? '已连接' : (this.snap.connecting ? '连接中' : '未连接'), kind: this.snap.connected ? 1 : (this.snap.connecting ? 2 : 0) })
-          if (this.snap.connected) {
+          if (this.snap.connected && this.snap.developerMode) {
             Text(this.snap.protoText())
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
@@ -262,8 +366,8 @@ struct Index {
     }
     .width('100%')
     .padding({
-      left: BreakpointUtil.pagePadding(this.tier),
-      right: BreakpointUtil.pagePadding(this.tier),
+      left: BreakpointUtil.pagePadding(this.tier) + this.headerInsetLeft,
+      right: BreakpointUtil.pagePadding(this.tier) + this.headerInsetRight,
       top: 14,
       bottom: 10
     })
@@ -271,14 +375,59 @@ struct Index {
 
   @Builder
   connectCard(): void {
-    SectionCard({ title: '连接' }) {
+    SectionCard({ title: '连接键盘' }) {
       Column({ space: 10 }) {
+        // #86：权限正常时不再长期占位；只有未授权或蓝牙关闭时才出引导条
+        if (this.permState !== PermState.GRANTED) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('需要蓝牙权限')
+                .fontSize(12)
+                .fontColor($r('app.color.text_primary'))
+                .width('100%')
+              Text('授权后才能搜索附近的 HandJoy 键盘')
+                .fontSize(10)
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Text('申请权限')
+              .fontSize(12)
+              .fontColor($r('app.color.brand_text'))
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_chip'))
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .onClick(() => {
+                this.askPermission();
+              })
+              .accessibilityText('申请蓝牙权限')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+          }
+          .width('100%')
+          .padding(8)
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+        }
+        if (!this.btOn) {
+          Text('蓝牙已关闭：请到 系统设置 → 蓝牙 打开后回到本页重试。')
+            .fontSize(11)
+            .fontColor($r('app.color.warning'))
+            .width('100%')
+            .padding(8)
+            .backgroundColor($r('app.color.bg_card_alt'))
+            .borderRadius($r('app.float.radius_chip'))
+        }
+
         Row({ space: 10 }) {
           ActionTile({
             title: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描设备'),
             desc: this.snap.connecting ? `正在连接 ${this.snap.deviceName.length > 0 ? this.snap.deviceName : '设备'}…`
               : (this.snap.scanning ? `正在搜索附近的键盘（已发现 ${this.scanItems.length} 台，约 8 秒后结束）`
-                : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限')),
+                : (!this.btOn ? '蓝牙已关闭，请先打开蓝牙'
+                  : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限'))),
             primary: true,
             // #40：未授权时也要可点——点击后先拉起权限申请；旧实现 isEnabled=false 把授权分支变成死代码
             isEnabled: true,
@@ -325,7 +474,7 @@ struct Index {
               .fontColor($r('app.color.danger'))
               .width('100%')
             if (this.lastError.indexOf('蓝牙未开启') >= 0 || this.lastError.indexOf('2900003') >= 0) {
-              Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，可点「重新申请」检查权限。')
+              Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，请到 系统设置 → 应用 → 权限 中检查蓝牙权限。')
                 .fontSize(10)
                 .fontColor($r('app.color.text_tertiary'))
                 .width('100%')
@@ -336,17 +485,10 @@ struct Index {
           .backgroundColor($r('app.color.bg_card_alt'))
           .borderRadius($r('app.float.radius_chip'))
         }
-
-        Row({ space: 8 }) {
-          StatusChip({
-            text: this.permState === PermState.GRANTED ? '蓝牙权限已授予' :
-              (this.permState === PermState.UNKNOWN ? '蓝牙权限未知' : '蓝牙权限未授予'),
-            kind: this.permState === PermState.GRANTED ? 1 : 2
-          })
-          Blank()
-          // 设备测试不依赖连接（演示回放无需硬件），未连接时也要能进
+        // 未连接时的次级入口：设备测试不依赖连接（演示回放无需硬件）；预置可先浏览
+        Row({ space: 4 }) {
           Text('设备测试')
-            .fontSize(11)
+            .fontSize(12)
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -356,7 +498,7 @@ struct Index {
             .accessibilityText('打开设备测试')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
           Text('官方预置')
-            .fontSize(11)
+            .fontSize(12)
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -364,16 +506,6 @@ struct Index {
               this.pathStack.pushPath({ name: RouteName.PRESET });
             })
             .accessibilityText('打开官方预置')
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
-          Text(this.permState === PermState.GRANTED ? '重新申请' : '申请权限')
-            .fontSize(11)
-            .fontColor($r('app.color.brand_text'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.askPermission();
-            })
-            .accessibilityText('申请或重新申请蓝牙权限')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
@@ -384,21 +516,19 @@ struct Index {
 
   @Builder
   connectedCard(): void {
-    SectionCard({ title: '已连接' }) {
+    SectionCard({ title: '我的键盘' }) {
       Column({ space: 10 }) {
         Row() {
           Column({ space: 3 }) {
             Text(this.snap.deviceName.length > 0 ? this.snap.deviceName : 'HandJoy 设备')
-              .fontSize(16)
+              .fontSize(18)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
-            Text(`信号 ${this.snap.rssi} dBm`)
-              .fontSize($r('app.float.font_caption'))
-              .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
           Blank()
-          StatusChip({ text: this.snap.protoText(), kind: 4 })
+          StatusChip({ text: '已连接', kind: 1 })
           Text('断开')
             .fontSize(12)
             .fontColor($r('app.color.danger'))
@@ -412,39 +542,56 @@ struct Index {
         }
         .width('100%')
 
-        // 连接后的主入口：键位设置（安卓连接后即进键位编辑）
-        Button('键位设置')
-          .width('100%')
-          .height(44)
-          .fontSize(15)
-          .backgroundColor($r('app.color.brand'))
-          .fontColor($r('app.color.text_on_brand'))
-          .onClick(() => {
-            this.pathStack.pushPath({ name: RouteName.EDITOR });
-          })
-
-        // #59：已连接时也提供「官方预置」入口（此前只在未连接的 connectCard 里，连接后反而找不到）
-        Row() {
-          Text('官方预置')
-            .fontSize(12)
-            .fontColor($r('app.color.brand_text'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.pathStack.pushPath({ name: RouteName.PRESET });
-            })
-            .accessibilityText('打开官方预置，选择后可载入到编辑器')
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
-          Blank()
-          Text('连接后载入预置会直接进入编辑器')
+        // #86：连接态大卡只展示「设备名 + 已连接 + 当前生效方案」
+        Column({ space: 2 }) {
+          Text('当前生效方案')
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+          Text(this.currentPlanText())
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .padding(10)
+        .backgroundColor($r('app.color.bg_card_alt'))
+        .borderRadius($r('app.float.radius_chip'))
+
+        // #86：首次连接 3 步引导（可关闭，不挡主操作）
+        if (this.guideVisible) {
+          this.firstConnectGuide()
+        }
+
+        // 连接后直出 4 个核心操作（顺序：选游戏 → 微调键位 → 测试 → 压枪与设备设置）
+        Row({ space: 10 }) {
+          ActionTile({
+            title: '选游戏 / 换方案',
+            desc: '推荐配置，一键写入键盘',
+            primary: true,
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.PRESET });
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '微调当前键位',
+            desc: '拖动按键位置',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.EDITOR });
+            }
+          })
+            .layoutWeight(1)
         }
         .width('100%')
 
         Row({ space: 10 }) {
           ActionTile({
-            title: '设备测试',
+            title: '测试按键反应',
             desc: '按一下，看有没有反应',
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.INPUT });
@@ -452,8 +599,8 @@ struct Index {
           })
             .layoutWeight(1)
           ActionTile({
-            title: '设备详情',
-            desc: '型号、固件、序列号',
+            title: '压枪与设备设置',
+            desc: '4 档压枪 · 设备详情',
             onTap: (): void => {
               this.pathStack.pushPath({ name: RouteName.DEVICE });
             }
@@ -466,6 +613,100 @@ struct Index {
     }
   }
 
+  /** #86：首次连接 3 步上手（AppStorage 记住「不再提示」） */
+  @Builder
+  firstConnectGuide(): void {
+    Column({ space: 6 }) {
+      Row() {
+        Text('3 步上手')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_text'))
+        Blank()
+        Text('不再提示')
+          .fontSize(11)
+          .fontColor($r('app.color.brand_text'))
+          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+          .constraintSize({ minHeight: $r('app.float.touch_min') })
+          .onClick(() => {
+            this.dismissGuide();
+          })
+          .accessibilityText('关闭首次连接引导，不再提示')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+      }
+      .width('100%')
+
+      Text('① 连上键盘 → ② 选游戏 / 应用配置 → ③ 切回桌面开游戏')
+        .fontSize(12)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .lineHeight(19)
+      Text('配置写入键盘后，不用悬浮窗，也不用让 App 留在前台。')
+        .fontSize(10)
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor($r('app.color.brand_soft'))
+    .borderRadius($r('app.float.radius_chip'))
+  }
+
+  /** #86：#86 技术细节（RSSI / 设备地址 / 协议代际）仅专业模式显示 */
+  @Builder
+  techInfoCard(): void {
+    SectionCard({ title: '技术信息（专业模式）' }) {
+      Column({ space: 6 }) {
+        InfoRow({ label: '信号', value: this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-' })
+        InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
+        InfoRow({ label: '协议代际', value: this.snap.protoText() })
+      }
+      .width('100%')
+    }
+  }
+
+  /** #86：使用必看 / 快捷键速查入口（显眼但克制：一行卡片，不抢主操作） */
+  @Builder
+  helpEntry(): void {
+    Row({ space: 10 }) {
+      Text('?')
+        .fontSize(14)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.brand_text'))
+        .width(28)
+        .height(28)
+        .textAlign(TextAlign.Center)
+        .backgroundColor($r('app.color.brand_soft'))
+        .borderRadius(14)
+      Column({ space: 1 }) {
+        Text('使用必看')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Text('物理开关 · 游戏内快捷键 · 连不上怎么办')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Text('查看')
+        .fontSize(12)
+        .fontColor($r('app.color.brand_text'))
+    }
+    .width('100%')
+    .constraintSize({ minHeight: $r('app.float.touch_min') })
+    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius($r('app.float.radius_card'))
+    .onClick(() => {
+      this.pathStack.pushPath({ name: RouteName.HELP });
+    })
+    .accessibilityText('打开使用必看与快捷键速查')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+  }
+
   @Builder
   scanCard(): void {
     SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个键盘` }) {
@@ -476,9 +717,12 @@ struct Index {
               Text(item.name.length > 0 ? item.name : '未命名设备')
                 .fontSize(14)
                 .fontColor(item.isHj ? $r('app.color.brand_text') : $r('app.color.text_primary'))
-              Text(`${item.deviceId} · ${item.rssi} dBm${item.model.length > 0 ? ' · ' + item.model : ''}`)
-                .fontSize(10)
-                .fontColor($r('app.color.text_tertiary'))
+              // #86：设备地址 / 信号只在专业模式露出，默认只显示设备名
+              if (this.snap.developerMode) {
+                Text(`${item.deviceId} · ${item.rssi} dBm${item.model.length > 0 ? ' · ' + item.model : ''}`)
+                  .fontSize(10)
+                  .fontColor($r('app.color.text_tertiary'))
+              }
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)

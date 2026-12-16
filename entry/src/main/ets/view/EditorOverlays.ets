@@ -23,6 +23,11 @@ export struct SaveDataPanel {
   @Prop initialDesc: string = '';
   /** 文件名留空时的占位默认名（父组件按 savedList 计算） */
   @Prop defaultName: string = '';
+  /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
+  @Prop insetLeft: number = 0;
+  @Prop insetTop: number = 0;
+  @Prop insetRight: number = 0;
+  @Prop insetBottom: number = 0;
   onClose: () => void = (): void => {};
   onSave: (name: string, desc: string) => void = (name: string, desc: string): void => {};
   onDelete: (name: string) => void = (name: string): void => {};
@@ -164,7 +169,12 @@ export struct SaveDataPanel {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.editor_bg'))
-    .padding(5)
+    .padding({
+      left: this.insetLeft + 5,
+      top: this.insetTop + 5,
+      right: this.insetRight + 5,
+      bottom: this.insetBottom + 5
+    })
   }
 }
 
@@ -179,6 +189,11 @@ export struct LoadDataPanel {
   @Prop presetNames: Array<string> = [];
   /** 当前编辑器的数据来源（'A空间' / 'M空间' / '预置:xxx' / 存档名），用于预选与「当前」标记 */
   @Prop loadedFrom: string = '';
+  /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
+  @Prop insetLeft: number = 0;
+  @Prop insetTop: number = 0;
+  @Prop insetRight: number = 0;
+  @Prop insetBottom: number = 0;
   onClose: () => void = (): void => {};
   onLoad: (kind: number, selName: string) => void = (kind: number, selName: string): void => {};
 
@@ -235,11 +250,12 @@ export struct LoadDataPanel {
   /** 选中项的描述（原版 config_file_desc：显示选中布局的 describe） */
   private loadDesc(): string {
     if (this.loadKind === 1) {
-      return '把键盘 A 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。';
+      return '把键盘「配置 1（常用 / 自动）」的键位读进编辑器（只读，不改键盘）。游戏内按 Win+Alt+1 切到这套。';
     }
     if (this.loadKind === 2) {
       // #80：M 空间读进编辑器后仍可编辑；保存目标由「保存到外设」的 A/M 入口决定
-      return '把键盘 M 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。之后保存时可选择写回 A 或 M 空间。';
+      return '把键盘「配置 2（备用 / 手动）」的键位读进编辑器（只读，不改键盘）。游戏内按 Win+Alt+2 切到这套；' +
+        '之后保存时可选择写回配置 1 或配置 2。';
     }
     if (this.loadKind === 3) {
       const list: Array<EditedMappingMeta> = this.savedList;
@@ -293,7 +309,7 @@ export struct LoadDataPanel {
       if (note.length > 0) {
         Text(note)
           .fontSize(11)
-          .fontColor(note === '当前' ? $r('app.color.editor_highlight') : $r('app.color.editor_text_tertiary'))
+          .fontColor(note.startsWith('当前') ? $r('app.color.editor_highlight') : $r('app.color.editor_text_tertiary'))
       }
       if (this.isLoadSelected(kind, selName)) {
         Text('✓')
@@ -335,16 +351,19 @@ export struct LoadDataPanel {
         .padding({ left: 8, right: 8, bottom: 6 })
 
       List() {
-        // ---- 分组 1：从键盘读取（数据来源）----
+        // ---- 分组 1：从键盘读取（#86 用玩家语言：配置 1 / 配置 2，括号里保留 A/M 便于排障）----
         ListItem() {
-          Text('从键盘读取').fontSize(12).fontColor($r('app.color.editor_text_tertiary')).width('100%')
+          Text('键盘里的两套键位（游戏内按 Win+Alt+1 / 2 切换）')
+            .fontSize(12).fontColor($r('app.color.editor_text_tertiary')).width('100%')
             .padding({ top: 6, bottom: 4, left: 8 })
         }
         ListItem() {
-          this.loadRow('A 空间', this.loadedFrom === 'A空间' ? '当前' : '', 1)
+          this.loadRow('配置 1（常用 / 自动）',
+            this.loadedFrom === 'A空间' ? '当前 · Win+Alt+1' : 'Win+Alt+1', 1)
         }
         ListItem() {
-          this.loadRow('M 空间', this.loadedFrom === 'M空间' ? '当前' : '', 2)
+          this.loadRow('配置 2（备用 / 手动）',
+            this.loadedFrom === 'M空间' ? '当前 · Win+Alt+2' : 'Win+Alt+2', 2)
         }
 
         // ---- 分组 2：本地存档（原版列表主体）----
@@ -415,6 +434,11 @@ export struct LoadDataPanel {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.editor_bg'))
-    .padding(5)
+    .padding({
+      left: this.insetLeft + 5,
+      top: this.insetTop + 5,
+      right: this.insetRight + 5,
+      bottom: this.insetBottom + 5
+    })
   }
 }

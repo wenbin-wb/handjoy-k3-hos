@@ -1,0 +1,38 @@
+name: catalog-validate
+
+# Issue #84：校验 GitHub 静态游戏目录（catalog/）与 rawfile 内置兜底镜像的一致性。
+# 只在改动目录数据 / 校验器时触发，避免每次代码提交都跑。
+on:
+  push:
+    paths:
+      - 'catalog/**'
+      - 'entry/src/main/resources/rawfile/games.json'
+      - 'entry/src/main/resources/rawfile/presets/**'
+      - 'tools/validate-catalog.py'
+      - '.github/workflows/catalog-validate.yml'
+  pull_request:
+    paths:
+      - 'catalog/**'
+      - 'entry/src/main/resources/rawfile/games.json'
+      - 'entry/src/main/resources/rawfile/presets/**'
+      - 'tools/validate-catalog.py'
+      - '.github/workflows/catalog-validate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Validate catalog (schema / packages / key ranges / hashes / rawfile mirror)
+        run: python3 tools/validate-catalog.py

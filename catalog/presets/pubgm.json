@@ -1,0 +1,206 @@
+{
+  "schemaVersion": 1,
+  "id": "pubgm",
+  "gameId": "pubgm",
+  "game": "com.tencent.tmgp.pubgm",
+  "device": 3,
+  "ratio": "16:9",
+  "title": "官方预设",
+  "author": "官方",
+  "description": "安卓版出厂预置（16:9 通用）",
+  "tags": [
+    "官方",
+    "16:9"
+  ],
+  "keys": [
+    {
+      "id": 1,
+      "keyCode": 25,
+      "type": 1,
+      "x": 405,
+      "y": 1665,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 2,
+      "keyCode": 26,
+      "type": 1,
+      "x": 5535,
+      "y": 1728,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 3,
+      "keyCode": 131,
+      "type": 1,
+      "x": 5517,
+      "y": 2547,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 4,
+      "keyCode": 133,
+      "type": 13,
+      "x": 4230,
+      "y": 900,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 5,
+      "keyCode": 111,
+      "type": 1,
+      "x": 3960,
+      "y": 1647,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 6,
+      "keyCode": 134,
+      "type": 1,
+      "x": 5517,
+      "y": 2241,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 7,
+      "keyCode": 92,
+      "type": 1,
+      "x": 1269,
+      "y": 3033,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 8,
+      "keyCode": 93,
+      "type": 1,
+      "x": 279,
+      "y": 2403,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 9,
+      "keyCode": 95,
+      "type": 1,
+      "x": 1611,
+      "y": 2385,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 10,
+      "keyCode": 96,
+      "type": 1,
+      "x": 4401,
+      "y": 3006,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 11,
+      "keyCode": 78,
+      "type": 1,
+      "x": 5643,
+      "y": 162,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 12,
+      "keyCode": 79,
+      "type": 1,
+      "x": 2619,
+      "y": 2907,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 13,
+      "keyCode": 120,
+      "type": 1,
+      "x": 5355,
+      "y": 2961,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 14,
+      "keyCode": 122,
+      "type": 1,
+      "x": 4869,
+      "y": 3024,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 15,
+      "keyCode": 123,
+      "type": 1,
+      "x": 4113,
+      "y": 1944,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 16,
+      "keyCode": 124,
+      "type": 1,
+      "x": 2223,
+      "y": 2880,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 17,
+      "keyCode": 80,
+      "type": 1,
+      "x": 3276,
+      "y": 2853,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 18,
+      "keyCode": 81,
+      "type": 1,
+      "x": 3285,
+      "y": 2574,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 19,
+      "keyCode": 82,
+      "type": 1,
+      "x": 5607,
+      "y": 1251,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 20,
+      "keyCode": 83,
+      "type": 1,
+      "x": 1791,
+      "y": 3051,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 21,
+      "keyCode": 110,
+      "type": 10,
+      "x": 3978,
+      "y": 1188,
+      "endX": 3613,
+      "endY": 2200
+    }
+  ]
+}

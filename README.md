@@ -121,11 +121,11 @@ python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # �
 
 ## 六、验证状态
 
-- 全量清理构建 **0 error / 0 告警**（第四轮 Lead 复跑）；`devecocli check lint` **0 error / 10 warning**（均为有意为之的
+- 全量清理构建 **0 error / 0 告警**（第四轮 Lead 复跑）；`devecocli check lint` **0 error / 9 warning**（均为有意为之的
   `@Component` vs `@Builder` 取舍，见 `docs/14` §7 与 `view/PageContainer.ets` 注释）；
-  `devecocli check arkts` **0 error**（58 文件；21 条权限声明提示）。
-- 自检（Node 24 以源码转译运行，2026-12-16 第四轮）：协议 **102/102**（deviceType 2/3/4/6/8 均通过）、逍遥编码 **90/90**、
-  预置桥接 **54/54**、宏编码 **79/79**、编辑器 **87/87**、预置解析 **34/34**；
+  `devecocli check arkts` **0 error**（65 文件；22 条声明型 warning）。
+- 自检（Node 24 以源码转译运行，2026-12-16 第五轮）：协议 **102/102**（deviceType 2/3/4/6/8 均通过）、逍遥编码 **90/90**、
+  预置桥接 **54/54**、宏编码 **79/79**、编辑器 **87/87**、预置解析 **65/65**；
   225B 真机回读夹具 `decode → encode` 逐字节相等；#3 回显字段合成往返旧实现 36 字节差异、新实现 0 差异。
 - 独立验收（2026-12-15，两位独立上下文验收人）：协议/编解码/传输 0 阻断/0 严重/2 中/6 低；编辑器/UI/重构初判
   1 阻断（进入编辑器时晚发 CONFIG/锁横屏）与 1 严重（写入窗口内 dirty 误清）及若干中低项，**均已修复**，

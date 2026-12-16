@@ -1,0 +1,209 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-16",
+  "games": [
+    {
+      "id": "pubgmhd",
+      "name": "和平精英 / PUBG Mobile",
+      "aliases": [
+        "和平精英",
+        "和平",
+        "PUBG",
+        "PUBG Mobile",
+        "绝地求生",
+        "吃鸡",
+        "国际服",
+        "韩服",
+        "PUBGM"
+      ],
+      "category": "fps",
+      "androidPackages": [
+        "com.tencent.tmgp.pubgmhd",
+        "com.tencent.ig",
+        "com.pubg.krmobile"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "pubgmhd",
+      "presetIds": [
+        "pubgmhd",
+        "pubgmhd_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "pubgm",
+      "name": "绝地求生：全军出击",
+      "aliases": [
+        "全军出击",
+        "绝地求生",
+        "PUBG",
+        "吃鸡"
+      ],
+      "category": "fps",
+      "androidPackages": [
+        "com.tencent.tmgp.pubgm"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "pubgm",
+      "presetIds": [
+        "pubgm",
+        "pubgm_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "hyxd",
+      "name": "荒野行动",
+      "aliases": [
+        "荒野",
+        "吃鸡",
+        "大逃杀"
+      ],
+      "category": "fps",
+      "androidPackages": [
+        "com.netease.hyxd",
+        "com.netease.hyxd.aligames",
+        "com.netease.hyxd.huawei",
+        "com.netease.hyxd.m4399",
+        "com.netease.hyxd.mi",
+        "com.netease.hyxd.mz",
+        "com.netease.hyxd.qihoo",
+        "com.netease.hyxd.vivo",
+        "com.netease.rs"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "hyxd",
+      "presetIds": [
+        "hyxd",
+        "hyxd_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "zjz",
+      "name": "终结者2：审判日",
+      "aliases": [
+        "终结者2",
+        "终结者",
+        "审判日",
+        "吃鸡"
+      ],
+      "category": "fps",
+      "androidPackages": [
+        "com.netease.zjz",
+        "com.netease.zjz.huawei",
+        "com.netease.zjz.m4399",
+        "com.netease.zjz.meizu",
+        "com.netease.zjz.mi",
+        "com.netease.zjz.qihoo",
+        "com.netease.zjz.uc",
+        "com.netease.zjz.vivo",
+        "com.netease.zjz.xiaomi",
+        "com.tencent.tmgp.yongyong.zjz",
+        "com.netease.chiji"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "zjz",
+      "presetIds": [
+        "zjz",
+        "zjz_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "cf",
+      "name": "穿越火线：枪战王者",
+      "aliases": [
+        "穿越火线",
+        "CF",
+        "CFM",
+        "枪战王者"
+      ],
+      "category": "fps",
+      "androidPackages": [
+        "com.tencent.tmgp.cf"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "cf",
+      "presetIds": [
+        "cf",
+        "cf_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "mrzh",
+      "name": "明日之后",
+      "aliases": [
+        "明日",
+        "生存"
+      ],
+      "category": "survival",
+      "androidPackages": [
+        "com.netease.mrzh"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "mrzh",
+      "presetIds": [
+        "mrzh",
+        "mrzh_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "chicken",
+      "name": "香肠派对",
+      "aliases": [
+        "香肠",
+        "Sausage Man",
+        "香肠人"
+      ],
+      "category": "casual",
+      "androidPackages": [
+        "com.sofunny.Chicken"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "chicken",
+      "presetIds": [
+        "chicken",
+        "chicken_18x9"
+      ],
+      "nameInferred": true
+    },
+    {
+      "id": "lx12",
+      "name": "量子特攻",
+      "aliases": [
+        "量子",
+        "量子特攻"
+      ],
+      "category": "fps",
+      "androidPackages": [
+        "com.netease.lx12"
+      ],
+      "hosBundles": [],
+      "launchLinks": [],
+      "defaultRatio": "16:9",
+      "defaultPresetId": "lx12",
+      "presetIds": [
+        "lx12",
+        "lx12_18x9"
+      ],
+      "nameInferred": true
+    }
+  ]
+}
