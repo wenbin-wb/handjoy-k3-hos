@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """审计安卓键位设置面板的「真实可见控件」。
 
-用法（在仓库根目录执行，需要 re/jadx 与 re/apktool 已就绪）：
+用法（在仓库根目录执行，需要 re/android/jadx 与 re/android/apktool 已就绪）：
     python tools/audit-panel.py dump      # 导出各面板布局的控件 id / 文案
     python tools/audit-panel.py visible   # 交叉 XML 初始 visibility 与代码 setVisibility()
     python tools/audit-panel.py fields    # 把 setVisibility 的字段映射回具体控件
@@ -18,8 +18,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RE_JADX = os.path.join(ROOT, 're', 'jadx', 'sources')
-RE_RES = os.path.join(ROOT, 're', 'apktool', 'res')
+RE_JADX = os.path.join(ROOT, 're', 'android', 'jadx', 'sources')
+RE_RES = os.path.join(ROOT, 're', 'android', 'apktool', 'res')
 CONFIG_DIR = os.path.join(RE_JADX, 'com', 'handjoy', 'utman', 'drag', 'views', 'config')
 
 # 逍遥模式实际会用到的面板（type = UI 索引；见 docs/14 §1.3）

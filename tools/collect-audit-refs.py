@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """校验 docs 里的 `文件:行号` 证据引用，是否都能在本仓反编译产物里找到。
 
-背景：docs/13、docs/14、docs/15 有数百处证据引用，指向 `re/jadx/sources/**`（反编译 Java）
-与 `re/apktool`（资源/文案/布局）。2026-12-15 起这两棵目录已随仓库入库，因此**克隆仓库即可
-核对**每一条安卓依据，不再依赖「从旧机器拷贝 re/」这种外部前提。
+背景：docs/13、docs/14、docs/15 有数百处证据引用，指向 `re/android/jadx/sources/**`（反编译 Java）
+与 `re/android/apktool`（资源/文案/布局）。
 
-前置：`re/` 需先由 `tools/decompile.sh`（或 `decompile.ps1`）生成 —— 仓库只提交
-`zhiwan.apk`，反编译产物不入库。
+前置：`re/android/` 需先由 `tools/decompile.sh`（或 `decompile.ps1`）生成 —— 仓库只提交
+`apps/android/zhiwan.apk`，反编译产物不入库。
 
 用法（在仓库根执行）：
     python tools/collect-audit-refs.py            # 只检查文件是否存在
@@ -26,7 +25,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, 'docs')
-RE_DIR = os.path.join(ROOT, 're')
+RE_DIR = os.path.join(ROOT, 're', 'android')
 
 # 文档里写的是简称（如 DivideUtman.java），实际文件名带前缀
 ALIAS = {
@@ -35,7 +34,7 @@ ALIAS = {
     'MotionNormal.java': 'DragViewConfigMotionNormal.java',
 }
 
-# 原版 App 集成的第三方触摸注入服务端（assets/support/*.jar），不在 re/jadx 主产物内
+# 原版 App 集成的第三方触摸注入服务端（assets/support/*.jar），不在 re/android/jadx 主产物内
 SKIP = {
     'ActionBuilder.java', 'BasicClientHandler.java', 'CRC16.java', 'EchoServer.java',
     'HMACMD5.java', 'NumberBytes.java', 'PacketData.java', 'QuickServer.java',
@@ -45,7 +44,7 @@ SKIP = {
 }
 
 # 只跳过「APK 解包中间物」这一棵目录。注意不能简单地按子串 "apk" 判断，
-# 否则会把 re/apktool（恰恰是必需的资源产物）也跳过。
+# 否则会把 re/android/apktool（恰恰是必需的资源产物）也跳过。
 SKIP_DIR = os.path.join(RE_DIR, 'apk')
 
 
@@ -53,13 +52,13 @@ def index_re():
     """文件名 -> [候选路径列表]（同名文件全部保留，便于行号校验逐一尝试）"""
     idx = {}
     if not os.path.isdir(RE_DIR):
-        print('!! 找不到 re/（反编译产物不入库，需本地生成）。请先执行：')
+        print('!! 找不到 re/android/（反编译产物不入库，需本地生成）。请先执行：')
         print('     bash tools/decompile.sh           # macOS / Linux（Git Bash 亦可）')
         print('     pwsh -File tools/decompile.ps1    # Windows')
         print('   或从旧机器直接拷 re/ 目录过来。详见 tools/README.md')
         return idx
     for root, dirs, files in os.walk(RE_DIR):
-        # 精确跳过 re/apk 目录树
+        # 精确跳过 re/android/apk 目录树
         if os.path.abspath(root) == os.path.abspath(SKIP_DIR) or \
                 os.path.abspath(root).startswith(os.path.abspath(SKIP_DIR) + os.sep):
             dirs[:] = []

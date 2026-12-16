@@ -82,7 +82,7 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 | 路径 | 状态 | 说明 |
 |---|---|---|
-| `zhiwan.apk` | ✅ **已入库** | 原版 APK（21 MB），唯一的一手输入 |
+| `apps/android/zhiwan.apk` | ✅ **已入库** | 原版 APK（21 MB），唯一的一手输入 |
 | `re/` | ❌ 不入库 | 反编译产物（约 130 MB：jadx 源码、apktool 资源、DEX），完全可再生产 |
 | `tools/jadx/`、`tools/*.jar` | ❌ 不入库 | jadx/apktool 二进制（约 145 MB），脚本按需下载 |
 
@@ -93,7 +93,7 @@ pwsh -File tools/decompile.ps1      # Windows
 bash tools/decompile.sh             # macOS / Linux（Git Bash 亦可）
 ```
 
-自动定位 JDK、按需下载工具、反编译出 `re/jadx`、`re/apktool`、`re/jadx_extra`，并校验产物；
+自动定位 JDK、按需下载工具、反编译出 `re/android/jadx`、`re/android/apktool`、`re/android/jadx_extra`，并校验产物；
 `--skip-download` 用本地已有工具，`--dry-run` 只打印命令不写不删。
 也可从旧机器直接拷 `re/` 整个目录（等效）。详见 `tools/README.md`。
 
@@ -287,7 +287,7 @@ entry/src/main/ets/
 ## 0.0 ⚠️ 迁移须知（2026-12-15 重写过 git 历史）
 
 为了让仓库不再携带 130 MB 的反编译产物，2026-12-15 用 `git filter-repo` **重写了全部历史**，
-把 `re/` 从所有提交中彻底移除（只保留 `zhiwan.apk`）。因此：
+把 `re/` 从所有提交中彻底移除（只保留 `apps/android/zhiwan.apk`）。因此：
 
 - **所有旧 clone 已与远端不兼容**：不能 `git pull`，必须**重新 clone**。
 - 旧历史完整备份在 `C:\Users\wenbi\handjoy-backup-20261215-111834.bundle`（134 MB，

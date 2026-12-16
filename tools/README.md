@@ -4,8 +4,8 @@
 
 | | 说明 |
 |---|---|
-| ✅ **入库** | `zhiwan.apk`（原版 Android App，唯一的一手输入，21 MB） |
-| ❌ **不入库** | `re/` 全部反编译产物（约 130 MB）—— 完全可由 APK 重新生成，没必要在每次 `git clone` 时下载 |
+| ✅ **入库** | `apps/android/zhiwan.apk`（21 MB）、`apps/ios/zhiwan_4.4.35.ipa`（14.9 MB） |
+| ❌ **不入库** | `re/` 全部反编译与解包产物 —— 完全可由 `apps/` 重新生成，没必要在每次 `git clone` 时下载 |
 | ❌ **不入库** | jadx / apktool 工具二进制（约 145 MB）—— 由脚本按需下载，或从旧机器拷贝 |
 
 **换机器 / 新克隆后的第一件事**，重建反编译产物（docs 里所有 `文件:行号` 证据都依赖它）：
@@ -30,11 +30,14 @@ bash tools/decompile.sh
 产物目录（均在 `.gitignore` 中）：
 
 ```
-re/apk/         APK 解包（classes*.dex、assets、资源）
-re/jadx/        主 DEX 的 Java 反编译 —— 核对代码逻辑用
-re/apktool/     资源/布局/strings + smali —— 复刻 UI 与文案用
-re/extra/       assets 内两个服务端 jar 里解出的 classes.dex
-re/jadx_extra/  上面两个 dex 的 Java 反编译
+re/android/apk/         APK 解包（classes*.dex、assets、资源）
+re/android/jadx/        主 DEX 的 Java 反编译 —— 核对代码逻辑用
+re/android/apktool/     资源/布局/strings + smali —— 复刻 UI 与文案用
+re/android/extra/       assets 内两个服务端 jar 里解出的 classes.dex
+re/android/jadx_extra/  上面两个 dex 的 Java 反编译
+re/ios/payload/         IPA 解压产物（Payload/ultraman1.app/）
+re/ios/dump/            iOS 提取的 Info.plist / ObjC 符号 / 字符串等
+re/ios/ghidra/          iOS Mach-O 反编译工程或导出伪代码
 ```
 
 ## 工具版本与手动获取
@@ -108,7 +111,7 @@ python tools/audit-panel.py visible
 python tools/audit-panel.py fields
 
 # 读嵌套 if 必须带缩进柱（否则容易把 return 归到错误层级）
-python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432
+python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432
 ```
 
 **为什么必须两边交叉核对**：逍遥模式各 `*Utman` 面板里大量控件在 XML 中是

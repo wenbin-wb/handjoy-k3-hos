@@ -1,5 +1,5 @@
 /**
- * `XyPresetBridge` 自检：用 5 份真实出厂样本（`re/apk/assets/touchdata/*\/default.d` **首行**，逐字内嵌）
+ * `XyPresetBridge` 自检：用 5 份真实出厂样本（`re/android/apk/assets/touchdata/*\/default.d` **首行**，逐字内嵌）
  * + 合成样本验证「原版预设 → XyConfig → 设备包」的字段映射与容错。
  *
  * 断言值来源（不是"跑一遍看输出"）：

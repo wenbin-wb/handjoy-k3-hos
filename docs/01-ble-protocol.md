@@ -1,7 +1,7 @@
 # HandJoy 键鼠外设 BLE 协议规格（逆向结论）
 
-> 目标 APK：`zhiwan.apk`，包名 `com.sta.mz`，应用名 HandJoy 键鼠配置工具（内部代号 utman / zhiwan）。
-> 证据均来自反编译源码：`re/jadx/sources/`（主 DEX）与 `re/jadx/sources/` 内 `z1.*`（混淆后的协议栈，来自 classes2.dex）。
+> 目标 APK：`apps/android/zhiwan.apk`，包名 `com.sta.mz`，应用名 HandJoy 键鼠配置工具（内部代号 utman / zhiwan）。
+> 证据均来自反编译源码：`re/android/jadx/sources/`（主 DEX）与 `re/android/jadx/sources/` 内 `z1.*`（混淆后的协议栈，来自 classes2.dex）。
 > 文档日期：2026-12-11。凡标「未确认」者为静态分析未闭环处。
 
 ---
@@ -40,7 +40,7 @@
 | `^HJ \w+ +U[0-9a-fA-F]{3}$` | OAD 升级模式设备 | —（`devSubType=31`） | `adf`（OAD 策略） | — |
 | `^HJ \w+ +D[0-9a-fA-F]{3}$` | DFU 模式设备 | —（`devSubType=32`） | `adf` | — |
 
-证据：`re/jadx/sources/com/handjoy/utman/hjdevice/a.java:71-98`（`getDeviceType`）、`a.java:34-43` 与 `100-106`（子类型正则）、`b.java:34-57` 与 `99-124`（型号→显示名）、`hjdevice/d.java:255-313`（策略选择）。
+证据：`re/android/jadx/sources/com/handjoy/utman/hjdevice/a.java:71-98`（`getDeviceType`）、`a.java:34-43` 与 `100-106`（子类型正则）、`b.java:34-57` 与 `99-124`（型号→显示名）、`hjdevice/d.java:255-313`（策略选择）。
 
 > 注：`a.java:14-32` 的 `a(int)/b(int)/c(int)/d(int)/g(String)` 在本 APK 中恒返回 `false`，属被裁剪的机型判定，不影响协议。
 

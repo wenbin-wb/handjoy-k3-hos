@@ -1,7 +1,7 @@
 /**
  * 原版键位映射预设（`.d`）→ 逍遥模式写入模型（`XyConfig`）桥接层。
  *
- * 输入：`re/apk/assets/touchdata/<包名>/default.d` 的一行（`型号/比例/标题/{JSON}`，`ParamsFileBean.fromFileString`），
+ * 输入：`re/android/apk/assets/touchdata/<包名>/default.d` 的一行（`型号/比例/标题/{JSON}`，`ParamsFileBean.fromFileString`），
  *      或纯 JSON 文本（`ParamsBean` / 内置紧凑预设）。
  * 输出：`XyConfig`（`protocol/XiaoyaoModel` 的写入模型），交给 `XiaoyaoCodec.encode(cfg, screenMin)` 生成设备包。
  *

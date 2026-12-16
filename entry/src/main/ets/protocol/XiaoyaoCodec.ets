@@ -1,6 +1,6 @@
 /**
  * 逍遥模式设备配置编解码：Android `z1/abw|acc|aca|acf|ace|acd` + `hjdevice/k` + `BaseBean`
- * 的逐分支移植（行号均为 `re/jadx/sources/` 反编译源码真实行号）。
+ * 的逐分支移植（行号均为 `re/android/jadx/sources/` 反编译源码真实行号）。
  *
  * ══════════════════════ 完整字节包结构（`abw.java#d():48-103`）══════════════════════
  *   [0..37]  包头 38 字节（`acc.java#a():17-26`）

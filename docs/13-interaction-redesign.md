@@ -181,7 +181,7 @@
 
 ## 6. 本次评估的取证方式
 1. 读原版安卓反编译源码：`drag/DragViewActivity.java`、`DragViewContainer.java`、`FloatViewManager.java`、`CaptureService`（引用点），确认「截图当背景 + 悬浮窗」的真实机制；
-2. 读原版界面文案 `re/apktool/res/values/strings.xml`，对齐功能命名与操作模型；
+2. 读原版界面文案 `re/android/apktool/res/values/strings.xml`，对齐功能命名与操作模型；
 3. 用 HarmonyOS 官方知识库复核悬浮窗/闪控窗/AVScreenCapture/PhotoViewPicker 的能力与限制（官方文档一手来源）；
 4. 复核既有 `docs/04-harmonyos-capability.md` §4 结论，本次结论与其一致。
 
@@ -359,7 +359,7 @@
 
 ## 11. 编辑器复刻结果（2026-12-13，按安卓源码逐项实现）
 
-本节记录最终实现状态。**所有依据均来自反编译源码与资源**，行号对应 `re/jadx/sources/` 与 `re/apktool/res/`。
+本节记录最终实现状态。**所有依据均来自反编译源码与资源**，行号对应 `re/android/jadx/sources/` 与 `re/android/apktool/res/`。
 
 ### 11.1 已对齐安卓的部分
 

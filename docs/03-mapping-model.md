@@ -1,7 +1,7 @@
 # HandJoy 键位映射：数据模型 + 运行时映射引擎（逆向规格）
 
-> 目标 APK：`zhiwan.apk`，包名 `com.sta.mz`，应用名 HandJoy 键鼠配置工具（内部代号 `utman`）。
-> 证据来源：`re/jadx/sources/`（jadx 反编译，主 DEX + `classes2.dex` 混淆栈 `z1.*`）、`re/apktool/smali*/`（smali 交叉验证，用于 jadx 丢失的 switch 分支）、`re/apktool/res/values/strings.xml`（控件官方中文名）、`re/apk/assets/touchdata/*/default.d|default.v`（**真实出厂预设样本**）。
+> 目标 APK：`apps/android/zhiwan.apk`，包名 `com.sta.mz`，应用名 HandJoy 键鼠配置工具（内部代号 `utman`）。
+> 证据来源：`re/android/jadx/sources/`（jadx 反编译，主 DEX + `classes2.dex` 混淆栈 `z1.*`）、`re/android/apktool/smali*/`（smali 交叉验证，用于 jadx 丢失的 switch 分支）、`re/android/apktool/res/values/strings.xml`（控件官方中文名）、`re/android/apk/assets/touchdata/*/default.d|default.v`（**真实出厂预设样本**）。
 > 行号引用格式：`相对路径:行号`。凡「未确认」= 静态分析未闭环，已注明检索范围。
 > 文档日期：2026-12-11。BLE 传输层见同目录 `01-ble-protocol.md`，本文只讲「映射数据 + 映射引擎」。
 
@@ -24,7 +24,7 @@
   "keys":[KeyBean...], "motions":[MotionBean...], "mouse":MouseBean, "wheel":MouseWheelBean,
   "guns":[GunConfig...], "globalConfigBean":{...}, "hjconfig":String }
 ```
-证据：`re/jadx/sources/com/handjoy/utman/touchservice/entity/ParamsBean.java:9-20`。
+证据：`re/android/jadx/sources/com/handjoy/utman/touchservice/entity/ParamsBean.java:9-20`。
 出厂样本实际只用到 `direction` / `keys[]` / `mouse` 三个（见 §2.9）。
 
 ### 1.3 控件类型：两套编号必须分开看
@@ -170,7 +170,7 @@ attribute: KeyAttribute
 
 ### 2.9 出厂预设真实样本（逐字摘录）
 
-统计（35 个游戏、`re/apk/assets/touchdata/*/default.d`）：每行只含 `direction` / `keys[]` / `mouse`；`keys[]` 的 `onDown.type` 只出现 **1、10、13**；`device` 只出现 3、6；`ratio` 只出现 `16:9`、`18:9`。
+统计（35 个游戏、`re/android/apk/assets/touchdata/*/default.d`）：每行只含 `direction` / `keys[]` / `mouse`；`keys[]` 的 `onDown.type` 只出现 **1、10、13**；`device` 只出现 3、6；`ratio` 只出现 `16:9`、`18:9`。
 
 | 游戏包名 | keys 数 | 出现 type | dirViewCode | dirR | mouseR | walk_on |
 |---|---|---|---|---|---|---|
@@ -218,11 +218,11 @@ attribute: KeyAttribute
 
 ## 3. 控件类型全集与运行时行为
 
-类型编号来源：`KeyBean.java:9-31` 常量 + `ActionBuilder.java:367-462` 的 switch + **smali 还原**（`re/apktool/smali/com/handjoy/utman/touchservice/service/a.smali:1489` 的 `packed-switch`、`:1994-2019` 的跳转表）。官方中文名来自 `z1/acj.java:226-325`（`DOC_OF_*`）与 `re/apktool/res/values/strings.xml`。
+类型编号来源：`KeyBean.java:9-31` 常量 + `ActionBuilder.java:367-462` 的 switch + **smali 还原**（`re/android/apktool/smali/com/handjoy/utman/touchservice/service/a.smali:1489` 的 `packed-switch`、`:1994-2019` 的跳转表）。官方中文名来自 `z1/acj.java:226-325`（`DOC_OF_*`）与 `re/android/apktool/res/values/strings.xml`。
 
 ### 3.1 类型总表（以落盘 `KeyBean.type` 为准）
 
-类型编号来源：`KeyBean.java:9-31` 常量 + `ActionBuilder.java:367-462` 的 switch + **smali 还原**（`re/apktool/smali/com/handjoy/utman/touchservice/service/a.smali:1489` 的 `packed-switch`、`:1994-2019` 的跳转表）；「谁写入它」由各配置面板的 `setType(..)` 实测枚举；官方中文名来自 `z1/acj.java:226-325`（`DOC_OF_*`/`TIP_*`）+ `re/apktool/res/values/strings.xml`。
+类型编号来源：`KeyBean.java:9-31` 常量 + `ActionBuilder.java:367-462` 的 switch + **smali 还原**（`re/android/apktool/smali/com/handjoy/utman/touchservice/service/a.smali:1489` 的 `packed-switch`、`:1994-2019` 的跳转表）；「谁写入它」由各配置面板的 `setType(..)` 实测枚举；官方中文名来自 `z1/acj.java:226-325`（`DOC_OF_*`/`TIP_*`）+ `re/android/apktool/res/values/strings.xml`。
 
 | 落盘 type | 常量名（`KeyBean`） | 官方中文名（菜单 id） | 写入它的面板 → 菜单 id | 运行时动作类 | 注入 |
 |---|---|---|---|---|---|
@@ -250,7 +250,7 @@ attribute: KeyAttribute
 | 22 | `TYPE_XIAOY_AUTO_SUPPORT` | 辅助射击（26） | `KeyShotAssistTouch`(26) | `a$3`（定频连点） | ✅ |
 | 23 | `TYPE_MACRO_UTMAN` | 按键宏（27） | `KeyRecordMacroUtman(2)`(27) | `z1/aio`（`macro_touch.d`） | ✅ |
 
-证据：面板→type 由 `re/jadx/sources/com/handjoy/utman/drag/views/config/*.java` 的 `setType(...)` 穷举；菜单 id→面板由 `DragViewConfigContainer.java:644-780`；动作类由 `a.smali:1994-2019` 跳转表（§5.2）。
+证据：面板→type 由 `re/android/jadx/sources/com/handjoy/utman/drag/views/config/*.java` 的 `setType(...)` 穷举；菜单 id→面板由 `DragViewConfigContainer.java:644-780`；动作类由 `a.smali:1994-2019` 跳转表（§5.2）。
 
 > **`EditCodec.typeName(type)` 权威名称（2026-12-15 修正）**：按 `acj.b(ctx, acj.c(menuOf(type)))`（Utman 策略 `acj.k()==true`）推导，
 > 其中 `menuOf(type)` 来自 `DragViewConfigContainer.f()`（type→菜单 id），`acj.c` 再做策略映射（1→19、3→24、6→23、8→21、12→20），
@@ -658,7 +658,7 @@ TouchConfigFile.loadConfig(ctx, pkg, cb)                       beans/TouchConfig
 | 安卓实现 | 鸿蒙替代 | 风险 |
 |---|---|---|
 | 悬浮窗 + 拖拽编辑器（`DragViewContainer` 112KB、`DragViewItem`/`DragView` 等 ~40 个 View 类） | ArkUI `Window`/`overlay` + 自绘 | 工作量大，但纯 UI |
-| **触摸注入**（`MotionEvent.obtain` + `aif`/`ahr`/socket/UDP，§5.9） | HarmonyOS **无 `MotionEvent` 注入 API**；只能走「无障碍服务模拟点击（`@ohos.accessibility`）」或外部 HDC/自研 socket 服务 | **最高风险，未确认可行性**：检索 `re/jadx/sources` 无鸿蒙等价实现可参考；建议先做「外部 socket 注入服务」的 PoC |
+| **触摸注入**（`MotionEvent.obtain` + `aif`/`ahr`/socket/UDP，§5.9） | HarmonyOS **无 `MotionEvent` 注入 API**；只能走「无障碍服务模拟点击（`@ohos.accessibility`）」或外部 HDC/自研 socket 服务 | **最高风险，未确认可行性**：检索 `re/android/jadx/sources` 无鸿蒙等价实现可参考；建议先做「外部 socket 注入服务」的 PoC |
 | 多指触摸合成（32 触点、`(index<<8)|5/6`） | 取决于注入通路能力；无障碍通常只支持单点手势 → 方向盘/多指组合键会退化 | 高 |
 | 进程/游戏前台检测（`FgPkgAssitDetectService`、`ProcessPollingService`、`VirtualApp` 双开 `com.lody.virtual`） | 鸿蒙 `bundleManager` 可查前台应用（权限受限） | 中 |
 | 手柄按键上行（BLE GATT + 包解析 `hjdevice/*`、`z1/afi|afl|…`） | `@ohos.bluetooth.ble` 可复刻（见 `01-ble-protocol.md`） | 中 |
@@ -720,9 +720,9 @@ TouchConfigFile.loadConfig(ctx, pkg, cb)                       beans/TouchConfig
 | 数据模型 | `touchservice/entity/{ParamsBean,KeyBean,DirectionBean,MotionBean,MouseBean,MouseWheelBean,ParamsFileBean,PointBeanPercent,BaseBean,GunConfig,SupportConfig,MacroKeyBean,MacroUtmanBean,CustomActionBean,PointActionBean,GlobalConfigBean}.java` |
 | 控件类型常量 | `touchservice/entity/KeyBean.java:9-31` |
 | 类型→动作编译 | `touchservice/service/a.java:367-462` + `smali/com/handjoy/utman/touchservice/service/a.smali:1489-2019` |
-| 类型中文名 | `z1/acj.java:226-325`、`re/apktool/res/values/strings.xml`（`DOC_OF_*`/`TIP_*`） |
+| 类型中文名 | `z1/acj.java:226-325`、`re/android/apktool/res/values/strings.xml`（`DOC_OF_*`/`TIP_*`） |
 | 键值表 | `hjdevice/i.java:16-643`、`beans/HjKeyEvent.java:4-190` |
 | 上位解析器 | `z1/afl.java`（32 位键位图）、`z1/afi.java`（0xD7 键盘帧）、`hjdevice/d.java:669` |
 | 主循环 | `touchservice/service/{DeviceListener,e,f,h,a}.java`、`z1/{air,aib,aij,ahq,ahx,ahz,aiv}.java` |
 | 文件 IO/加载 | `z1/aky.java`、`drag/b.java:127-311,385-677`、`z1/ajl.java:91-245`、`z1/zs.java` |
-| 出厂样本 | `re/apk/assets/touchdata/*/default.d`、`default.v` |
+| 出厂样本 | `re/android/apk/assets/touchdata/*/default.d`、`default.v` |

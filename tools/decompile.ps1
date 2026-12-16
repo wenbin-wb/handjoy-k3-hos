@@ -1,24 +1,24 @@
-<#
+﻿<#
 .SYNOPSIS
-  从仓库内的 zhiwan.apk 一键生成全部反编译产物（re/jadx、re/apktool、re/extra、re/jadx_extra）。
+  从仓库内的 apps/android/zhiwan.apk 一键生成全部反编译产物（re/android/{jadx,apktool,extra,jadx_extra}）。
 
 .DESCRIPTION
   仓库只提交原版 APK（一手输入），不提交反编译产物（约 130 MB，且完全可再生产）。
   换机 / 新克隆后执行本脚本即可重建 docs 里所有 `文件:行号` 证据所依赖的源码树。
 
   产物目录（均在 .gitignore 中，不入库）：
-    re/apk/         APK 解包（classes*.dex、assets、资源）
-    re/jadx/        主 DEX 的 Java 反编译（审核代码逻辑用）
-    re/apktool/     资源/布局/strings + smali（复刻 UI 与文案用）
-    re/extra/       assets 内两个服务端 jar 里解出的 classes.dex
-    re/jadx_extra/  上面两个 dex 的 Java 反编译
+    re/android/apk/         APK 解包（classes*.dex、assets、资源）
+    re/android/jadx/        主 DEX 的 Java 反编译（审核代码逻辑用）
+    re/android/apktool/     资源/布局/strings + smali（复刻 UI 与文案用）
+    re/android/extra/       assets 内两个服务端 jar 里解出的 classes.dex
+    re/android/jadx_extra/  上面两个 dex 的 Java 反编译
 
 .PARAMETER SkipDownload
   不尝试自动下载 jadx / apktool，只用本地已有的（离线或已从旧机器拷好的场景）。
 
 .PARAMETER DryRun
   只打印将要执行的命令，不真正执行、也不写任何文件（含删除）。
-  注意：不带 -DryRun 时，脚本会**先删除** re/apk、re/jadx、re/jadx_extra 再重建。
+  注意：不带 -DryRun 时，脚本会**先删除** re/android/apk、re/android/jadx、re/android/jadx_extra 再重建。
 
 .EXAMPLE
   pwsh -File tools/decompile.ps1
@@ -62,9 +62,9 @@ function Run([string]$exe, [string[]]$argv, [string]$label) {
 }
 
 # ---------- 1. 前置检查：APK ----------
-$Apk = Join-Path $Root 'zhiwan.apk'
+$Apk = Join-Path $Root 'apps\android\zhiwan.apk'
 if (-not (Test-Path $Apk)) {
-    Die "找不到 zhiwan.apk。它应随仓库一起提交（一手输入）；若缺失请从 git 历史取回：`n  git checkout HEAD -- zhiwan.apk"
+    Die "找不到 apps/android/zhiwan.apk。它应随仓库一起提交（一手输入）；若缺失请从 git 历史取回：`n  git checkout HEAD -- apps/android/zhiwan.apk"
 }
 Info ("APK: {0:N1} MB" -f ((Get-Item $Apk).Length / 1MB))
 
@@ -155,17 +155,17 @@ if (-not ($hasJadx -and $hasApktool)) {
 $JadxClasspath = Join-Path $JadxDir 'lib\*'
 
 # ---------- 4. 执行反编译 ----------
-if (-not $DryRun) { New-Item -ItemType Directory -Force -Path (Join-Path $Root 're') | Out-Null }
+if (-not $DryRun) { New-Item -ItemType Directory -Force -Path (Join-Path $Root 're\android') | Out-Null }
 
 # 4.1 解包 APK
-$ReApk = Join-Path $Root 're\apk'
-Info '[1/5] 解包 APK -> re/apk'
+$ReApk = Join-Path $Root 're\android\apk'
+Info '[1/5] 解包 APK -> re/android/apk'
 if (-not $DryRun) {
     if (Test-Path $ReApk) { Remove-Item $ReApk -Recurse -Force }
     Copy-Item $Apk (Join-Path $env:TEMP 'zhiwan-unzip.zip') -Force
     Expand-Archive -Path (Join-Path $env:TEMP 'zhiwan-unzip.zip') -DestinationPath $ReApk -Force
     Remove-Item (Join-Path $env:TEMP 'zhiwan-unzip.zip') -Force -ErrorAction SilentlyContinue
-} else { Write-Host "  > Expand-Archive zhiwan.apk -> re/apk" -ForegroundColor DarkGray }
+} else { Write-Host "  > Expand-Archive apps/android/zhiwan.apk -> re/android/apk" -ForegroundColor DarkGray }
 
 $Dexes = @(Get-ChildItem $ReApk -Filter 'classes*.dex' -ErrorAction SilentlyContinue | Sort-Object Name)
 if ($DryRun) {
@@ -176,8 +176,8 @@ if ($DryRun) {
 }
 
 # 4.2 主 DEX -> Java
-Info '[2/5] 反编译主 DEX -> re/jadx'
-$ReJadx = Join-Path $Root 're\jadx'
+Info '[2/5] 反编译主 DEX -> re/android/jadx'
+$ReJadx = Join-Path $Root 're\android\jadx'
 if (-not $DryRun -and (Test-Path $ReJadx)) { Remove-Item $ReJadx -Recurse -Force }
 $jadxArgs = @('-cp', $JadxClasspath, 'jadx.cli.JadxCLI',
     '-d', $ReJadx, '--no-res', '-j', '4', '--show-bad-code')
@@ -186,13 +186,13 @@ else { $jadxArgs += ($Dexes | ForEach-Object { $_.FullName }) }
 RunLenient $JavaExe $jadxArgs 'jadx 主 DEX'
 
 # 4.3 资源与 smali
-Info '[3/5] 反编译资源 -> re/apktool'
-$ReApktool = Join-Path $Root 're\apktool'
+Info '[3/5] 反编译资源 -> re/android/apktool'
+$ReApktool = Join-Path $Root 're\android\apktool'
 Run $JavaExe @('-jar', $ApktoolJar, 'd', '-f', '-o', $ReApktool, $Apk) 'apktool'
 
 # 4.4 assets 内两个服务端 jar -> classes.dex
-Info '[4/5] 解出 assets/support/*.jar 里的 classes.dex -> re/extra'
-$ReExtra = Join-Path $Root 're\extra'
+Info '[4/5] 解出 assets/support/*.jar 里的 classes.dex -> re/android/extra'
+$ReExtra = Join-Path $Root 're\android\extra'
 if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $ReExtra | Out-Null }
 $SupportJars = Get-ChildItem (Join-Path $ReApk 'assets\support') -Filter '*.jar' -ErrorAction SilentlyContinue
 if (-not $DryRun -and $SupportJars.Count -eq 0) { Warn '  assets/support 下没有 *.jar（APK 版本可能不同），跳过此步' }
@@ -209,12 +209,12 @@ foreach ($jar in $SupportJars) {
         Remove-Item ($tmp + '.zip') -Force -ErrorAction SilentlyContinue
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Host ("  > unzip {0} -> re/extra/{1}.dex" -f $jar.Name, [IO.Path]::GetFileNameWithoutExtension($jar.Name)) -ForegroundColor DarkGray
+    Write-Host ("  > unzip {0} -> re/android/extra/{1}.dex" -f $jar.Name, [IO.Path]::GetFileNameWithoutExtension($jar.Name)) -ForegroundColor DarkGray
 }
 
 # 4.5 extra dex -> Java
-Info '[5/5] 反编译 re/extra/*.dex -> re/jadx_extra'
-$ReJadxExtra = Join-Path $Root 're\jadx_extra'
+Info '[5/5] 反编译 re/android/extra/*.dex -> re/android/jadx_extra'
+$ReJadxExtra = Join-Path $Root 're\android\jadx_extra'
 if (-not $DryRun -and (Test-Path $ReJadxExtra)) { Remove-Item $ReJadxExtra -Recurse -Force }
 $ExtraDexes = @(Get-ChildItem $ReExtra -Filter '*.dex' -ErrorAction SilentlyContinue)
 if ($ExtraDexes.Count -gt 0) {
@@ -232,9 +232,9 @@ if ($DryRun) { Info 'DryRun 结束，未写入任何文件'; exit 0 }
 Info '校验产物 ...'
 $ok = $true
 $checks = @(
-    @{ Name = 're/jadx/sources 下的文件'; Path = (Join-Path $Root 're\jadx\sources'); Min = 3000 },
-    @{ Name = 're/apktool/res 下的文件'; Path = (Join-Path $Root 're\apktool\res'); Min = 1000 },
-    @{ Name = 're/jadx_extra 下的 .java'; Path = (Join-Path $Root 're\jadx_extra'); Min = 10 }
+    @{ Name = 're/android/jadx/sources 下的文件'; Path = (Join-Path $Root 're\android\jadx\sources'); Min = 3000 },
+    @{ Name = 're/android/apktool/res 下的文件'; Path = (Join-Path $Root 're\android\apktool\res'); Min = 1000 },
+    @{ Name = 're/android/jadx_extra 下的 .java'; Path = (Join-Path $Root 're\android\jadx_extra'); Min = 10 }
 )
 foreach ($c in $checks) {
     if (-not (Test-Path $c.Path)) { Warn ("  缺失 {0}" -f $c.Name); $ok = $false; continue }
@@ -245,10 +245,10 @@ foreach ($c in $checks) {
 }
 # 关键证据文件抽查（docs 引用的入口）
 $keyFiles = @(
-    're\jadx\sources\z1\acj.java',
-    're\jadx\sources\z1\acd.java',
-    're\jadx\sources\com\handjoy\utman\drag\views\container\DragViewLoadContainer.java',
-    're\apktool\res\values\strings.xml'
+    're\android\jadx\sources\z1\acj.java',
+    're\android\jadx\sources\z1\acd.java',
+    're\android\jadx\sources\com\handjoy\utman\drag\views\container\DragViewLoadContainer.java',
+    're\android\apktool\res\values\strings.xml'
 )
 foreach ($k in $keyFiles) {
     $p = Join-Path $Root $k

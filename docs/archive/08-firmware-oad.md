@@ -1,6 +1,6 @@
 # HandJoy 固件升级（OAD/DFU）链路逆向规格 —— 以 HJ K3（deviceType=6）为重点
 
-> 来源：本机已反编译产物 `re/jadx/sources`（主程序）、`re/jadx_extra/sources`（两个 app_process 服务端）、`re/apk`（原件）。
+> 来源：本机已反编译产物 `re/android/jadx/sources`（主程序）、`re/android/jadx_extra/sources`（两个 app_process 服务端）、`re/android/apk`（原件）。
 > 本文只写**可由静态代码证明**的结论；凡设备端行为、业务语义无法从代码判定的，一律标注「未确认」并给出检索范围，见 §9。
 > 结论日期：2026-12-12。
 
@@ -11,7 +11,7 @@
 | 问题 | 结论 | 关键证据 |
 |---|---|---|
 | K3 走哪条升级链路 | **两套 OAD 并存，按「固件类型」而非「型号」二选一**：<br>① 主固件（`dataImgA/B`、`imgAs`、`imgBb`、`imgBt`）→ **TI 风格 OAD，服务 `F000FFC0`**（App 内类名 `OriginOADImpl`）<br>② 兼容/USB 侧固件（`dataCompatImg`）→ **自研 Chip559 OAD，服务 `F000FFD0`**（`Chip559OADImpl`） | `z1/aee.java:16-18`、`z1/adq.java:34-36`、`z1/adu.java:628-634`、`com/handjoy/utman/firmware/OadActivity.java:242,753-755` |
-| K3 是否用 Nordic Secure DFU | **没有**。全量检索 `re/jadx/sources` 无 `no.nordicsemi.android.dfu`、`DfuServiceInitiator`、`DfuServiceListenerHelper`、`0xFE59` 任何实现；`no.nordicsemi.*` 只用于 BLE **扫描**（`no.nordicsemi.android.support.v18.scanner`，`OadActivity.java:409-412`）。**同时更正 `docs/01` §8 的旧结论**（见 §1.4） | grep 全量（0 命中） |
+| K3 是否用 Nordic Secure DFU | **没有**。全量检索 `re/android/jadx/sources` 无 `no.nordicsemi.android.dfu`、`DfuServiceInitiator`、`DfuServiceListenerHelper`、`0xFE59` 任何实现；`no.nordicsemi.*` 只用于 BLE **扫描**（`no.nordicsemi.android.support.v18.scanner`，`OadActivity.java:409-412`）。**同时更正 `docs/01` §8 的旧结论**（见 §1.4） | grep 全量（0 命中） |
 | 需要哪些 UUID | `F000FFC0`（服务）/ `F000FFC1`（identify 写 + notify）/ `F000FFC2`（块写 + notify）；`F000FFD0`（服务）/ `F000FFD1`（命令写 + notify）/ `F000FFD2`（块写 + notify）；两族都要写 CCCD `00002902` | `z1/aee.java:16-18`、`z1/adq.java:34-36`、`com/handjoy/utman/hjdevice/g.java:36` |
 | 几个阶段 | **1 个传输阶段 = N 个 16 字节块（请求驱动）**；但「新方式」业务上要串联 **4 个阶段**（写 A 镜像 → 写 Bt → 写 As → 写 Bb），每阶段结束后设备重启/改名，App 重新扫描连接再继续 | `z1/adq.java:156-193`、`z1/aee.java:112-134`、`OadActivity.java:756-826` |
 | 块大小 | **16 字节数据 / 18 字节帧**（LE16 块号 + 16B），一帧一次 GATT 写 | `z1/ads.java:48-51`、`z1/adq.java:277`、`z1/aee.java:160` |
@@ -723,7 +723,7 @@ for (i = 0; i < min(len); i++) {
 
 ## 9. 未确认清单（含检索范围）
 
-> 检索范围（全部逐行或全量 grep）：`re/jadx/sources/z1/*`（ad*、ae*、af*、zs、zv、all、aej、aeh、aag、aj*、ak*）、`re/jadx/sources/com/handjoy/utman/firmware/*`、`com/handjoy/utman/hjdevice/*`、`com/handjoy/utman/db/**`、`com/handjoy/utman/beans/Upgrade.java`、`re/jadx_extra/sources/**`（对 `oad|firmware|FFD0|FFC0|dfu` 全量 grep，仅命中无关的 `broadcast`/`load`/`bin` 下载列表）、`re/apk/`（无 values 资源未解码，未使用 `resources.arsc` 中的 UI 文案作为证据）。
+> 检索范围（全部逐行或全量 grep）：`re/android/jadx/sources/z1/*`（ad*、ae*、af*、zs、zv、all、aej、aeh、aag、aj*、ak*）、`re/android/jadx/sources/com/handjoy/utman/firmware/*`、`com/handjoy/utman/hjdevice/*`、`com/handjoy/utman/db/**`、`com/handjoy/utman/beans/Upgrade.java`、`re/android/jadx_extra/sources/**`（对 `oad|firmware|FFD0|FFC0|dfu` 全量 grep，仅命中无关的 `broadcast`/`load`/`bin` 下载列表）、`re/android/apk/`（无 values 资源未解码，未使用 `resources.arsc` 中的 UI 文案作为证据）。
 
 | # | 未确认项 | 已检索范围 / 为何无法确认 |
 |---|---|---|

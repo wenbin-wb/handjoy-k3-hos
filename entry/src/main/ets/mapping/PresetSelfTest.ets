@@ -1,6 +1,6 @@
 /**
  * 键位映射预设自检：用真实出厂样本片段 + 反例验证 PresetCodec 的解析 / 校验 / 回写。
- * 断言值一律按「原始样本文件」推导（re/apk/assets/touchdata 下各游戏的 default.d），不是迎合当前实现。
+ * 断言值一律按「原始样本文件」推导（re/android/apk/assets/touchdata 下各游戏的 default.d），不是迎合当前实现。
  *
  * 覆盖：正常解析、紧凑写法、缺字段、坐标越界（含真实历史瑕疵）、宽高比/型号非法、空 JSON、
  *       JSON 语法错误、序列化逐字节往返、键名推导。
@@ -21,7 +21,7 @@ export class PresetTestItem {
   pass: boolean = false;
 }
 
-/** 真实样本夹具（逐字取自 re/apk/assets/touchdata） */
+/** 真实样本夹具（逐字取自 re/android/apk/assets/touchdata） */
 class Fixture {
   /**
    * com.tencent.tmgp.pubgm/default.d 第 1 行的前 3 个键位 + 完整 direction / mouse。
