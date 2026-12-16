@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "id": "chicken",
+  "gameId": "chicken",
+  "game": "com.sofunny.Chicken",
+  "device": 3,
+  "ratio": "16:9",
+  "title": "官方预设",
+  "author": "官方",
+  "description": "安卓版出厂预置（16:9 通用）",
+  "tags": [
+    "官方",
+    "16:9"
+  ],
+  "keys": [
+    {
+      "id": 1,
+      "keyCode": 79,
+      "type": 1,
+      "x": 2232,
+      "y": 2988,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 2,
+      "keyCode": 25,
+      "type": 1,
+      "x": 4833,
+      "y": 2376,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 3,
+      "keyCode": 26,
+      "type": 1,
+      "x": 4058,
+      "y": 2466,
+      "endX": 0,
+      "endY": 0
+    },
+    {
+      "id": 4,
+      "keyCode": 120,
+      "type": 1,
+      "x": 4887,
+      "y": 3024,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 5,
+      "keyCode": 110,
+      "type": 1,
+      "x": 3730,
+      "y": 1161,
+      "endX": 0,
+      "endY": 0
+    },
+    {
+      "id": 6,
+      "keyCode": 122,
+      "type": 1,
+      "x": 5463,
+      "y": 2835,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 7,
+      "keyCode": 133,
+      "type": 13,
+      "x": 4491,
+      "y": 1143,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 8,
+      "keyCode": 111,
+      "type": 1,
+      "x": 3717,
+      "y": 1642,
+      "endX": 0,
+      "endY": 0
+    },
+    {
+      "id": 9,
+      "keyCode": 134,
+      "type": 1,
+      "x": 5553,
+      "y": 2169,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 10,
+      "keyCode": 80,
+      "type": 1,
+      "x": 2736,
+      "y": 2988,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 11,
+      "keyCode": 92,
+      "type": 1,
+      "x": 324,
+      "y": 2988,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 12,
+      "keyCode": 81,
+      "type": 1,
+      "x": 3195,
+      "y": 2961,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 13,
+      "keyCode": 82,
+      "type": 1,
+      "x": 1863,
+      "y": 2965,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 14,
+      "keyCode": 93,
+      "type": 1,
+      "x": 1026,
+      "y": 1341,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 15,
+      "keyCode": 83,
+      "type": 1,
+      "x": 3987,
+      "y": 2965,
+      "endX": 0,
+      "endY": 0
+    },
+    {
+      "id": 16,
+      "keyCode": 95,
+      "type": 1,
+      "x": 1413,
+      "y": 1377,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 17,
+      "keyCode": 96,
+      "type": 1,
+      "x": 4333,
+      "y": 3015,
+      "endX": 0,
+      "endY": 0
+    }
+  ]
+}

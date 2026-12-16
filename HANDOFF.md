@@ -199,7 +199,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 
 > **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（当时 协议 100、逍遥 80、预置桥接 54、
 > 宏 55、编辑器 62、预置 33）与 225B 回读夹具逐字节回归；`devecocli build` 成功、`check lint` 0 error、`check arkts` 0 error。
-> **2026-12-16 第四轮（#49–#78）**：自检现为 协议 102 / 逍遥 90 / 桥接 54 / 宏 79 / 编辑 87 / 预置 34（诊断页预置 34+11=45）；`check lint` 0 error / 10 warning；`check arkts` 0 error / 58 文件 / 21 warning（权限提示）；本轮明细见 Lead 的 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
+> **2026-12-16 第四轮（#49–#78）**：自检现为 协议 102 / 逍遥 90 / 桥接 54 / 宏 79 / 编辑 87 / 预置 65（诊断页预置 34+11=45）；`check lint` 0 error / 9 warning；`check arkts` 0 error / 65 文件 / 22 warning（声明型提示）；本轮明细见 Lead 的 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
 > **本轮没有真机/模拟器**——以下真机项仍须按原顺序验证。逐项说明见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)。
 > 关键待真机回归：V1 写通道/通知、V2 按型号通知（K3 仅 FFF3，Tmax/Xmax 仅 FFF2）、写入超时与重试、K3 压枪写入、
 > 退后台切 HID/回前台恢复 CONFIG、编辑器 dirty（返回/切换数据确认）、截图透明度与比例提示、保存成功引导的「去设备测试」往返。

@@ -30,7 +30,7 @@
     },
     {
       "name": "nav_input",
-      "value": "输入测试"
+      "value": "按键测试"
     },
     {
       "name": "nav_preset",
@@ -67,6 +67,10 @@
     {
       "name": "nav_editor",
       "value": "映射编辑器"
+    },
+    {
+      "name": "nav_help",
+      "value": "使用必看"
     }
   ]
 }

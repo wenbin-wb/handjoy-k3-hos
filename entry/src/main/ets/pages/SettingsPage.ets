@@ -178,7 +178,7 @@ export struct SettingsPage {
         return list[i].label;
       }
     }
-    return `type ${type}`;
+    return '未知型号';
   }
 
   private setModelOverride(type: number, label: string = ''): void {
@@ -258,6 +258,16 @@ export struct SettingsPage {
   helpCard(): void {
     SectionCard({ title: '使用帮助' }) {
       Column({ space: 8 }) {
+        // #86：全局「使用必看 / 快捷键速查」（首页也有入口）
+        ActionTile({
+          title: '使用必看 / 快捷键速查',
+          desc: '物理开关、游戏内快捷键、连不上怎么办',
+          onTap: (): void => {
+            if (this.pathStack !== undefined) {
+              this.pathStack.pushPath({ name: RouteName.HELP });
+            }
+          }
+        })
         ActionTile({
           title: '查看设置教程',
           desc: '手柄/键鼠的连接与使用方法（官方图文）',
@@ -339,7 +349,7 @@ export struct SettingsPage {
           '.在USB调试窗口中点击确定\n\n' +
           '说明：USB 调试授权是安卓系统的能力，鸿蒙系统不提供该通道。' +
           '若你的 K3 还没激活过，请先用一台安卓手机按上面三步激活一次；' +
-          '激活完成后，K3 可以直接以蓝牙键盘身份连接本机使用（逍遥模式映射保存在键盘芯片里）。',
+          '激活完成后，K3 可以直接以蓝牙键盘身份连接本机使用（映射配置保存在键盘芯片里）。',
         primaryButton: {
           value: '知道了',
           action: (): void => {
@@ -535,7 +545,7 @@ export struct SettingsPage {
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
-        Text('说明：鸿蒙系统不允许第三方应用模拟触摸操作其它应用，所以按键映射需要写进键盘里（逍遥模式），再把键盘当成普通蓝牙键盘连手机使用。')
+        Text('说明：鸿蒙系统不允许第三方应用模拟触摸操作其它应用，所以按键映射需要写进键盘里（配置写入后可脱离 App 使用），再把键盘当成普通蓝牙键盘连手机使用。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
@@ -551,7 +561,7 @@ export struct SettingsPage {
     SectionCard({ title: '与安卓原版的差异' }) {
       Column({ space: 6 }) {
         Text('「映射加强」「强制显示悬浮球」「游戏模式」依赖安卓悬浮窗/触摸注入能力，鸿蒙系统不向第三方应用开放；' +
-          '本应用改为把映射写入键盘芯片，用逍遥模式实现键鼠映射（详见 docs/14 §2）。')
+          '本应用改为把键位映射写进键盘芯片（配置写入后可脱离 App 使用）。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
@@ -603,6 +613,8 @@ export struct SettingsPage {
     // #28：本地设置全部清空（隐私/游戏名/备份/上次设备/外观/型号…），并同步运行时状态；
     // #57：本地映射存档/自动存档也删除 —— 确认弹窗已写明会删除的存档数量（不可恢复）。
     SettingsStore.clearAll();
+    // #86：清掉首页「当前生效方案」的进程内缓存，重置后不再显示旧方案
+    AppStorage.setOrCreate<string>('last_applied_preset', '');
     let removedCount: number = 0;
     try {
       const metas: Array<EditedMappingMeta> = EditStore.list();

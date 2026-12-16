@@ -166,7 +166,7 @@ export struct InputPage {
       if (ok) {
         AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
       } else {
-        this.configHint = '切换配置模式失败：键盘可能仍在 HID 模式，按键可能收不到；请回首页检查连接后重试';
+        this.configHint = '切换失败：键盘可能仍在普通蓝牙键盘模式，按键可能收不到；请回首页重新连接后重试';
         AppLog.warn('xy', '进入设备测试：设备切换为配置模式失败（connectType=1）');
         showToast(this.getUIContext(), this.configHint);
       }
@@ -189,7 +189,7 @@ export struct InputPage {
       } else {
         AppLog.warn('xy', '退出设备测试：设备恢复 HID(connectType=0) 失败');
         try {
-          showToast(this.getUIContext(), '恢复 HID 模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应');
+          showToast(this.getUIContext(), '恢复普通键盘模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应');
         } catch (e) {
           AppLog.warn('ui', '退出设备测试：HID 恢复失败提示无法显示', e);
         }
@@ -513,11 +513,18 @@ export struct InputPage {
           AxisItem({ label: '触摸板', value: this.padText })
         }
         .width('100%')
-        // 页面说明：右摇杆事件按 motionId=2 显示为 R(x, y)；V2/HY 摇杆帧只有左摇杆
-        Text('摇杆按事件 motionId 区分左右（1=左 2=右）：新版 130 帧左右各发一路，V2/HY 摇杆帧固定为左摇杆。')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
+        // #86：协议细节（motionId / 130 帧 / V2/HY）只在专业模式展示；普通玩家只给操作提示
+        if (this.snap.developerMode) {
+          Text('摇杆按事件 motionId 区分左右（1=左 2=右）：新版 130 帧左右各发一路，V2/HY 摇杆帧固定为左摇杆。')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        } else {
+          Text('移动左 / 右摇杆，看下面的数值和轨迹有没有变化。')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        }
       }
       .width('100%')
     }
@@ -816,7 +823,10 @@ export struct InputPage {
    */
   @Builder
   eventCard(): void {
-    SectionCard({ title: '操作记录 / 事件流 / 原始帧', subtitle: `${this.eventCount} 条` }) {
+    SectionCard({
+      title: this.snap.developerMode ? '操作记录 / 事件流 / 原始帧' : '操作记录（排查用）',
+      subtitle: `${this.eventCount} 条`
+    }) {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
           Text(this.eventOpen ? '收起' : '展开')

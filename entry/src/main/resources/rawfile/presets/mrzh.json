@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "id": "mrzh",
+  "gameId": "mrzh",
+  "game": "com.netease.mrzh",
+  "device": 3,
+  "ratio": "16:9",
+  "title": "官方预设",
+  "author": "官方",
+  "description": "安卓版出厂预置（16:9 通用）",
+  "tags": [
+    "官方",
+    "16:9"
+  ],
+  "keys": [
+    {
+      "id": 1,
+      "keyCode": 78,
+      "type": 1,
+      "x": 5121,
+      "y": 162,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 2,
+      "keyCode": 25,
+      "type": 1,
+      "x": 342,
+      "y": 1647,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 3,
+      "keyCode": 26,
+      "type": 1,
+      "x": 1089,
+      "y": 1449,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 4,
+      "keyCode": 110,
+      "type": 1,
+      "x": 4086,
+      "y": 1800,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 5,
+      "keyCode": 133,
+      "type": 13,
+      "x": 4356,
+      "y": 1206,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 6,
+      "keyCode": 122,
+      "type": 1,
+      "x": 5148,
+      "y": 2916,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 7,
+      "keyCode": 134,
+      "type": 1,
+      "x": 5562,
+      "y": 2286,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 8,
+      "keyCode": 124,
+      "type": 1,
+      "x": 207,
+      "y": 3024,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 9,
+      "keyCode": 92,
+      "type": 1,
+      "x": 5508,
+      "y": 1080,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 10,
+      "keyCode": 93,
+      "type": 1,
+      "x": 5526,
+      "y": 1494,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 11,
+      "keyCode": 82,
+      "type": 1,
+      "x": 4041,
+      "y": 2979,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 12,
+      "keyCode": 83,
+      "type": 1,
+      "x": 5544,
+      "y": 1885,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 13,
+      "keyCode": 95,
+      "type": 1,
+      "x": 4896,
+      "y": 1143,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 14,
+      "keyCode": 96,
+      "type": 1,
+      "x": 4545,
+      "y": 2943,
+      "endX": -101,
+      "endY": 0
+    }
+  ]
+}

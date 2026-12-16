@@ -7,11 +7,19 @@
  *
  * 本轮新增（#9）：custom.d 三段行 `device/title/{json}` 的判别与回写、缺 endX/endY 按 Gson=0、
  * 缺 type/x/y 与 `XyPresetBridge` 行为/文案完全一致、多行 `.d` 选行（`fromDotTextAt`）、`ratioOfScreen`。
+ *
+ * 本轮新增（#84）：`runCatalogSelfTest()` 校验 CatalogModel（games.json / presets index / 预置载荷 /
+ * 别名搜索 / 跨文件一致性 / 拒绝分支）与 CatalogSync 的源顺序归一化（纯逻辑、不联网）；
+ * `runPresetLibrarySelfTest(rm)` 追加「16 份内置预置都关联到游戏 + 别名搜索 + 分组」检查。
  */
 import { resourceManager } from '@kit.LocalizationKit';
 import { MappingConst, MappingKey, MappingPreset, PresetParseResult } from './MappingTypes';
 import { PresetCodec } from './PresetCodec';
 import { PresetLibrary, PresetMeta } from './PresetLibrary';
+import {
+  CatalogConst, CatalogGame, CatalogGamesResult, CatalogModel, CatalogPresetIndexResult
+} from './CatalogModel';
+import { CatalogSync } from './CatalogSync';
 import { XyBridgeResult, XyPresetBridge } from '../protocol/XyPresetBridge';
 
 export class PresetTestItem {
@@ -257,6 +265,156 @@ export function runPresetSelfTest(): Array<PresetTestItem> {
       endSig(viewRes.preset.keys[0]) : '-'}`,
     viewRes.ok && viewRes.preset.keys.length === 1 && endSig(viewRes.preset.keys[0]) === '-2/0');
 
+  // #84 目录模型（games.json / presets/index.json / 预置载荷校验 / 别名搜索）
+  const catalogItems: Array<PresetTestItem> = runCatalogSelfTest();
+  for (let i = 0; i < catalogItems.length; i++) {
+    items.push(catalogItems[i]);
+  }
+
+  return items;
+}
+
+/** #84 目录模型夹具：**不是**真实远端数据，只为验证解析/搜索/拒绝分支；真实数据由 tools/validate-catalog.py 校验 */
+class CatalogFixture {
+  static readonly GAMES_JSON: string =
+    '{"schemaVersion":1,"updatedAt":"2026-12-16","games":[' +
+      '{"id":"pubgm","name":"和平精英","aliases":["吃鸡","和平"],"category":"fps",' +
+        '"androidPackages":["com.tencent.tmgp.pubgmhd","com.tencent.ig"],"hosBundles":[],"launchLinks":[],' +
+        '"defaultRatio":"16:9","defaultPresetId":"pubgm","presetIds":["pubgm","pubgm_18x9"]},' +
+      '{"id":"cf","name":"穿越火线","aliases":["CF","枪战王者"],"category":"fps",' +
+        '"androidPackages":["com.tencent.tmgp.cf"],"hosBundles":[],"launchLinks":[],' +
+        '"defaultRatio":"16:9","defaultPresetId":"cf","presetIds":["cf"]}]}';
+
+  static readonly PRESET_JSON: string =
+    '{"schemaVersion":1,"id":"pubgm","gameId":"pubgm","game":"com.tencent.tmgp.pubgmhd",' +
+      '"device":3,"ratio":"16:9","title":"官方预设","author":"官方","tags":["官方","16:9"],"description":"夹具",' +
+      '"keys":[' +
+        '{"id":1,"keyCode":25,"type":1,"x":405,"y":1665,"endX":-101,"endY":0},' +
+        '{"id":2,"keyCode":26,"type":1,"x":5535,"y":1728,"endX":-101,"endY":0}]}';
+
+  static readonly PRESET_INDEX_JSON: string =
+    '{"schemaVersion":1,"updatedAt":"2026-12-16","presets":[' +
+      '{"id":"pubgm","gameId":"pubgm","title":"官方预设","ratio":"16:9","device":3,"keyCount":2},' +
+      '{"id":"pubgm_18x9","gameId":"pubgm","title":"官方预设-全面屏手机","ratio":"18:9","device":3,"keyCount":2},' +
+      '{"id":"cf","gameId":"cf","title":"官方预设","ratio":"16:9","device":3,"keyCount":2}]}';
+}
+
+/**
+ * #84 目录模型自检（纯逻辑，无 IO）：games.json 解析与拒绝分支、预置载荷校验、别名搜索、跨文件一致性。
+ */
+export function runCatalogSelfTest(): Array<PresetTestItem> {
+  const items: Array<PresetTestItem> = [];
+
+  const gamesRes: CatalogGamesResult = CatalogModel.parseGames(CatalogFixture.GAMES_JSON);
+  equalCheck(items, '#84 games.json 解析（2 款）', 'ok=true, games=2',
+    `ok=${gamesRes.ok}, games=${gamesRes.data.games.length}, err=${gamesRes.error}`,
+    gamesRes.ok && gamesRes.data.games.length === 2);
+  if (gamesRes.ok && gamesRes.data.games.length === 2) {
+    const g: CatalogGame = gamesRes.data.games[0];
+    equal(items, '#84 游戏字段：名称/别名/包名', '和平精英|吃鸡/和平|com.tencent.tmgp.pubgmhd',
+      `${g.name}|${g.aliases.join('/')}|${g.androidPackages[0]}`);
+    equal(items, '#84 游戏字段：默认预置', 'pubgm|pubgm/pubgm_18x9',
+      `${g.defaultPresetId}|${g.presetIds.join('/')}`);
+    equal(items, '#84 游戏字段：nameInferred 缺省 false', 'false', `${g.nameInferred}`);
+  }
+
+  const tooNew: CatalogGamesResult = CatalogModel.parseGames(
+    CatalogFixture.GAMES_JSON.replace('"schemaVersion":1', '"schemaVersion":2'));
+  equalCheck(items, '#84 games.json：schemaVersion 高于本端支持 → 拒绝', 'ok=false',
+    `ok=${tooNew.ok}, err=${tooNew.error}`, !tooNew.ok && tooNew.error.indexOf('高于') >= 0);
+
+  const badDefault: CatalogGamesResult = CatalogModel.parseGames(
+    CatalogFixture.GAMES_JSON.replace('"defaultPresetId":"cf"', '"defaultPresetId":"nope"'));
+  equalCheck(items, '#84 games.json：defaultPresetId 不在 presetIds → 拒绝', 'ok=false',
+    `ok=${badDefault.ok}, err=${badDefault.error}`,
+    !badDefault.ok && badDefault.error.indexOf('defaultPresetId') >= 0);
+
+  const dupPkg: CatalogGamesResult = CatalogModel.parseGames(
+    CatalogFixture.GAMES_JSON.replace('"com.tencent.tmgp.cf"', '"com.tencent.tmgp.pubgmhd"'));
+  equalCheck(items, '#84 games.json：包名跨游戏重复 → 拒绝', 'ok=false',
+    `ok=${dupPkg.ok}, err=${dupPkg.error}`, !dupPkg.ok && dupPkg.error.indexOf('androidPackages 重复') >= 0);
+
+  const badJson: CatalogGamesResult = CatalogModel.parseGames('{"schemaVersion":1,');
+  equalCheck(items, '#84 games.json：坏 JSON → ok=false（不抛异常）', 'ok=false',
+    `ok=${badJson.ok}, err=${badJson.error}`, !badJson.ok && badJson.error.length > 0);
+
+  if (gamesRes.ok) {
+    const games: Array<CatalogGame> = gamesRes.data.games;
+    equal(items, '#84 搜索：别名「吃鸡」命中和平精英', 'pubgm',
+      `${CatalogModel.searchGames(games, '吃鸡').length > 0 ? CatalogModel.searchGames(games, '吃鸡')[0].id : '-'}`);
+    equal(items, '#84 搜索：别名大小写不敏感「cf」→ CF 游戏', 'cf',
+      `${CatalogModel.searchGames(games, 'cf').length > 0 ? CatalogModel.searchGames(games, 'cf')[0].id : '-'}`);
+    equal(items, '#84 搜索：包名片段「tencent.tmgp.cf」命中', 'cf',
+      `${CatalogModel.searchGames(games, 'tencent.tmgp.cf').length > 0 ?
+        CatalogModel.searchGames(games, 'tencent.tmgp.cf')[0].id : '-'}`);
+    equal(items, '#84 搜索：空查询返回全部', '2', `${CatalogModel.searchGames(games, '   ').length}`);
+    equal(items, '#84 搜索：无命中返回空数组（不是 null）', '0', `${CatalogModel.searchGames(games, 'zzzz').length}`);
+    equal(items, '#84 按 id 找游戏：不存在返回 null', 'null',
+      `${CatalogModel.findGame(games, 'nope') === null ? 'null' : 'found'}`);
+  }
+
+  const pOk = CatalogModel.validatePreset('pubgm', CatalogFixture.PRESET_JSON, ['pubgm', 'cf']);
+  equalCheck(items, '#84 预置载荷校验：合法 → ok=true, keyCount=2', 'ok=true, keys=2',
+    `ok=${pOk.ok}, keys=${pOk.keyCount}, err=${pOk.error}`, pOk.ok && pOk.keyCount === 2);
+  const pId = CatalogModel.validatePreset('other', CatalogFixture.PRESET_JSON, ['pubgm', 'cf']);
+  equalCheck(items, '#84 预置载荷校验：id 与文件名不一致 → 拒绝', 'ok=false',
+    `ok=${pId.ok}, err=${pId.error}`, !pId.ok && pId.error.indexOf('不一致') >= 0);
+  const pVer = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"schemaVersion":1', '"schemaVersion":2'), ['pubgm', 'cf']);
+  equalCheck(items, '#84 预置载荷校验：schemaVersion 太高 → 拒绝', 'ok=false',
+    `ok=${pVer.ok}, err=${pVer.error}`, !pVer.ok && pVer.error.indexOf('高于') >= 0);
+  const pCoord = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"x":405', '"x":99999'), ['pubgm', 'cf']);
+  equalCheck(items, '#84 预置载荷校验：坐标越界（>5% 容差）→ 拒绝', 'ok=false',
+    `ok=${pCoord.ok}, err=${pCoord.error}`, !pCoord.ok && pCoord.error.indexOf('坐标越界') >= 0);
+  const pType = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"keyCode":25,"type":1', '"keyCode":25,"type":99'), ['pubgm', 'cf']);
+  equalCheck(items, '#84 预置载荷校验：未收录 type → 拒绝', 'ok=false',
+    `ok=${pType.ok}, err=${pType.error}`, !pType.ok && pType.error.indexOf('type') >= 0);
+  const pGame = CatalogModel.validatePreset('pubgm', CatalogFixture.PRESET_JSON, ['cf']);
+  equalCheck(items, '#84 预置载荷校验：gameId 不在已知游戏里 → 拒绝', 'ok=false',
+    `ok=${pGame.ok}, err=${pGame.error}`, !pGame.ok && pGame.error.indexOf('gameId 不存在') >= 0);
+  const pEmpty = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace(/"keys":\[.*\]\}$/, '"keys":[]}'), ['pubgm', 'cf']);
+  equalCheck(items, '#84 预置载荷校验：keys 为空 → 拒绝', 'ok=false',
+    `ok=${pEmpty.ok}, err=${pEmpty.error}`, !pEmpty.ok && pEmpty.error.indexOf('keys 为空') >= 0);
+
+  const idxOk: CatalogPresetIndexResult = CatalogModel.parsePresetIndex(CatalogFixture.PRESET_INDEX_JSON);
+  equalCheck(items, '#84 presets/index.json 解析（3 条）', 'ok=true, n=3',
+    `ok=${idxOk.ok}, n=${idxOk.data.presets.length}, err=${idxOk.error}`,
+    idxOk.ok && idxOk.data.presets.length === 3);
+  const idxBad: CatalogPresetIndexResult = CatalogModel.parsePresetIndex(
+    CatalogFixture.PRESET_INDEX_JSON.replace('"ratio":"16:9","device":3,"keyCount":2',
+      '"ratio":"21:9","device":3,"keyCount":2'));
+  equalCheck(items, '#84 presets/index.json：非法 ratio → 拒绝', 'ok=false',
+    `ok=${idxBad.ok}, err=${idxBad.error}`, !idxBad.ok && idxBad.error.indexOf('ratio') >= 0);
+
+  if (gamesRes.ok && idxOk.ok) {
+    const cross: Array<string> = CatalogModel.crossValidate(gamesRes.data.games, idxOk.data.presets);
+    equal(items, '#84 跨文件一致性：合法夹具无错误', '0', `${cross.length}`);
+    const broken: Array<string> = CatalogModel.crossValidate(gamesRes.data.games, []);
+    equalCheck(items, '#84 跨文件一致性：缺预置摘要 → 报错', '有错误', `${broken.length} 条`,
+      broken.length > 0);
+  }
+
+  equal(items, '#84 预置 id 安全校验', 'true|false|false',
+    `${CatalogModel.isSafePresetId('pubgm_18x9')}|${CatalogModel.isSafePresetId('../x')}|` +
+      `${CatalogModel.isSafePresetId('')}`);
+  equal(items, '#84 SUPPORTED_SCHEMA_VERSION', '1', `${CatalogConst.SUPPORTED_SCHEMA_VERSION}`);
+
+  // 在线源顺序 / 自定义源归一化（纯逻辑，不联网）
+  const defaultSources: Array<string> = CatalogSync.sources('');
+  equal(items, '#84 默认源数量（Pages / jsDelivr / raw 三源）', '3',
+    `${defaultSources.length}`);
+  equal(items, '#84 自定义源优先 + 末尾斜杠归一化', 'https://example.com/catalog|4',
+    `${CatalogSync.normalizeSourceUrl('https://example.com/catalog/')}|` +
+      `${CatalogSync.sources('https://example.com/catalog/').length}`);
+  equal(items, '#84 自定义源与内置源重复时去重', '3',
+    `${CatalogSync.sources('https://raw.githubusercontent.com/wenbin-wb/handjoy-k3-hos/main/catalog').length}`);
+  equal(items, '#84 非 http(s) 源被忽略 / 合法性判断', '|false|true',
+    `${CatalogSync.normalizeSourceUrl('ftp://example.com/catalog')}|` +
+      `${CatalogSync.isValidSourceUrl('ftp://x')}|${CatalogSync.isValidSourceUrl('https://x')}`);
+
   return items;
 }
 
@@ -286,6 +444,23 @@ export async function runPresetLibrarySelfTest(rm: resourceManager.ResourceManag
       equalCheck(items, `内置预设 ${meta.name}：回写往返全部键位一致`, `${preset.keys.length} 键`,
         `${back.preset.keys.length} 键`, back.ok && before === after);
     }
+    // #84：游戏目录分组 / 别名搜索（需要 rawfile games.json）
+    const games: Array<CatalogGame> = (await PresetLibrary.loadGames(rm)).games;
+    equalCheck(items, '#84 内置 games.json 可读且非空', 'games>0', `${games.length} 款`, games.length > 0);
+    let linked: number = 0;
+    for (let i = 0; i < listed.length; i++) {
+      if (listed[i].gameId.length > 0 && listed[i].gameName.length > 0) {
+        linked++;
+      }
+    }
+    equalCheck(items, '#84 每个内置预置都能关联到游戏', `${listed.length} 个关联`,
+      `${linked}/${listed.length} 个关联`, games.length > 0 && linked === listed.length);
+    equalCheck(items, '#84 别名搜索「吃鸡」命中', '>0',
+      `${PresetLibrary.filterByQuery(games, listed, '吃鸡').length} 个`,
+      PresetLibrary.filterByQuery(games, listed, '吃鸡').length > 0);
+    equalCheck(items, '#84 按游戏分组覆盖所有游戏', `${games.length} 组`,
+      `${PresetLibrary.grouped(games, listed).length} 组`,
+      PresetLibrary.grouped(games, listed).length === games.length);
   } catch (e) {
     equalCheck(items, '内置预设自检异常', '无异常', `异常：${e}`, false);
   }

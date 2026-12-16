@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "id": "cf_18x9",
+  "gameId": "cf",
+  "game": "com.tencent.tmgp.cf",
+  "device": 3,
+  "ratio": "18:9",
+  "title": "官方预设-全面屏手机",
+  "author": "官方",
+  "description": "安卓版出厂预置（18:9 全面屏）",
+  "tags": [
+    "官方",
+    "18:9"
+  ],
+  "keys": [
+    {
+      "id": 1,
+      "keyCode": 79,
+      "type": 1,
+      "x": 5002,
+      "y": 165,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 2,
+      "keyCode": 25,
+      "type": 1,
+      "x": 4953,
+      "y": 2487,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 3,
+      "keyCode": 26,
+      "type": 1,
+      "x": 420,
+      "y": 1872,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 4,
+      "keyCode": 131,
+      "type": 1,
+      "x": 360,
+      "y": 2991,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 5,
+      "keyCode": 120,
+      "type": 1,
+      "x": 780,
+      "y": 3000,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 6,
+      "keyCode": 110,
+      "type": 1,
+      "x": 2937,
+      "y": 2367,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 7,
+      "keyCode": 111,
+      "type": 1,
+      "x": 4620,
+      "y": 276,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 8,
+      "keyCode": 134,
+      "type": 1,
+      "x": 5435,
+      "y": 1644,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 9,
+      "keyCode": 80,
+      "type": 1,
+      "x": 4979,
+      "y": 402,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 10,
+      "keyCode": 81,
+      "type": 1,
+      "x": 5448,
+      "y": 519,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 11,
+      "keyCode": 92,
+      "type": 1,
+      "x": 3027,
+      "y": 111,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 12,
+      "keyCode": 93,
+      "type": 1,
+      "x": 4224,
+      "y": 3078,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 13,
+      "keyCode": 82,
+      "type": 1,
+      "x": 5497,
+      "y": 99,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 14,
+      "keyCode": 83,
+      "type": 1,
+      "x": 5542,
+      "y": 1233,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 15,
+      "keyCode": 96,
+      "type": 1,
+      "x": 3715,
+      "y": 3075,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 16,
+      "keyCode": 78,
+      "type": 10,
+      "x": 869,
+      "y": 72,
+      "endX": 2768,
+      "endY": 1362
+    }
+  ]
+}

@@ -198,7 +198,7 @@ export struct DevicePage {
       return auto;
     }
     const name: string = SettingsStore.getDeviceTypeOverrideName();
-    const shown: string = name.length > 0 ? name : `type ${overrideType}`;
+    const shown: string = name.length > 0 ? name : (this.snap.developerMode ? `type ${overrideType}` : '手动指定型号');
     return `${auto}（手动指定：${shown}）`;
   }
 
@@ -214,9 +214,15 @@ export struct DevicePage {
         this.xyHelpCard()
         this.actionCard()
         this.recoilCard()
-        this.settingCard()
-        this.firmwareCard()
-        this.servicesCard()
+        // #86：旧款设备（非 V2）的键位槽 / 触摸板设置保留；V2 默认界面不再出现「不支持」的灰控件
+        if (this.snap.connected && (this.snap.developerMode || !this.isV2())) {
+          this.settingCard()
+        }
+        // #86：固件升级链路 / GATT 服务属于技术数据，只收进专业模式
+        if (this.snap.developerMode) {
+          this.firmwareCard()
+          this.servicesCard()
+        }
       }
     }
     .title($r('app.string.nav_device'))
@@ -236,9 +242,12 @@ export struct DevicePage {
           StatusChip({ text: this.snap.connected ? '在线' : '离线', kind: this.snap.connected ? 1 : 0 })
         }
         .width('100%')
-        InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
-        InfoRow({ label: this.snap.developerMode ? '协议代际' : '设备版本', value: this.snap.protoText() })
-        InfoRow({ label: '信号', value: this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-' })
+        // #86：设备地址（MAC）/ 协议代际 / 信号 = 技术信息，仅专业模式显示
+        if (this.snap.developerMode) {
+          InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
+          InfoRow({ label: '协议代际', value: this.snap.protoText() })
+          InfoRow({ label: '信号', value: this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-' })
+        }
         // 手动指定型号时把覆盖值一并显示：覆盖只改 type，label 仍按设备广播名推断，
         // 否则用户在「名字认不出型号」的场景下无从核对生效的是哪个型号（复核 D17）。
         InfoRow({ label: '设备型号', value: this.modelText() })
@@ -258,71 +267,98 @@ export struct DevicePage {
     SectionCard({ title: '设备信息' }) {
       Column({ space: 6 }) {
         InfoRow({ label: '固件版本', value: this.snap.firmwareText() })
-        InfoRow({ label: '芯片型号', value: this.snap.ic < 0 ? '-' : `${this.snap.ic}` })
         InfoRow({ label: '序列号', value: this.snap.serial.length > 0 ? this.snap.serial : '-' })
         // 不显示电量：K3 的原版策略（adj/adl）不读电量特征值，设备不上报，显示「-」只会让用户误以为出了问题
-        InfoRow({ label: '连接参数', value: this.snap.connInterval < 0 ? '-' :
-          `${this.snap.connInterval} / ${this.snap.connLatency} / ${this.snap.connTimeout}` })
-        InfoRow({ label: '固件镜像', value: this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-' })
         InfoRow({ label: '触摸板模式', value: this.snap.padType < 0 ? '-' : (this.snap.padType === HjPadType.ABSOLUTE ? '绝对' : '相对') })
         InfoRow({ label: '连接方式', value: this.snap.connectType < 0 ? '-' : (this.snap.connectType === HjConnectType.CONFIG ? '配置中' : '普通键鼠') })
+        if (this.snap.developerMode) {
+          InfoRow({ label: '芯片型号', value: this.snap.ic < 0 ? '-' : `${this.snap.ic}` })
+          InfoRow({ label: '连接参数', value: this.snap.connInterval < 0 ? '-' :
+            `${this.snap.connInterval} / ${this.snap.connLatency} / ${this.snap.connTimeout}` })
+          InfoRow({ label: '固件镜像', value: this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-' })
+        }
       }
       .width('100%')
     }
   }
 
-  /** 逍遥模式与 A/M 空间说明（#29）：对齐安卓 a_m_question 三段 + Win+Alt+1/2 快捷键 */
+  /**
+   * #29 / #83 / #86：两套键位说明。
+   * 默认只讲玩家语言「配置 1（常用 / 自动）」「配置 2（备用 / 手动）」；A/M 空间只在专业模式补充。
+   */
   @Builder
   xyHelpCard(): void {
-    SectionCard({ title: '逍遥模式与 A/M 空间' }) {
-      Row() {
-        Column({ space: 3 }) {
-          Text('A 空间（写入/读取）')
-            .fontSize(12)
-            .fontColor($r('app.color.text_primary'))
-          Text('快捷键：Win+Alt+1')
-            .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
+    SectionCard({ title: '两套键位（配置 1 / 配置 2）' }) {
+      Column({ space: 6 }) {
+        Row() {
+          Column({ space: 3 }) {
+            Text(this.slotTitle(1))
+              .fontSize(12)
+              .fontColor($r('app.color.text_primary'))
+            Text('Win+Alt+1 切换')
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Column({ space: 3 }) {
+            Text(this.slotTitle(2))
+              .fontSize(12)
+              .fontColor($r('app.color.text_primary'))
+            Text('Win+Alt+2 切换')
+              .fontSize(10)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('?')
+            .fontSize(16)
+            .fontColor($r('app.color.brand_text'))
+            .width($r('app.float.touch_min'))
+            .height($r('app.float.touch_min'))
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.showXyHelp();
+            })
+            .accessibilityText('查看两套键位使用说明')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        Column({ space: 3 }) {
-          Text('M 空间（仅读取）')
-            .fontSize(12)
-            .fontColor($r('app.color.text_primary'))
-          Text('快捷键：Win+Alt+2')
-            .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        Text('?')
-          .fontSize(16)
-          .fontColor($r('app.color.brand_text'))
-          .width($r('app.float.touch_min'))
-          .height($r('app.float.touch_min'))
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.showXyHelp();
-          })
-          .accessibilityText('查看逍遥模式与 A/M 说明')
-          .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .width('100%')
+        Text('游戏中按 Win+Alt+1 / 2 切换两套键位；配置写入键盘后可脱离 App 使用。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
       }
       .width('100%')
     }
+  }
+
+  /** #86：两套键位的玩家语言标题（专业模式才补 A/M 空间） */
+  private slotTitle(slot: number): string {
+    if (slot === 1) {
+      return this.snap.developerMode ? '配置 1（常用 / 自动 · A 空间）' : '配置 1（常用 / 自动）';
+    }
+    return this.snap.developerMode ? '配置 2（备用 / 手动 · M 空间）' : '配置 2（备用 / 手动）';
   }
 
   private showXyHelp(): void {
+    let message: string = '* 两套键位是什么？\n' +
+      '键盘里可以保存两套键位：配置 1（常用 / 自动）和配置 2（备用 / 手动），' +
+      '游戏中按 Win+Alt+1 / 2 随时切换。\n\n' +
+      '* 怎么把方案写进键盘？\n' +
+      '首页 → 选游戏 / 换方案 → 一键写入键盘；或在编辑器「更多 → 保存到外设」选择配置 1 / 配置 2。\n' +
+      '写入后可以脱离 App 使用，无需保持 App 在前台。\n\n' +
+      '* 会互相覆盖吗？\n' +
+      '写入配置 1 只覆盖配置 1 原来的内容，写入配置 2 只覆盖配置 2，不会影响另一套。';
+    if (this.snap.developerMode) {
+      message += '\n\n* 技术说明\n配置 1 = A 空间、配置 2 = M 空间；两者共用写入通道 0x2102，' +
+        '由包头 header[3] 区分（1 = A，2 = M），读取分别走 0x2102 / 0x2103。';
+    }
     try {
       this.getUIContext().showAlertDialog({
-        title: '逍遥模式与 A/M 空间',
-        message: '* 逍遥模式是什么？\n' +
-          '把映射数据直接存储在外设芯片中，延迟更低、响应更快；保存后可不启动 App 直接游戏。\n\n' +
-          '* A 和 M 是什么？\n' +
-          '外设的两个存储空间，每个空间可保存一条映射配置；数据配置完成后无需启动大厅也可正常游戏。\n\n' +
-          '* 如何保存配置到外设？\n' +
-          '本应用：首页 → 连接键盘 → 键位设置 → 更多 → 保存到外设（写入 A 空间）。\n' +
-          '快捷键：Win+Alt+1（A 空间）/ Win+Alt+2（M 空间）；本版本仅支持写入 A 空间，M 空间只读。',
+        title: '两套键位（配置 1 / 配置 2）',
+        message: message,
         primaryButton: {
           value: '知道了',
           action: (): void => {
@@ -330,7 +366,7 @@ export struct DevicePage {
         }
       });
     } catch (e) {
-      AppLog.warn('ui', 'A/M 说明弹窗失败', e);
+      AppLog.warn('ui', '两套键位说明弹窗失败', e);
     }
   }
 
@@ -428,7 +464,7 @@ export struct DevicePage {
   @Builder
   recoilCard(): void {
     SectionCard({
-      title: '压枪配置',
+      title: '4 档压枪力度',
       subtitle: this.recoilSubtitle()
     }) {
       Column({ space: 10 }) {
@@ -473,7 +509,7 @@ export struct DevicePage {
                   return;
                 }
                 if (!this.recoilReady()) {
-                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「从外设读取 4 组」（避免把其它组清零）', AppConst.TOAST_DEFAULT_MS);
+                  showToast(this.getUIContext(), '还没读到键盘里的压枪力度，请先点「从键盘读取 4 档」（避免把其它档位清零）', AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
                 // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
@@ -485,18 +521,19 @@ export struct DevicePage {
           }
           .width('100%')
 
-          // iOS HJKeyShootPressView 原文：提供4组不同的力度的配置，在游戏中可按【Win/Ctrl+1、2、3、4】分别切换
-          Text('提供 4 组不同力度的配置；游戏中可按 Win/Ctrl + 1/2/3/4 切换配置。')
+          // #83：按 iOS HJKeyShootPressView 原文补全：4 档切换 + 【辅助射击】按键前置条件
+          Text('游戏中按 Win/Ctrl + 1 / 2 / 3 / 4 快捷切换第 1–4 组压枪力度；需在键位配置中设置【辅助射击】按键后生效。')
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
+            .lineHeight(16)
 
           Row({ space: 10 }) {
             Text(`正在编辑：配置 ${this.recoilEditIdx + 1}`)
               .fontSize(10)
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
-            Button('从外设读取 4 组')
+            Button('从键盘读取 4 档')
               .height($r('app.float.touch_min'))
               .fontSize(12)
               .backgroundColor($r('app.color.btn_secondary_bg'))
@@ -506,12 +543,12 @@ export struct DevicePage {
                 this.recoilSlotTouched = false;
                 this.session.refreshXiaoyaoStatus();
               })
-              .accessibilityText('从外设读取 4 组辅助射击存档')
+              .accessibilityText('从键盘读取 4 档辅助射击存档')
           }
           .width('100%')
 
           // 从外设 4 组存档复制一组到「当前编辑配置」：整包写回 0x2011（目标组=源组力度），需确认
-          Text(`复制外设存档到当前配置（配置 ${this.recoilEditIdx + 1}）：`)
+          Text(`复制键盘里的存档到当前配置（配置 ${this.recoilEditIdx + 1}）：`)
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
@@ -528,13 +565,13 @@ export struct DevicePage {
                 .onClick(() => {
                   this.confirmCopyRecoil(idx);
                 })
-                .accessibilityText(`复制外设存档 ${idx + 1} 到当前配置`)
+                .accessibilityText(`复制键盘存档 ${idx + 1} 到当前配置`)
             }, (v: number, idx: number) => `copy-recoil-${idx}-${v}`)
           }
           .width('100%')
 
           Row({ space: 10 }) {
-            Text(`共 ${DevicePage.RECOIL_COUNT} 组，范围 ${DevicePage.RECOIL_MIN}~${DevicePage.RECOIL_MAX}`)
+            Text(`${DevicePage.RECOIL_COUNT} 档压枪力度：每档 ${DevicePage.RECOIL_MIN}–${DevicePage.RECOIL_MAX}，数值越大压枪越强`)
               .fontSize(10)
               .fontColor($r('app.color.text_tertiary'))
               .layoutWeight(1)
@@ -568,10 +605,14 @@ export struct DevicePage {
       return '未连接';
     }
     if (!this.isV2()) {
-      return '压枪配置仅支持 V2 协议设备；当前设备为旧版协议，无 0x2011 写入路径';
+      return this.snap.developerMode
+        ? '压枪配置仅支持 V2 协议设备；当前设备为旧版协议，无 0x2011 写入路径'
+        : '当前键盘不支持压枪配置（仅部分新款键盘支持）';
     }
     if (!this.snap.capability.supportsRecoil) {
-      return '当前机型不支持压枪配置（仅 K3/King1、Kmax/D3/D4 系 V2 设备支持写入 0x2011）';
+      return this.snap.developerMode
+        ? '当前机型不支持压枪配置（仅 K3/King1、Kmax/D3/D4 系 V2 设备支持写入 0x2011）'
+        : '当前键盘型号暂不支持压枪配置';
     }
     return '';
   }
@@ -680,9 +721,9 @@ export struct DevicePage {
     const vals: Array<number> = this.recoilValues();
     try {
       this.getUIContext().showAlertDialog({
-        title: '复制外设存档到当前配置',
-        message: `将把外设存档 ${sourceIdx + 1} 的力度（${vals[sourceIdx]}）复制到配置 ${target + 1}` +
-          `（当前 ${vals[target]}），会覆盖配置 ${target + 1} 当前力度并写回外设。是否继续？`,
+        title: '复制键盘存档到当前配置',
+        message: `将把键盘存档 ${sourceIdx + 1} 的力度（${vals[sourceIdx]}）复制到配置 ${target + 1}` +
+          `（当前 ${vals[target]}），会覆盖配置 ${target + 1} 当前力度并写回键盘。是否继续？`,
         primaryButton: {
           value: '复制并写入',
           fontColor: $r('app.color.danger'),
@@ -729,9 +770,9 @@ export struct DevicePage {
       const rc: number = await this.session.writeRecoilConfig(payload);
       if (rc === XyConst.ERR_OK) {
         showToast(this.getUIContext(),
-          `已复制外设存档 ${sourceIdx + 1} 到当前配置（配置 ${target + 1}）`, AppConst.TOAST_DEFAULT_MS);
+          `已复制键盘存档 ${sourceIdx + 1} 到当前配置（配置 ${target + 1}）`, AppConst.TOAST_DEFAULT_MS);
       } else {
-        showToast(this.getUIContext(), `复制外设存档失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
+        showToast(this.getUIContext(), `复制键盘存档失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
       }
     } catch (e) {
       const err: BusinessError = e as BusinessError;

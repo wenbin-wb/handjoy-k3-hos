@@ -1,8 +1,17 @@
 {
+  "schemaVersion": 1,
+  "id": "cf",
+  "gameId": "cf",
   "game": "com.tencent.tmgp.cf",
   "device": 3,
   "ratio": "16:9",
   "title": "官方预设",
+  "author": "官方",
+  "description": "安卓版出厂预置（16:9 通用）",
+  "tags": [
+    "官方",
+    "16:9"
+  ],
   "keys": [
     {
       "id": 1,

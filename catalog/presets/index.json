@@ -1,0 +1,230 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-16",
+  "presets": [
+    {
+      "id": "pubgmhd",
+      "gameId": "pubgmhd",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 23,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "pubgmhd_18x9",
+      "gameId": "pubgmhd",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 23,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "pubgm",
+      "gameId": "pubgm",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 21,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "pubgm_18x9",
+      "gameId": "pubgm",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 20,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "hyxd",
+      "gameId": "hyxd",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 19,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "hyxd_18x9",
+      "gameId": "hyxd",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 19,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "zjz",
+      "gameId": "zjz",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 20,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "zjz_18x9",
+      "gameId": "zjz",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 20,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "cf",
+      "gameId": "cf",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 16,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "cf_18x9",
+      "gameId": "cf",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 16,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "mrzh",
+      "gameId": "mrzh",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 14,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "mrzh_18x9",
+      "gameId": "mrzh",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 14,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "chicken",
+      "gameId": "chicken",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 17,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "chicken_18x9",
+      "gameId": "chicken",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 21,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    },
+    {
+      "id": "lx12",
+      "gameId": "lx12",
+      "title": "官方预设",
+      "ratio": "16:9",
+      "device": 3,
+      "keyCount": 8,
+      "author": "官方",
+      "description": "安卓版出厂预置（16:9 通用）",
+      "tags": [
+        "官方",
+        "16:9"
+      ]
+    },
+    {
+      "id": "lx12_18x9",
+      "gameId": "lx12",
+      "title": "官方预设-全面屏手机",
+      "ratio": "18:9",
+      "device": 3,
+      "keyCount": 8,
+      "author": "官方",
+      "description": "安卓版出厂预置（18:9 全面屏）",
+      "tags": [
+        "官方",
+        "18:9"
+      ]
+    }
+  ]
+}

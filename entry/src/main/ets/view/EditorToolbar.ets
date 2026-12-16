@@ -33,6 +33,9 @@ export class EditorToolbarCallbacks {
   };
   onImportBg: () => void = (): void => {
   };
+  /** #86：「更多 → 使用帮助」（快捷键速查 / 物理开关 / 排查流） */
+  onHelp: () => void = (): void => {
+  };
   onDemo: () => void = (): void => {
   };
   onToggleBg: () => void = (): void => {
@@ -57,17 +60,28 @@ export struct EditorToolbar {
           // dev_denoter（原版第一个设备图标）：拖动任意控件时变为删除图标（KeysMapToolBar.a(boolean)
           // 换 seeting_bar_icon_delete），把控件拖到它上面松手即删除（DragView.java:296-306）
           if (this.dragInProgress) {
-            Image($r('app.media.seeting_bar_icon_delete'))
-              .width(34)
-              .height(34)
-              .objectFit(ImageFit.Contain)
-              .draggable(false)
-              .padding(2)
-              .backgroundColor($r('app.color.editor_toolbar_chip_bg'))
-              .borderRadius(8)
-              .onAreaChange((_o: Area, n: Area) => {
-                this.callbacks.onAreaChange(n);
-              })
+            // #86：拖动时不只是换图标——把「拖到这里删除」文字写进同一删除热区，
+            // onAreaChange 记录的是整个热区（含文字），删除判定仍用原 recordDelZone。
+            Row({ space: 4 }) {
+              Image($r('app.media.seeting_bar_icon_delete'))
+                .width(26)
+                .height(26)
+                .objectFit(ImageFit.Contain)
+                .draggable(false)
+              Text('拖到这里删除')
+                .fontSize(12)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Color.White)
+                .maxLines(1)
+            }
+            .padding({ left: 8, right: 10, top: 6, bottom: 6 })
+            .backgroundColor($r('app.color.editor_close_bg'))
+            .borderRadius(8)
+            .border({ width: 2, color: $r('app.color.editor_text_danger') })
+            .accessibilityText('删除区：拖到这里删除')
+            .onAreaChange((_o: Area, n: Area) => {
+              this.callbacks.onAreaChange(n);
+            })
           } else {
             Text(this.deviceLabel)
               .fontSize(12)
@@ -100,7 +114,23 @@ export struct EditorToolbar {
               { value: '添加摇杆（备用入口）', action: (): void => { this.callbacks.onAddMotion(); } },
               { value: '添加视角（备用入口）', action: (): void => { this.callbacks.onAddMouse(); } }
             ])
-    
+
+          // #86：把「导入游戏截图」从「更多」深处提到工具栏显眼入口（原「更多」里的项保留）。
+          // 空画布引导卡的 ② 步指向这里；用强调色 + 粗体，和普通项区分。
+          Text('导入游戏截图')
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .backgroundColor($r('app.color.editor_accent'))
+            .borderRadius(8)
+            .accessibilityText('导入游戏截图：从相册选一张游戏截图作为对齐背景')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick(() => {
+              this.callbacks.onImportBg();
+            })
+
           // 工具栏第 3 项「切换数据」（keys_map_btn_select_data）：原版是编辑器内浮层
           // （DragViewLoadContainer，DragViewContainer.java:1050-1070），点开后列文件选择载入
           Text('切换数据')
@@ -110,7 +140,7 @@ export struct EditorToolbar {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
-            .accessibilityText('切换数据：读取 A/M 空间、本地存档或预置')
+            .accessibilityText('切换数据：读取配置 1（常用）、配置 2（备用）、本地存档或预置')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               this.callbacks.onSwitchData();
@@ -123,7 +153,7 @@ export struct EditorToolbar {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
-            .accessibilityText('按键宏：打开宏库与按键绑定，保存到外设时写入 0x2100')
+            .accessibilityText('按键宏：打开宏库与按键绑定，保存到键盘时写入 0x2100')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               this.callbacks.onMacro();
@@ -136,20 +166,20 @@ export struct EditorToolbar {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
-            .accessibilityText('更多操作：保存到外设 A 空间或 M 空间、恢复默认、保存到本地、设置游戏名称')
+            .accessibilityText('更多操作：保存到键盘、恢复默认、保存到本地、设置游戏名称、使用帮助')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             // 「更多」菜单按 KeysMapToolBar.java:236-240：keys_map_save_auto → A 空间(slot=1)、
             // keys_map_save_mannual → M 空间(slot=2)。两者共用写入通道 0x2102，仅包头 header[3] 不同（#80）。
             // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
             .bindMenu([
               {
-                value: '保存到外设（A 空间）',
+                value: '保存到键盘 · 配置 1（常用 / 自动）｜Win+Alt+1',
                 action: (): void => {
                   this.callbacks.onSaveExternal(1);
                 }
               },
               {
-                value: '保存到外设（M 空间）',
+                value: '保存到键盘 · 配置 2（备用 / 手动）｜Win+Alt+2',
                 action: (): void => {
                   this.callbacks.onSaveExternal(2);
                 }
@@ -179,7 +209,7 @@ export struct EditorToolbar {
                 }
               },
               {
-                value: '查看包名和分辨率',
+                value: '技术信息（包名 / 分辨率，排查用）',
                 action: (): void => {
                   this.callbacks.onShowPkgInfo();
                 }
@@ -194,6 +224,12 @@ export struct EditorToolbar {
                 value: '演示按键（无键盘时验证）',
                 action: (): void => {
                   this.callbacks.onDemo();
+                }
+              },
+              {
+                value: '使用帮助（快捷键 / 物理开关 / 排查）',
+                action: (): void => {
+                  this.callbacks.onHelp();
                 }
               }
             ])

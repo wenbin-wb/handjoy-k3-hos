@@ -54,6 +54,11 @@ export struct EditorMacroPanel {
   @Prop pendingKeyLabel: string = '';
   /** 用于强制刷新的 tick（父页 touch 递增） */
   @Prop tick: number = 0;
+  /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
+  @Prop insetLeft: number = 0;
+  @Prop insetTop: number = 0;
+  @Prop insetRight: number = 0;
+  @Prop insetBottom: number = 0;
   callbacks: EditorMacroPanelCallbacks = new EditorMacroPanelCallbacks();
 
   private selMacro(): MacroDef | null {
@@ -196,7 +201,7 @@ export struct EditorMacroPanel {
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.editor_text_primary'))
-        Text('单次/循环执行 · 点击/滑动动作 · 绑定按键后随「保存到外设」写 0x2100')
+        Text('单次/循环执行 · 点击/滑动动作 · 绑定按键后随「保存到键盘」写 0x2100')
           .fontSize(11)
           .fontColor($r('app.color.editor_text_hint'))
           .layoutWeight(1)
@@ -550,5 +555,12 @@ export struct EditorMacroPanel {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.editor_surface'))
+    // #83：整屏宏面板按 AvoidArea 内缩（头部关闭按钮 / 右栏动作 / 底部说明不被挖孔或导航条遮挡）
+    .padding({
+      left: this.insetLeft,
+      top: this.insetTop,
+      right: this.insetRight,
+      bottom: this.insetBottom
+    })
   }
 }

@@ -400,4 +400,44 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.LAST_DEVICE_ID, id);
     SettingsStore.put(StoreKey.LAST_DEVICE_NAME, name);
   }
+
+  // ---------------- #84 在线游戏目录（catalog） ----------------
+  // 键名固定为以下 4 个字符串；`last_applied_preset` 同时供首页「当前生效方案」与 AppStorage 同名键共用。
+
+  /** 自定义配置源 URL（空串 = 只用内置源） */
+  static getCatalogUrl(): string {
+    return SettingsStore.getStr('catalog_url', '');
+  }
+
+  static setCatalogUrl(url: string): void {
+    const v: string = url === undefined || url === null ? '' : url.trim();
+    SettingsStore.put('catalog_url', v);
+  }
+
+  /** 上次同步成功的时间（本地时间文本，如 2026-12-16 18:30；空串 = 从未成功同步） */
+  static getCatalogSyncedAt(): string {
+    return SettingsStore.getStr('catalog_synced_at', '');
+  }
+
+  static setCatalogSyncedAt(at: string): void {
+    SettingsStore.put('catalog_synced_at', at === undefined || at === null ? '' : at);
+  }
+
+  /** 上次同步到的目录版本（catalog/index.json 的 updatedAt；空串 = 无） */
+  static getCatalogSyncedVersion(): string {
+    return SettingsStore.getStr('catalog_synced_version', '');
+  }
+
+  static setCatalogSyncedVersion(version: string): void {
+    SettingsStore.put('catalog_synced_version', version === undefined || version === null ? '' : version);
+  }
+
+  /** 上次成功写入外设的预置名（首页「当前生效方案」展示用；空串 = 没有记录） */
+  static getLastAppliedPresetName(): string {
+    return SettingsStore.getStr('last_applied_preset', '');
+  }
+
+  static setLastAppliedPresetName(name: string): void {
+    SettingsStore.put('last_applied_preset', name === undefined || name === null ? '' : name);
+  }
 }

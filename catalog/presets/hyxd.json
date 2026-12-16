@@ -1,0 +1,188 @@
+{
+  "schemaVersion": 1,
+  "id": "hyxd",
+  "gameId": "hyxd",
+  "game": "com.netease.hyxd",
+  "device": 3,
+  "ratio": "16:9",
+  "title": "官方预设",
+  "author": "官方",
+  "description": "安卓版出厂预置（16:9 通用）",
+  "tags": [
+    "官方",
+    "16:9"
+  ],
+  "keys": [
+    {
+      "id": 1,
+      "keyCode": 78,
+      "type": 1,
+      "x": 5535,
+      "y": 153,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 2,
+      "keyCode": 79,
+      "type": 1,
+      "x": 2943,
+      "y": 2907,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 3,
+      "keyCode": 25,
+      "type": 1,
+      "x": 4923,
+      "y": 2457,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 4,
+      "keyCode": 26,
+      "type": 1,
+      "x": 5544,
+      "y": 1809,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 5,
+      "keyCode": 120,
+      "type": 1,
+      "x": 5499,
+      "y": 2934,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 6,
+      "keyCode": 131,
+      "type": 1,
+      "x": 4986,
+      "y": 1296,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 7,
+      "keyCode": 133,
+      "type": 13,
+      "x": 4365,
+      "y": 1062,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 8,
+      "keyCode": 122,
+      "type": 1,
+      "x": 4986,
+      "y": 2997,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 9,
+      "keyCode": 111,
+      "type": 1,
+      "x": 4023,
+      "y": 1260,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 10,
+      "keyCode": 134,
+      "type": 1,
+      "x": 5553,
+      "y": 2412,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 11,
+      "keyCode": 124,
+      "type": 1,
+      "x": 2367,
+      "y": 2898,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 12,
+      "keyCode": 80,
+      "type": 1,
+      "x": 3672,
+      "y": 2898,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 13,
+      "keyCode": 92,
+      "type": 1,
+      "x": 243,
+      "y": 3006,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 14,
+      "keyCode": 82,
+      "type": 1,
+      "x": 5580,
+      "y": 1278,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 15,
+      "keyCode": 93,
+      "type": 1,
+      "x": 873,
+      "y": 1197,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 16,
+      "keyCode": 83,
+      "type": 1,
+      "x": 1800,
+      "y": 2979,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 17,
+      "keyCode": 95,
+      "type": 1,
+      "x": 1260,
+      "y": 1197,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 18,
+      "keyCode": 96,
+      "type": 1,
+      "x": 4311,
+      "y": 3033,
+      "endX": -101,
+      "endY": 0
+    },
+    {
+      "id": 19,
+      "keyCode": 110,
+      "type": 10,
+      "x": 4032,
+      "y": 927,
+      "endX": 4149,
+      "endY": 2349
+    }
+  ]
+}
