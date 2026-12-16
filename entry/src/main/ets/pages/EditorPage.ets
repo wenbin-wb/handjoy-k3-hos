@@ -3768,14 +3768,23 @@ export struct EditorPage {
       } else {
         const readErr: number = this.session.getLastMapReadError();
         if (readErr !== 0) {
-          // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
-          this.status = `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`;
-          AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
-          this.busy = false;
-          return;
+          if (target === XyConst.SLOT_M) {
+            // #80 真机实测：K3 上读 M 空间（0x2103）返回 2900099（读不到/未初始化），
+            // 但原版安卓写 M 前并不读备份、直接经 0x2102 + header[3]=2 下发（acv.java:276-281）。
+            // M 首次写入只能在没有备份的情况下进行——明确告知而不是悄悄跳过备份；A 空间不受影响。
+            backupNote = `；写前读不到 M 空间（错误码 ${readErr}），未能备份 M 原内容（A 空间不受影响）`;
+            AppLog.warn('xy', `编辑器写前读取 M 空间失败（${readErr}），按原版继续写入 M（无备份）`);
+          } else {
+            // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
+            this.status = `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`;
+            AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
+            this.busy = false;
+            return;
+          }
+        } else {
+          backupNote = `；写前 ${spaceName} 空间为空（读取成功，按首次写入处理）`;
+          AppLog.info('xy', `编辑器写入前 ${spaceName} 空间为空（读取成功）`);
         }
-        backupNote = `；写前 ${spaceName} 空间为空（读取成功，按首次写入处理）`;
-        AppLog.info('xy', `编辑器写入前 ${spaceName} 空间为空（读取成功）`);
       }
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
       const rcText: string = XyConst.describeError(rc);
@@ -3790,6 +3799,15 @@ export struct EditorPage {
       let diff: number = 0;
       const fwNote: string = fwUnknown ? '；固件版本未知，按最新固件拼包' : '';
       if (after.length === 0) {
+        const rbErr: number = this.session.getLastMapReadError();
+        if (rbErr !== 0 && target === XyConst.SLOT_M) {
+          // #80：M 空间写后回读同样可能 2900099；写返回 0 但无法校验 → 如实告知，不刷新 clean 基线
+          this.status = `已向 M 空间下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效` +
+            backupNote + fwNote;
+          AppLog.warn('xy', `编辑器 M 空间写后回读失败（${rbErr}），无法校验`);
+          this.busy = false;
+          return;
+        }
         this.status = `写入${rcText}，但读回来是空的（可能没真的写进去）` + backupNote + fwNote;
       } else {
         const n: number = Math.min(after.length, blob.length);
