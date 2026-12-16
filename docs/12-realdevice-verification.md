@@ -573,7 +573,7 @@ hdc file recv /data/app/el2/100/base/com.zhiwan.handjoykit/haps/entry/preference
 ## 12. 独立复核与整改（2026-12-13）
 
 本节由**另一个独立子代理**完成复核（不继承作者结论），以下为复核发现与整改结果。
-复核方法：读 `re/jadx/sources/` 16 个原版文件、本机 SDK d.ts、复跑门禁、逐张核对截图、字节级校验取证文件。
+复核方法：读 `re/android/jadx/sources/` 16 个原版文件、本机 SDK d.ts、复跑门禁、逐张核对截图、字节级校验取证文件。
 
 ### 12.1 复核发现的问题与处置
 

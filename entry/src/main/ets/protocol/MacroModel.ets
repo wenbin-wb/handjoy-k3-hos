@@ -1,7 +1,7 @@
 /**
  * 按键宏（Macro）数据模型：对应 Android 侧
  * `com/handjoy/utman/touchservice/entity/MacroUtmanBean.java`、`MacroKeyBean.java`、`PointBean.java`，
- * 以及写入链路 `z1/aby.java`（MacroWriteParams）。行号均为 `re/jadx/sources/` 反编译源码真实行号。
+ * 以及写入链路 `z1/aby.java`（MacroWriteParams）。行号均为 `re/android/jadx/sources/` 反编译源码真实行号。
  *
  * ══════════════════════ 字段语义（Gson 名 ↔ JSON key）══════════════════════
  * 源实现用 Gson 直接读写字段名（`akw.a(json, MacroUtmanBean.class)`，`MacroUtmanBean.java:47`；

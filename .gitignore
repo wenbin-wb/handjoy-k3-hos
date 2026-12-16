@@ -1,15 +1,14 @@
 # ── 本仓库刻意不入库的内容 ──
 #
-# 逆向产物策略（2026-12-15 调整）：
-#   ✅ 入库：zhiwan.apk（一手输入）+ re/jadx（审核基准 Java 源码）
-#           + re/apktool（资源/文案/布局）+ re/jadx_extra + re/extra + re/jars
-#   ❌ 不入库：re/apk —— 它只是 `unzip zhiwan.apk` 的解包中间产物，
-#           完全可由 apk 重新生成，入库等于多存 28MB 冗余副本。
-#           需要时：Expand-Archive -Path .\zhiwan.apk -DestinationPath .\re\apk
-#   这样 docs/13、docs/14、docs/15 里所有 `文件:行号` 证据都能被独立验证，
-#   不再依赖「从旧机器拷贝 re/」这种外部前提。
-# 反编译产物（约 130 MB，完全可再生产）不入库：仓库只提交原版 zhiwan.apk。
-# 新克隆 / 换机后执行以下任一命令重建（Windows / macOS / Linux）：
+# 原始安装包统一放 apps/（入库，一手输入）：
+#   apps/android/zhiwan.apk
+#   apps/ios/zhiwan_4.4.35.ipa
+#
+# 反编译与解包产物全部放 re/（不入库，完全可由 apps/ 重建）：
+#   re/android/{apk,jadx,apktool,extra,jadx_extra}
+#   re/ios/{payload,dump,ghidra}
+#
+# 新克隆 / 换机后重建 Android 反编译产物：
 #   pwsh -File tools/decompile.ps1
 #   bash tools/decompile.sh
 # 工具（jadx / apktool）缺失时脚本会尝试自动下载，失败会打印手动下载地址。
@@ -18,7 +17,7 @@
 
 # Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）无法被 git 索引
 # 目前 re/ 里只有 jadx 生成的 z1/aux.java 命中；文档无引用，排除即可
-/re/jadx/sources/z1/aux.java
+/re/android/jadx/sources/z1/aux.java
 
 # 逆向工具二进制（145MB）：按 tools/README.md 下载
 /tools/jadx/

@@ -2,7 +2,7 @@
 
 > 目标：把「按键 → 屏幕触点/摇杆/视角」的映射**写进键盘芯片**，之后脱离 App 也能玩。
 > 逆向依据：`z1/adl.java`（V2XiaoyaoStrategy）、`z1/abw.java`（ConfigWriteParams）、`z1/acc.java`（HeaderConverter）、`z1/aca.java`、`z1/acd.java`、`z1/ace.java`、`z1/acf.java`、`z1/abx.java`/`aby.java`（宏）、`com/handjoy/utman/hjdevice/k.java`（键码）、`touchservice/entity/BaseBean.java`（坐标变换）。
-> 文档日期：2026-12-12。`re/jadx/sources/` 下可逐行复核。
+> 文档日期：2026-12-12。`re/android/jadx/sources/` 下可逐行复核。
 
 ---
 

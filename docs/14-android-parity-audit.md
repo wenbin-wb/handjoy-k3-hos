@@ -3,7 +3,7 @@
 > 目的：回答「安卓所有功能是否都迁移过来了」。本文是**可核查的完整性清单**，
 > 逐项给出「安卓实现位置 → 鸿蒙实现位置 → 状态」或「不做 + 源码依据」。
 >
-> 采集基线：APK `1.30.2.1839_1552488`（`com.sta.mz`），反编译产物见 `re/jadx/sources`、`re/apktool/res`。
+> 采集基线：APK `1.30.2.1839_1552488`（`com.sta.mz`），反编译产物见 `re/android/jadx/sources`、`re/android/apktool/res`。
 > 行号随 APK 版本漂移；换版本需重跑核对。
 >
 > 最近更新：2026-12-15（无人值守轮次）
@@ -184,7 +184,7 @@
 
 ## 6. 核查方法（可复现）
 
-> **前置**：下列命令依赖 `re/`（反编译产物）。仓库只提交 `zhiwan.apk`，产物由
+> **前置**：下列命令依赖 `re/`（反编译产物）。仓库只提交 `apps/android/zhiwan.apk`，产物由
 > `bash tools/decompile.sh`（或 `pwsh -File tools/decompile.ps1`）生成，见 `tools/README.md`。
 
 ```powershell
@@ -202,7 +202,7 @@ python tools/audit-panel.py visible   # 面板控件真实可见性（XML + 代�
 
 # 4) 面板项名称与 type 转换
 #    acj.b(Context,int) 取名称；各 *Utman 的 setType(x) 取设备 type
-#    读嵌套 if 用：python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432
+#    读嵌套 if 用：python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432
 ```
 
 **门禁**：`devecocli build clean` 0 告警、`devecocli check lint` 0 error、协议自检 42 条断言。

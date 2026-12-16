@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# 从仓库内的 zhiwan.apk 一键生成全部反编译产物。
+# 从仓库内的 apps/android/zhiwan.apk 一键生成全部反编译产物。
 #
-# 仓库只提交原版 APK（一手输入），不提交反编译产物（约 130 MB，完全可再生产）。
+# 仓库只提交原版安装包（一手输入），不提交反编译产物（约 130 MB，完全可再生产）。
 # 换机 / 新克隆后执行本脚本即可重建 docs 里所有 `文件:行号` 证据所依赖的源码树。
 #
 # 产物目录（均在 .gitignore 中，不入库）：
-#   re/apk/         APK 解包（classes*.dex、assets、资源）
-#   re/jadx/        主 DEX 的 Java 反编译（审核代码逻辑用）
-#   re/apktool/     资源/布局/strings + smali（复刻 UI 与文案用）
-#   re/extra/       assets 内两个服务端 jar 里解出的 classes.dex
-#   re/jadx_extra/  上面两个 dex 的 Java 反编译
+#   re/android/apk/         APK 解包（classes*.dex、assets、资源）
+#   re/android/jadx/        主 DEX 的 Java 反编译（审核代码逻辑用）
+#   re/android/apktool/     资源/布局/strings + smali（复刻 UI 与文案用）
+#   re/android/extra/       assets 内两个服务端 jar 里解出的 classes.dex
+#   re/android/jadx_extra/  上面两个 dex 的 Java 反编译
 #
 # 用法：
 #   bash tools/decompile.sh              # 自动获取缺失的 jadx / apktool
@@ -53,9 +53,10 @@ run_lenient() {
 }
 
 # ---------- 1. 前置检查：APK ----------
-[[ -f "$ROOT/zhiwan.apk" ]] || die "找不到 zhiwan.apk。它应随仓库提交；缺失时从 git 取回：
-  git checkout HEAD -- zhiwan.apk"
-info "APK: $(du -h "$ROOT/zhiwan.apk" | cut -f1)"
+APK_FILE="$ROOT/apps/android/zhiwan.apk"
+[[ -f "$APK_FILE" ]] || die "找不到 apps/android/zhiwan.apk。它应随仓库提交；缺失时从 git 取回：
+  git checkout HEAD -- apps/android/zhiwan.apk"
+info "APK: $(du -h "$APK_FILE" | cut -f1)"
 
 # ---------- 2. 定位 Java ----------
 if [[ -z "$JAVA_EXE" ]]; then
@@ -180,17 +181,17 @@ ensure_apktool || die "工具不齐，已中止（未产生任何产物）。"
 JADX_CP="$JADX_DIR/lib/*"
 
 # ---------- 4. 执行反编译 ----------
-mkdir -p "$ROOT/re"
+mkdir -p "$ROOT/re/android"
 
-info '[1/5] 解包 APK -> re/apk'
+info '[1/5] 解包 APK -> re/android/apk'
 if [[ $DRY_RUN -eq 0 ]]; then
-  rm -rf "$ROOT/re/apk"
-  mkdir -p "$ROOT/re/apk"
+  rm -rf "$ROOT/re/android/apk"
+  mkdir -p "$ROOT/re/android/apk"
   if command -v unzip >/dev/null 2>&1; then
-    unzip -q -o "$ROOT/zhiwan.apk" -d "$ROOT/re/apk"
+    unzip -q -o "$APK_FILE" -d "$ROOT/re/android/apk"
   elif command -v python3 >/dev/null 2>&1; then
     # 极简环境下退回 Python 的 zipfile（APK 就是 zip）
-    python3 - "$ROOT/zhiwan.apk" "$ROOT/re/apk" <<'PY'
+    python3 - "$APK_FILE" "$ROOT/re/android/apk" <<'PY'
 import sys, zipfile
 zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 PY
@@ -198,30 +199,30 @@ PY
     die "缺少 unzip（也没有 python3 可替代）。请安装 unzip 后重试。"
   fi
 else
-  echo "  > unzip -q zhiwan.apk -d re/apk"
+  echo "  > unzip -q apps/android/zhiwan.apk -d re/android/apk"
 fi
 
 if [[ $DRY_RUN -eq 0 ]]; then
   shopt -s nullglob
-  DEXES=("$ROOT"/re/apk/classes*.dex)
+  DEXES=("$ROOT"/re/android/apk/classes*.dex)
   shopt -u nullglob
   [[ ${#DEXES[@]} -gt 0 ]] || die "解包里没有 classes*.dex，APK 可能不完整"
   info "      找到 ${#DEXES[@]} 个 dex：$(printf '%s ' "${DEXES[@]##*/}")"
 else
-  DEXES=("$ROOT/re/apk/classes.dex" "$ROOT/re/apk/classes2.dex")
+  DEXES=("$ROOT/re/android/apk/classes.dex" "$ROOT/re/android/apk/classes2.dex")
 fi
 
-info '[2/5] 反编译主 DEX -> re/jadx'
-[[ $DRY_RUN -eq 0 ]] && rm -rf "$ROOT/re/jadx"
+info '[2/5] 反编译主 DEX -> re/android/jadx'
+[[ $DRY_RUN -eq 0 ]] && rm -rf "$ROOT/re/android/jadx"
 run_lenient "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
-  -d "$ROOT/re/jadx" --no-res -j 4 --show-bad-code ${DEXES[@]+"${DEXES[@]}"}
+  -d "$ROOT/re/android/jadx" --no-res -j 4 --show-bad-code ${DEXES[@]+"${DEXES[@]}"}
 
-info '[3/5] 反编译资源 -> re/apktool'
-run "$JAVA_EXE" -jar "$APKTOOL_JAR" d -f -o "$ROOT/re/apktool" "$ROOT/zhiwan.apk"
+info '[3/5] 反编译资源 -> re/android/apktool'
+run "$JAVA_EXE" -jar "$APKTOOL_JAR" d -f -o "$ROOT/re/android/apktool" "$APK_FILE"
 
-info '[4/5] 解出 assets/support/*.jar 里的 classes.dex -> re/extra'
-mkdir -p "$ROOT/re/extra"
-SUPPORT="$ROOT/re/apk/assets/support"
+info '[4/5] 解出 assets/support/*.jar 里的 classes.dex -> re/android/extra'
+mkdir -p "$ROOT/re/android/extra"
+SUPPORT="$ROOT/re/android/apk/assets/support"
 if [[ -d "$SUPPORT" ]]; then
   shopt -s nullglob
   JARS=("$SUPPORT"/*.jar)
@@ -231,26 +232,26 @@ if [[ -d "$SUPPORT" ]]; then
   fi
   for jar in ${JARS[@]+"${JARS[@]}"}; do
     base="$(basename "$jar" .jar)"
-    echo "  > unzip $jar -> re/extra/${base}.dex"
+    echo "  > unzip $jar -> re/android/extra/${base}.dex"
     [[ $DRY_RUN -eq 1 ]] && continue
     tmp="$(mktemp -d 2>/dev/null || mktemp -d -t dex)"
     unzip -q -o "$jar" -d "$tmp"
     dex="$(find "$tmp" -name 'classes*.dex' | head -1 || true)"
-    [[ -n "$dex" ]] && cp "$dex" "$ROOT/re/extra/${base}.dex"
+    [[ -n "$dex" ]] && cp "$dex" "$ROOT/re/android/extra/${base}.dex"
     rm -rf "$tmp"
   done
 else
   warn "  $SUPPORT 不存在，跳过此步"
 fi
 
-info '[5/5] 反编译 re/extra/*.dex -> re/jadx_extra'
-[[ $DRY_RUN -eq 0 ]] && rm -rf "$ROOT/re/jadx_extra"
+info '[5/5] 反编译 re/android/extra/*.dex -> re/android/jadx_extra'
+[[ $DRY_RUN -eq 0 ]] && rm -rf "$ROOT/re/android/jadx_extra"
 shopt -s nullglob
-EXTRA_DEXES=("$ROOT"/re/extra/*.dex)
+EXTRA_DEXES=("$ROOT"/re/android/extra/*.dex)
 shopt -u nullglob
 if [[ ${#EXTRA_DEXES[@]} -gt 0 ]]; then
   run_lenient "$JAVA_EXE" -cp "$JADX_CP" jadx.cli.JadxCLI \
-    -d "$ROOT/re/jadx_extra" --no-res -j 4 --show-bad-code ${EXTRA_DEXES[@]+"${EXTRA_DEXES[@]}"}
+    -d "$ROOT/re/android/jadx_extra" --no-res -j 4 --show-bad-code ${EXTRA_DEXES[@]+"${EXTRA_DEXES[@]}"}
 else
   warn '  没有可反编译的 extra dex，跳过'
 fi
@@ -273,15 +274,15 @@ check_count() {  # check_count <描述> <目录> <最小数量>
     printf '  %-32s %6s 个  偏少?\n' "$name" "$n"; OK=0
   fi
 }
-check_count 're/jadx 下的文件' "$ROOT/re/jadx/sources" 3000
-check_count 're/apktool/res 下的文件' "$ROOT/re/apktool/res" 1000
-check_count 're/jadx_extra 下的文件' "$ROOT/re/jadx_extra" 10
+check_count 're/android/jadx 下的文件' "$ROOT/re/android/jadx/sources" 3000
+check_count 're/android/apktool/res 下的文件' "$ROOT/re/android/apktool/res" 1000
+check_count 're/android/jadx_extra 下的文件' "$ROOT/re/android/jadx_extra" 10
 
 for k in \
-  "re/jadx/sources/z1/acj.java" \
-  "re/jadx/sources/z1/acd.java" \
-  "re/jadx/sources/com/handjoy/utman/drag/views/container/DragViewLoadContainer.java" \
-  "re/apktool/res/values/strings.xml"
+  "re/android/jadx/sources/z1/acj.java" \
+  "re/android/jadx/sources/z1/acd.java" \
+  "re/android/jadx/sources/com/handjoy/utman/drag/views/container/DragViewLoadContainer.java" \
+  "re/android/apktool/res/values/strings.xml"
 do
   if [[ -f "$ROOT/$k" ]]; then printf '  %-64s OK\n' "$k"
   else warn "  $k 缺失"; OK=0; fi

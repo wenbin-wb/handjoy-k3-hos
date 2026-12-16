@@ -2,7 +2,7 @@
 
 > 目标：在鸿蒙工程 仓库根 里实现「键位映射预设」的**纯逻辑 + 资源**数据层，供 UI 直接调用。
 > 上游规格：`docs/03-mapping-model.md`（映射 JSON schema 与引擎逆向）。本文只讲**已实现的数据层**，不重复引擎细节。
-> 样本来源：`re/apk/assets/touchdata/<包名>/default.d`（28 个游戏目录、111 行出厂预设，逐字节校验过）。
+> 样本来源：`re/android/apk/assets/touchdata/<包名>/default.d`（28 个游戏目录、111 行出厂预设，逐字节校验过）。
 > 文档日期：2026-12-12。
 
 ---
@@ -137,7 +137,7 @@ export class PresetMeta { name; title; game; keyCount }
 
 | 文件 | `game`（包名） | 键位数 | 出现 type | 源文件 |
 |---|---|---|---|---|
-| `pubgm.json` | `com.tencent.tmgp.pubgm` | 21 | 1, 10, 13 | `re/apk/assets/touchdata/com.tencent.tmgp.pubgm/default.d` 第 1 行 |
+| `pubgm.json` | `com.tencent.tmgp.pubgm` | 21 | 1, 10, 13 | `re/android/apk/assets/touchdata/com.tencent.tmgp.pubgm/default.d` 第 1 行 |
 | `hyxd.json` | `com.netease.hyxd` | 19 | 1, 10, 13 | `.../com.netease.hyxd/default.d` 第 1 行 |
 | `cf.json` | `com.tencent.tmgp.cf` | 16 | 1, 10 | `.../com.tencent.tmgp.cf/default.d` 第 1 行 |
 | `zjz.json` | `com.netease.zjz` | 20 | 1, 10, 13 | `.../com.netease.zjz/default.d` 第 1 行 |
@@ -175,7 +175,7 @@ type 分布: {1: 76, 13: 3, 10: 5} | x 216 .. 5643 | y 72 .. 3087
 
 ## 5. 如何新增一个内置预设
 
-1. 找到源文件：`re/apk/assets/touchdata/<游戏包名>/default.d`。
+1. 找到源文件：`re/android/apk/assets/touchdata/<游戏包名>/default.d`。
 2. 选目标行：行首三段 = `<device>/<ratio>/<title>`（同一 `.d` 里有多行，见 docs/03 §2.9）。
 3. 取该行第 4 段 JSON 的 `keys[]`，按 §4 的转换规则生成
    `{"game":"<包名>","device":<型号>,"ratio":"<比例>","title":"<标题>","keys":[...]}`。
@@ -327,7 +327,7 @@ devecocli build
 
 | 问题 | 处理 |
 |---|---|
-| `PresetSelfTest.ets` 头部注释里写了 `re/apk/assets/touchdata/**/default.d`，其中的 `*/` **提前闭合了块注释**，后续中文变成非法代码 | 已改写为「`re/apk/assets/touchdata` 下各游戏的 `default.d`」；修复后由 §9.2 第 7 行的探针构建（真实 ArkTS 编译）+ `tsc` 双重确认 |
+| `PresetSelfTest.ets` 头部注释里写了 `re/android/apk/assets/touchdata/**/default.d`，其中的 `*/` **提前闭合了块注释**，后续中文变成非法代码 | 已改写为「`re/android/apk/assets/touchdata` 下各游戏的 `default.d`」；修复后由 §9.2 第 7 行的探针构建（真实 ArkTS 编译）+ `tsc` 双重确认 |
 | **风险暴露**：该 bug 存在期间 `devecocli build` 一直是绿的——因为 `PresetSelfTest.ets` 未被任何页面 import，ArkTS 不编译不可达文件 | 已把这一点写进 §7.1 与 §8：**新增/修改 `PresetSelfTest.ets` / `PresetLibrary.ets` 后必须另做一次可达性验证**（接进自检页，或临时探针构建/`tsc` 全量检查） |
 
 ### 9.4 结论

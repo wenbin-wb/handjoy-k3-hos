@@ -2,7 +2,7 @@
 
 > 代码仓库（私有）：<https://github.com/wenbin-wb/handjoy-k3-hos>
 >
-> 原 Android 配置工具（`zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
+> 原 Android 配置工具（`apps/android/zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
 
 - 当前版本：**v2.2.2**（API 26 / HarmonyOS 7.0）
 - 安装包：[dist/entry-default-signed.hap](dist/entry-default-signed.hap)
@@ -99,7 +99,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 
 ### 逆向基准（仓库只放 APK，产物一条命令重建）
 
-仓库只提交 `zhiwan.apk`（原版 App，一手输入，21 MB）；反编译产物约 130 MB 完全可再生产，
+仓库只提交 `apps/android/zhiwan.apk`（原版 App，一手输入，21 MB）；反编译产物约 130 MB 完全可再生产，
 **不入库**。新克隆 / 换机后先跑一次：
 
 ```bash
@@ -107,7 +107,7 @@ pwsh -File tools/decompile.ps1      # Windows
 bash tools/decompile.sh             # macOS / Linux（Git Bash 亦可）
 ```
 
-脚本自动定位 JDK、按需下载 jadx/apktool、反编译出 `re/jadx`、`re/apktool`、`re/jadx_extra`，
+脚本自动定位 JDK、按需下载 jadx/apktool、反编译出 `re/android/jadx`、`re/android/apktool`、`re/android/jadx_extra`，
 并校验产物完整性。支持 `--skip-download`（用本地已有工具）与 `--dry-run`（只看命令）。
 详见 [tools/README.md](tools/README.md)。
 
@@ -116,7 +116,7 @@ bash tools/decompile.sh             # macOS / Linux（Git Bash 亦可）
 ```bash
 python tools/collect-audit-refs.py          # 文档引用的源码是否都在 re/ 下（CI 门禁）
 python tools/audit-panel.py visible         # 面板控件的真实可见性（XML+代码交叉）
-python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432   # 按括号深度读嵌套 if
+python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # 按括号深度读嵌套 if
 ```
 
 ## 六、验证状态
