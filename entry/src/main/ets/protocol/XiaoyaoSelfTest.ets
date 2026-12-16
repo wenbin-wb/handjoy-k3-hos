@@ -637,6 +637,24 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
     fxDecoded.recordCount * 1000 + fxDecoded.keys.length * 10 +
       (fxDecoded.direction !== null ? fxDecoded.direction.rDevice : 0));
 
+  // #37：设备 usage 4..16 同时被键盘 A..M 与手柄 1..15 复用；反解必须优先键盘，
+  // 否则 K3 回读里 A..M / F 会被错解成手柄（真机复现）。期望值来自 k.java:25-57 的正向表反查。
+  const abCfg: XyConfig = baseCfg();
+  const abKey: XyKey = new XyKey();
+  abKey.type = 1;
+  abKey.keyCode = K.KMC_A;
+  abKey.x = 1000;
+  abKey.y = 1000;
+  abCfg.keys.push(abKey);
+  abCfg.device = k3Profile();
+  const abBack: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(abCfg, SCREEN_MIN));
+  checkNum(items, '#37 设备 usage 4..16 反解优先键盘 A（107，不落到手柄 1）',
+    K.KMC_A, abBack.keys.length > 0 ? abBack.keys[0].keyCode : -1);
+  abKey.keyCode = K.KMC_F;
+  const fBack: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(abCfg, SCREEN_MIN));
+  checkNum(items, '#37 设备 usage 9 反解优先键盘 F（110，不落到手柄 START 14）',
+    K.KMC_F, fBack.keys.length > 0 ? fBack.keys[0].keyCode : -1);
+
   return items;
 }
 
@@ -647,17 +665,3 @@ export class XyTestSummary {
   failed: Array<string> = [];
 }
 
-/** 跑一遍并汇总 */
-export function xiaoyaoSelfTestSummary(): XyTestSummary {
-  const items: Array<XyTestItem> = runXiaoyaoSelfTest();
-  const s: XyTestSummary = new XyTestSummary();
-  s.total = items.length;
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].pass) {
-      s.passed++;
-    } else {
-      s.failed.push(`${items[i].name}: 期望 ${items[i].expected} 实际 ${items[i].actual}`);
-    }
-  }
-  return s;
-}

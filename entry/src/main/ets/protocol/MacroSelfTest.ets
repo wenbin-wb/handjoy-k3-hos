@@ -352,17 +352,3 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   return items;
 }
 
-/** 跑一遍并汇总（UI 侧一行展示"通过/总数"） */
-export function macroSelfTestSummary(): MacroTestSummary {
-  const items: Array<MacroTestItem> = runMacroSelfTest();
-  const s: MacroTestSummary = new MacroTestSummary();
-  s.total = items.length;
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].pass) {
-      s.passed++;
-    } else {
-      s.failed.push(`${items[i].name}: 期望 ${items[i].expected} 实际 ${items[i].actual}`);
-    }
-  }
-  return s;
-}

@@ -171,11 +171,11 @@ export struct ActionTile {
     Column({ space: 4 }) {
       Text(this.title)
         .fontSize(13)
-        .fontColor(this.primary && this.isEnabled ? Color.White : $r('app.color.text_primary'))
+        .fontColor(this.primary && this.isEnabled ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
         .fontWeight(FontWeight.Medium)
       if (this.desc.length > 0) {
-        // 主色块上的说明文字色（#17）：原 #DCE9FF 收归 `action_primary_desc` 令牌（base/dark 同值），
-        // 不再在代码里保留裸十六进制色值。
+        // 主色块上的说明文字色（#17/#30）：`action_primary_desc` 令牌（base/dark 同值），
+        // 标题使用 `text_on_brand`（白）保证深色品牌底对比度 ≥3:1；不保留裸十六进制色值。
         Text(this.desc)
           .fontSize(10)
           .fontColor(this.primary && this.isEnabled ? $r('app.color.action_primary_desc') : $r('app.color.text_tertiary'))
@@ -198,6 +198,26 @@ export struct ActionTile {
     .accessibilityText(this.title + (this.desc.length > 0 ? '，' + this.desc : ''))
     .accessibilityLevel('yes')
   }
+}
+
+/** 加载中提示（#27：统一 LoadingProgress + 文案，替代各页纯文字“正在读取…”） */
+@Builder
+export function LoadingRow(text: string) {
+  Row({ space: 8 }) {
+    LoadingProgress()
+      .width(18)
+      .height(18)
+      .color($r('app.color.brand'))
+    Text(text)
+      .fontSize(11)
+      .fontColor($r('app.color.text_tertiary'))
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+  }
+  .width('100%')
+  .justifyContent(FlexAlign.Center)
+  .padding({ top: 12, bottom: 12 })
+  .accessibilityText(text)
 }
 
 /** 空状态提示（纯展示，用 Builder） */

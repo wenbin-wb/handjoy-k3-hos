@@ -6,7 +6,7 @@
 import { common } from '@kit.AbilityKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjScanItem } from '../ble/HjBleCentral';
-import { RouteName } from '../common/AppConst';
+import { RouteName , AppConst} from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
 import { PermissionUtil, PermState } from '../common/PermissionUtil';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
@@ -32,6 +32,8 @@ struct Index {
   @State privacyAgreed: boolean = false;
   /** 蓝牙权限：PermState.UNKNOWN/GRANTED/DENIED */
   @State permState: number = PermState.UNKNOWN;
+  /** 最近一次连接/扫描错误（#25：蓝牙未开等给出持续引导而非一闪而过的 toast） */
+  @State lastError: string = '';
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
@@ -46,10 +48,19 @@ struct Index {
       this.scanItems = items;
     };
     this.listener.onError = (msg: string): void => {
-      showToast(this.getUIContext(), msg, 2000);
+      this.lastError = msg;
+      showToast(this.getUIContext(), msg, AppConst.TOAST_LONG_MS);
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
+    // #25：冷启动读取上次设备，首页「自动重连」不再恒为「暂无上次设备」
+    if (!this.snap.connected && this.snap.deviceId.length === 0) {
+      const lastId: string = SettingsStore.getLastDeviceId();
+      if (lastId.length > 0) {
+        this.snap.deviceId = lastId;
+        this.snap.deviceName = SettingsStore.getLastDeviceName();
+      }
+    }
     this.scanItems = this.session.scanResult;
 
     // 首启隐私声明
@@ -74,7 +85,7 @@ struct Index {
     const ok: boolean = await PermissionUtil.request(ctx);
     this.permState = ok ? PermState.GRANTED : PermState.DENIED;
     if (!ok) {
-      showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', 2000);
+      showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', AppConst.TOAST_DEFAULT_MS);
     }
     return ok;
   }
@@ -85,6 +96,12 @@ struct Index {
 
   onPageShow(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    // #28：设置页「重置本地设置」后回到首页要同步隐私同意状态（旧实现仍认为已同意）
+    const agreed: boolean = SettingsStore.getPrivacyAgreed();
+    if (agreed !== this.privacyAgreed) {
+      this.privacyAgreed = agreed;
+      this.privacyVisible = !agreed;
+    }
     // 从系统设置返回或权限刚授予时，刷新权限状态
     if (this.privacyAgreed) {
       this.refreshPermission();
@@ -240,12 +257,19 @@ struct Index {
       Column({ space: 10 }) {
         Row({ space: 10 }) {
           ActionTile({
-            title: this.snap.scanning ? '停止扫描' : '扫描设备',
-            desc: this.snap.scanning ? '正在搜索附近的键盘'
-              : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限'),
+            title: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描设备'),
+            desc: this.snap.connecting ? `正在连接 ${this.snap.deviceName.length > 0 ? this.snap.deviceName : '设备'}…`
+              : (this.snap.scanning ? `正在搜索附近的键盘（已发现 ${this.scanItems.length} 台，约 8 秒后结束）`
+                : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限')),
             primary: true,
-            isEnabled: this.snap.scanning || this.permState === PermState.GRANTED,
+            // #40：未授权时也要可点——点击后先拉起权限申请；旧实现 isEnabled=false 把授权分支变成死代码
+            isEnabled: true,
             onTap: (): void => {
+              if (this.snap.connecting) {
+                // #25：连接中可直接取消，不必干等 15s 超时
+                this.session.disconnect();
+                return;
+              }
               if (this.snap.scanning) {
                 this.session.stopScan();
                 return;
@@ -269,6 +293,25 @@ struct Index {
             .layoutWeight(1)
         }
         .width('100%')
+
+        if (this.lastError.length > 0) {
+          Column({ space: 3 }) {
+            Text(this.lastError)
+              .fontSize(10)
+              .fontColor($r('app.color.danger'))
+              .width('100%')
+            if (this.lastError.indexOf('蓝牙未开启') >= 0 || this.lastError.indexOf('2900003') >= 0) {
+              Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，可点「重新申请」检查权限。')
+                .fontSize(10)
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding(8)
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_chip'))
+        }
 
         Row({ space: 8 }) {
           StatusChip({

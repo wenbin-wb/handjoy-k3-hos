@@ -67,3 +67,5 @@
 - **拆分巨石文件**：将 `EditorPage.ets`（3,363 行）拆分为画布交互、属性配置面板、数据加载/保存浮层及状态控制器。
 - **主题与组件统一**：清零 `EditorPage.ets` 内 70 处硬编码色值，统一走 `color.json` 令牌（兼顾浅色/深色模式）；将 `SegBtn`、`DirKeyCell`、`AxisItem` 等沉淀至 `view/`。
 - **消除样板冗余**：抽取跨页复用的 `toast` 与响应式断点页面容器，清理未使用的 `promptAction` 导入。
+
+> 第二轮审核（#18–#40）已于 2026-12-15 处理：主体修复见 [docs/18-second-round-report.md](18-second-round-report.md)；#17/#33 架构拆分、#31/#32 规范收敛、#35 文档收口仍未全部完成。

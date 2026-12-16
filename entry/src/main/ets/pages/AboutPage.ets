@@ -203,7 +203,7 @@ export struct AboutPage {
     const next: boolean = !this.devMode;
     HjSession.get().setDeveloperMode(next);
     this.devMode = next;
-    showToast(this.getUIContext(), next ? '已开启专业模式' : '已关闭专业模式', 1600);
+    showToast(this.getUIContext(), next ? '已开启专业模式' : '已关闭专业模式', AppConst.TOAST_DEFAULT_MS);
     AppLog.info('ui', `关于页版本号连击：专业模式=${next}`);
   }
 
@@ -217,7 +217,7 @@ export struct AboutPage {
         this.copyText(url);
       });
     } catch (e) {
-      AppLog.warn('ui', `打开链接参数非法：${(e as BusinessError).code}`);
+      AppLog.warn('ui', `打开链接参数非法：${(e as BusinessError).code}`, e);
       this.copyText(url);
     }
   }
@@ -226,10 +226,10 @@ export struct AboutPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      showToast(this.getUIContext(), '已复制：' + text, 1600);
+      showToast(this.getUIContext(), '已复制：' + text, AppConst.TOAST_DEFAULT_MS);
     } catch (e) {
-      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`);
-      showToast(this.getUIContext(), '复制失败', 1600);
+      AppLog.warn('ui', `复制失败：${(e as BusinessError).code}`, e);
+      showToast(this.getUIContext(), '复制失败', AppConst.TOAST_DEFAULT_MS);
     }
   }
 }

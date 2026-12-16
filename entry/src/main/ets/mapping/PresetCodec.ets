@@ -329,10 +329,11 @@ export class PresetCodec {
     }
 
     // 4) 第二点 endX/endY：缺省按 Gson 语义 = 0（EventAttribute 的 int 默认值），不是编辑器哨兵 -101
-    //    （-101 / -100 只作为显式值原样保留；与 XyPresetBridge.EVENT_END_DEFAULT 一致）
+    //    （-101 / -100 / -2 只作为显式值原样保留；-2 来自 LocalMUtman:195-204 的吃鸡视角哨兵，Issue #40）
     const endXIn: number | null = PresetCodec.readNumber(src, F.END_X);
     const endX: number = endXIn === null ? MappingConst.END_X_DEFAULT : endXIn;
-    if (endX !== MappingConst.END_X_SINGLE_POINT && endX !== MappingConst.END_X_FIRE_CIRCLE) {
+    if (endX !== MappingConst.END_X_SINGLE_POINT && endX !== MappingConst.END_X_FIRE_CIRCLE &&
+      endX !== MappingConst.END_X_VIEW_SENTINEL) {
       if (endX < 0 || endX > maxX) {
         r.error = `keys[${index}] 第二点 endX 越界：${endX}`;
         return null;

@@ -142,7 +142,8 @@ python tools/parse-if-depth.py re/jadx/sources/z1/acj.java 327 432   # 按括号
   - 真机发现并修复：空间预检查误拦截保存（free 108<225 仍可覆写）、写后校验误把包头偏移 3 计入差异、
     空间值按 SINT16 误解析（Java 为 UINT16）。详见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md) §3.7。
 - 真机**未验证**：V1 通道、Tmax/Xmax V2（`FFF2` 通知）、2in1 版式、M 空间写入（仅 A 可写）、
-  固件升级（只读）；截图比例提示仅静态检查。第二轮审核 Issue（#18–#40）大多未在本轮处理。
+  固件升级（只读）；截图比例提示仅静态检查。第二轮审核 Issue（#18–#40）已关闭 35/40，剩余 #17/#33/#39 架构拆分与 #13/#36 总览，
+  逐项状态见 [docs/18-second-round-report.md](docs/18-second-round-report.md)。
 
 ## 七、重要提示
 

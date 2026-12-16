@@ -8,6 +8,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { StoreKey } from './AppConst';
 import { HjConnectType } from './HjConst';
 import { AppLog } from './AppLog';
+import { XyConst } from './XyUuids';
 
 export class SettingsStore {
   private static store: preferences.Preferences | undefined = undefined;
@@ -21,7 +22,7 @@ export class SettingsStore {
       SettingsStore.store = preferences.getPreferencesSync(ctx, options);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.error('biz', `设置存储初始化失败：${err.code}`);
+      AppLog.error('biz', `设置存储初始化失败：${err.code}`, e);
     }
   }
 
@@ -75,7 +76,23 @@ export class SettingsStore {
         AppLog.warn('biz', `设置写入失败：${e.code}`);
       });
     } catch (e) {
-      AppLog.warn('biz', '设置写入异常');
+      AppLog.warn('biz', '设置写入异常', e);
+    }
+  }
+
+  /** 清空全部本地偏好（#28 重置本地设置：隐私/游戏名/备份/上次设备/外观等一次性清干净） */
+  static clearAll(): void {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return;
+    }
+    try {
+      s.clearSync();
+      s.flush().catch((e: BusinessError) => {
+        AppLog.warn('biz', `清空设置失败：${e.code}`);
+      });
+    } catch (e) {
+      AppLog.warn('biz', '清空设置异常', e);
     }
   }
 
@@ -207,22 +224,8 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.LAYOUT_OVERRIDE, v);
   }
 
-  /** 逍遥模式映射备份（十六进制字符串，空串表示无备份） */
-  static getXyBackup(slot: number): string {
-    return SettingsStore.getStr(slot === 2 ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, '');
-  }
-
   static setXyBackup(slot: number, hex: string): void {
-    SettingsStore.put(slot === 2 ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, hex);
-  }
-
-  /** 写尾包 support（4 字节，来自 0x2011）备份 */
-  static getXySupport(slot: number): string {
-    return SettingsStore.getStr(slot === 2 ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, '');
-  }
-
-  static setXySupport(slot: number, hex: string): void {
-    SettingsStore.put(slot === 2 ? StoreKey.XY_SUPPORT_M : StoreKey.XY_SUPPORT_A, hex);
+    SettingsStore.put(slot === XyConst.SLOT_M ? StoreKey.XY_BACKUP_M : StoreKey.XY_BACKUP_A, hex);
   }
 
   /**

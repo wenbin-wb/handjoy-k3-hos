@@ -233,7 +233,7 @@ export class HjBleCentral {
     try {
       return access.getState() === access.BluetoothState.STATE_ON;
     } catch (e) {
-      AppLog.warn('ble', `读取蓝牙开关状态失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取蓝牙开关状态失败：${(e as BusinessError).code}`, e);
       return false;
     }
   }
@@ -263,6 +263,11 @@ export class HjBleCentral {
     }
     if (code === 2900099) {
       return `${action}失败：操作失败，请重试`;
+    }
+    if (code === 19) {
+      // #23：GATT 19 配对失效。本机 SDK 未暴露解绑接口，只能给出系统蓝牙操作路径（不静默重连）。
+      return `${action}失败：配对已失效（错误码 19）。请到 系统设置 → 蓝牙 → 找到该键盘 → 忽略/取消配对，` +
+        '再回本应用重新扫描连接；如仍失败请重启外设电源';
     }
     return `${action}失败（错误码 ${code}）`;
   }
@@ -468,7 +473,7 @@ export class HjBleCentral {
     try {
       return connection.getPairedDevices();
     } catch (e) {
-      AppLog.warn('ble', `读取已配对设备列表失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取已配对设备列表失败：${(e as BusinessError).code}`, e);
       return [];
     }
   }
@@ -478,7 +483,7 @@ export class HjBleCentral {
     try {
       return connection.getRemoteDeviceName(deviceId);
     } catch (e) {
-      AppLog.warn('ble', `读取设备名称失败 ${deviceId}：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取设备名称失败 ${deviceId}：${(e as BusinessError).code}`, e);
       return '';
     }
   }
@@ -488,7 +493,7 @@ export class HjBleCentral {
     try {
       paired = HjBleCentral.listPairedHjDevices();
     } catch (e) {
-      AppLog.warn('ble', `读取已配对设备失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取已配对设备失败：${(e as BusinessError).code}`, e);
       return;
     }
     for (let i = 0; i < paired.length; i++) {
@@ -553,7 +558,8 @@ export class HjBleCentral {
           ? `已连上设备但服务发现超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒）：` +
             '请断开后重试，或重启外设电源'
           : `连接超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒未连上）：` +
-            '请确认外设已开机、在手机附近，且没有被其他手机占用');
+            '请确认外设已开机、在手机附近，且没有被其他手机占用；' +
+            '若系统提示配对失效（GATT 19），请在 系统设置 → 蓝牙 中忽略该键盘后重新连接');
       }, HjBleCentral.CONNECT_TIMEOUT_MS);
     } catch (e) {
       this.cleanup(true);
@@ -833,7 +839,7 @@ export class HjBleCentral {
       }
       return ok;
     } catch (e) {
-      AppLog.warn('ble', `订阅通知失败 ${label}：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `订阅通知失败 ${label}：${(e as BusinessError).code}`, e);
       this.emitError(`订阅通知失败(${label})`);
       return false;
     }
@@ -985,7 +991,7 @@ export class HjBleCentral {
       }
       return rc;
     } catch (e) {
-      AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${(e as BusinessError).code}`);
+      AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${(e as BusinessError).code}`, e);
       return XyConst.ERR_EXCEPTION;
     }
   }
@@ -1004,14 +1010,31 @@ export class HjBleCentral {
       const r: ble.BLECharacteristic | undefined = await this.withTimeout<ble.BLECharacteristic | undefined>(
         gatt.readCharacteristicValue(char), HjBleCentral.GATT_TIMEOUT_MS, undefined);
       if (r === undefined) {
+        this.lastReadErrorCode = XyConst.ERR_TIMEOUT;
         AppLog.warn('xy', `读 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
         return new Uint8Array(0);
       }
+      this.lastReadErrorCode = XyConst.ERR_OK;
       return new Uint8Array(r.characteristicValue);
     } catch (e) {
-      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
+      this.lastReadErrorCode = XyConst.ERR_EXCEPTION;
+      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`, e);
       return new Uint8Array(0);
     }
+  }
+
+  /** 最近一次 GATT 读的错误码（0=成功；-2=超时；-96=异常；由 readBytes 设置，供 UI 区分空数据/读失败） */
+  private lastReadErrorCode: number = 0;
+
+  getLastReadError(): number {
+    return this.lastReadErrorCode;
+  }
+
+  /** 最近一次回读映射的错误码：0 成功；-1 数据为空/不足；其它沿用 GATT 读错误码 */
+  private lastMapReadError: number = 0;
+
+  getLastMapReadError(): number {
+    return this.lastMapReadError;
   }
 
   /** 连接后探测：剩余空间 / 压枪参数 / 通道可用性 */
@@ -1189,9 +1212,15 @@ export class HjBleCentral {
     this.xyStatus.lastReadHex = HjFrameBuilder.toHex(bytes);
     this.hooks.onXiaoyao(this.xyStatus);
     if (bytes.length < XyConst.MIN_READ_BYTES) {
-      AppLog.warn('xy', `回读槽位 ${slot}：仅 ${bytes.length} 字节，不足 ${XyConst.MIN_READ_BYTES}，视为无效`);
+      // 区分「读取失败」与「空间为空/数据不足」：0 字节时优先透出 GATT 错误码，否则 -1 表示空/不足
+      this.lastMapReadError = bytes.length === 0
+        ? (this.lastReadErrorCode !== XyConst.ERR_OK ? this.lastReadErrorCode : -1)
+        : -1;
+      AppLog.warn('xy', `回读槽位 ${slot}：仅 ${bytes.length} 字节（错误码 ${this.lastMapReadError}），不足 ` +
+        `${XyConst.MIN_READ_BYTES}，视为无效`);
       return empty;
     }
+    this.lastMapReadError = XyConst.ERR_OK;
     AppLog.info('xy', `回读槽位 ${slot}：${bytes.length} 字节`);
     return bytes;
   }
@@ -1282,7 +1311,7 @@ export class HjBleCentral {
       this.hooks.onRssi(rssi);
       return rssi;
     } catch (e) {
-      AppLog.warn('ble', `读取 RSSI 失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读取 RSSI 失败：${(e as BusinessError).code}`, e);
       return 0;
     }
   }
@@ -1369,6 +1398,11 @@ export class HjBleCentral {
     }
     if (uuid === HjUuid.V1_WRITE) {
       // 0xFF02 只写不收（原版不订阅，ade.java:38/147-149）；设备若误发通知直接忽略
+      return;
+    }
+    // 逍遥模式 0x2100/0x2102/0x2103 是读写通道，原版不订阅它们的通知（adu/adl 只用 onCharacteristicWrite）；
+    // 若设备主动推送，字节流也不是 V1 0x67 帧，绝不能喂给 decoder（Issue #40）
+    if (uuid === XyUuid.Z_RAW || uuid === XyUuid.V_CFG || uuid === XyUuid.W_MAP2) {
       return;
     }
     const frames: Array<HjFrame> = this.decoder.feed(value);
@@ -1476,7 +1510,7 @@ export class HjBleCentral {
       }
       this.handleCharacteristicChange(result);
     } catch (e) {
-      AppLog.warn('ble', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`);
+      AppLog.warn('ble', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`, e);
       this.emitError(`读取失败(${char.characteristicUuid})`);
     }
   }
@@ -1547,12 +1581,12 @@ export class HjBleCentral {
   }
 
   /** 设置触摸板模式（仅 V1 有该命令） */
-  async setPadType(type: number): Promise<void> {
+  async setPadType(type: number): Promise<boolean> {
     if (this.gen === HjProtoGen.V2) {
       this.emitError('V2 设备协议内无「触摸板模式」命令（0xFFF0 服务未定义），该设置不可用');
-      return;
+      return false;
     }
-    await this.writeFrame(HjFrameBuilder.setPadType(type));
+    return await this.writeFrame(HjFrameBuilder.setPadType(type));
   }
 
   /** 请求设备内 PUBG 键位槽（仅 V1 有该命令） */

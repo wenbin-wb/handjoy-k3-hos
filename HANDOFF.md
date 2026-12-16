@@ -2,7 +2,7 @@
 
 > 本仓库是「HandJoy K3 键鼠 → 鸿蒙端工具」的完整工程与文档。
 > 目标：在一台**能连真机**的电脑上继续完成「逍遥模式写入」的真机验证与编辑器开发。
-> 最后更新：2026-12-15（Issue #1–#17 修复轮：静态对齐 + 自检/构建 + **K3 真机回归完成**；第二轮 #18–#40 未处理；详见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)）
+> 最后更新：2026-12-15（第一轮 #1–#17 已合并 main 并完成 K3 真机回归；第二轮 #18–#40 已关闭 35/40，剩余 #17/#33/#39 架构拆分与 #13/#36 总览，见 [docs/18-second-round-report.md](docs/18-second-round-report.md)）
 
 ---
 
@@ -46,7 +46,7 @@ devecocli build
 devecocli run --device <真机序列号>     # devecocli device list 查看
 ```
 
-> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）。
+> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）；本地签名材料可参考 `build-profile.local.json5.example`（示例不含真实口令）。
 > 若 `devecocli build` 报签名相关错误，先执行上面第 2 步。
 >
 > 生成签名后该文件会被本地修改。想让 `git status` 保持干净，可执行：

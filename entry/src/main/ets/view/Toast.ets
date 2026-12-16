@@ -25,6 +25,6 @@ export function showToast(ui: UIContext, msg: string, duration?: number): void {
     });
   } catch (e) {
     const err: BusinessError = e as BusinessError;
-    AppLog.warn('ui', `showToast 失败（${err.code}）：${msg}`);
+    AppLog.warn('ui', `showToast 失败（${err.code}）：${msg}`, e);
   }
 }

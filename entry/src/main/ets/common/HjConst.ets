@@ -6,7 +6,6 @@
 /** GATT UUID（统一大写 128 位形式，便于大小写无关比较） */
 export class HjUuid {
   /** 电池服务（标准 0x180F）/ 电量特征值（0x2A19）：原版只读，不开通知（d.java:433-436，仅订阅 FF01/FF04 或 FFF3） */
-  static readonly BATT_SERVICE: string = '0000180F-0000-1000-8000-00805F9B34FB';
   static readonly BATT_LEVEL: string = '00002A19-0000-1000-8000-00805F9B34FB';
 
   /**
@@ -16,7 +15,6 @@ export class HjUuid {
    * - 0xFF04 = 高速通知：ade.java:37 `this.e`，:51-57 收到后送入帧解码，:90-94 开通知。
    * 早先把 0xFF04 当写通道、0xFF02 当通知，正好与安卓相反（Issue #1）。
    */
-  static readonly V1_SERVICE: string = '0000FF00-0000-1000-8000-00805F9B34FB';
   /** 0xFF01 数据通知（notify） */
   static readonly V1_DATA: string = '0000FF01-0000-1000-8000-00805F9B34FB';
   /** 0xFF02 写通道（write）；旧名 V1_FAST 语义有误，仅为兼容保留 */
@@ -33,7 +31,6 @@ export class HjUuid {
    * 订阅规则按型号策略区分：K3/D3 系（adh/adj，type 3/6）只订阅 0xFFF3（adi.java:60-64、adh.java:16-19）；
    * Tmax/Xmax 系（adk/adn，type 4/8）只订阅 0xFFF2（adn.java:48-51、adk.java:5）；0xFFF2 从不被写入。
    */
-  static readonly V2_SERVICE: string = '0000FFF0-0000-1000-8000-00805F9B34FB';
   static readonly V2_KEYMOTION: string = '0000FFF2-0000-1000-8000-00805F9B34FB';
   static readonly V2_DATA: string = '0000FFF3-0000-1000-8000-00805F9B34FB';
   static readonly V2_FWINFO: string = '0000FFF5-0000-1000-8000-00805F9B34FB';
@@ -43,7 +40,6 @@ export class HjUuid {
   static readonly V2_SERIAL: string = '0000FFFC-0000-1000-8000-00805F9B34FB';
 
   /** 自研 Chip559 OAD（固件升级） */
-  static readonly C559_OAD_SERVICE: string = 'F000FFD0-0451-4000-B000-000000000000';
 }
 
 /** 0x67 帧命令字（设备 -> App；App -> 设备的方向在注释中标注） */

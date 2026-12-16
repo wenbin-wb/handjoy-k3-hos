@@ -3,6 +3,9 @@
  */
 export class AppConst {
   static readonly APP_VERSION: string = '2.2.2';
+  /** 统一 toast 默认时长（#32：1500/1600/2000 → 2000；长文案用 TOAST_LONG_MS） */
+  static readonly TOAST_DEFAULT_MS: number = 2000;
+  static readonly TOAST_LONG_MS: number = 2600;
   static readonly APP_NAME: string = 'HandJoy 键鼠助手';
   static readonly BUNDLE: string = 'com.zhiwan.handjoykit';
 

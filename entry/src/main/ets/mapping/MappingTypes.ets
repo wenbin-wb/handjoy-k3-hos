@@ -32,6 +32,11 @@ export class MappingConst {
   /** 「type=11 扫射键按 r 画圆」哨兵（同上 :386-391） */
   static readonly END_X_FIRE_CIRCLE: number = -100;
   /**
+   * 吃鸡视角（type13）合法哨兵：`LocalMUtman:195-204` 会写 `endX=-2`（只影响原版画布外观，
+   * 编码分支不读）。预设导入必须放行，不能按坐标越界拒绝（Issue #40）。
+   */
+  static readonly END_X_VIEW_SENTINEL: number = -2;
+  /**
    * `endX/endY` 缺省值：Gson 反序列化缺字段给 0（`EventAttribute` 的 int 字段默认值），
    * **不是**编辑器哨兵 -101（-101 是编辑器保存单点控件时主动写的值）。
    * PresetCodec 与 XyPresetBridge 两处统一按 0 处理。

@@ -125,7 +125,7 @@
 | 2 | **USB 调试激活链路** | `WaitingPresenter:145-153`、`ConnectingActivity:434-444`、`tutorial*` 全套 | 依赖 USB Accessory + ADB 授权 + `Settings.Secure adb_enabled` + `getprop persist.security.adbinput`；鸿蒙 NEXT 无这些 API/属性 |
 | 3 | 厂商 ROM 设置页跳转 | `miui.intent.action.APP_PERM_EDITOR`、`com.miui.powerkeeper`、`com.iqoo.powersaving`、`android.settings.*` | 鸿蒙设备上不存在这些组件 |
 | 4 | 读取应用信息（UsageStats） | `z1/aaf.java:62-73`、`z1/ahd.java:46-54` | 鸿蒙无 UsageStatsManager；改为显式手动流程 |
-| 5 | 固件升级（OAD） | `FwListActivity` / `FwSelectActivity` / `docs/08` | 高危不可逆：原实现无回读校验、无断点续传、进度 ≥99% 时错误按成功处理。本仓**只读不写** |
+| 5 | 固件升级（OAD） | `FwListActivity` / `FwSelectActivity` / `docs/08` | 高危暂缓（不可逆风险）：原实现无回读校验、无断点续传、进度 ≥99% 时错误按成功处理；BLE 链路可行，缺的是回读校验与断点续传。本仓**只读不写** |
 | 6 | 登录 / 账号 / 云同步 | `LoginActivity`、`UserInfoActivity`、`oss` 上传 | 云端服务 + 账号体系；且连接/映射全链路**不校验登录态**（`ConnectQuestionActivity:313-318` 反而移除登录菜单） |
 | 7 | 游戏大厅 / 虚拟引擎 / 录屏启动 | `MainActivity`、`LoadingActivity`、VirtualApp | 依赖双开虚拟引擎与 MediaProjection，鸿蒙无对应能力 |
 | 8 | 按键宏录制 | `DragViewMacroContainer`、`MacroManagerUtman`、`CaptureService` | 录制依赖触摸采集；且宏库数据（`macro_touch.d`）与云端均不可得（用户本轮明确「宏功能可以暂时不做」） |
@@ -177,7 +177,7 @@
 | 重连阈值 | 150 秒窗口内 ≥3 次 | 2 秒间隔 × 3 次 | 鸿蒙无「系统配对态」语义，按可观测信号折中 |
 | 失败原因文案 | 6 个内部 action → 同一句「连接失败」 | 按错误码细分 6 类可读文案 | 鸿蒙可观测的错误码更细；原版 UI 层面并不分类 |
 | 首启教学浮层 | `DragGuideView`（**死代码**） | 未做 | 原版从未实例化 |
-| 待机键（问号键） | `dragv_config_doc_desc_standby_key` | 未做 | 可选功能：放占位键后按键即绑定；本仓未接 |
+| 待机键（问号键） | `dragv_config_doc_desc_standby_key` | 未做 | 可选功能：待机键用于键盘待机/省电场景；本仓未接该功能键，不等同于「按键即绑定」 |
 | 组合键（`shiftkey`） | `DragViewConfigKeyUnite` | 未做 | **逍遥模式不支持**：`acd.java` 编码完全不读 `shiftkey`，`acj.b()` 的逍遥分支也无该项 |
 
 ---

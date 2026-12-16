@@ -80,6 +80,10 @@ export struct SaveDataPanel {
                   .fontSize(11)
                   .fontColor($r('app.color.editor_text_danger'))
                   .padding({ left: 8, right: 8 })
+                  // #26：删除存档按钮至少 44vp 触控热区，降低误触
+                  .constraintSize({ minWidth: $r('app.float.touch_min'), minHeight: $r('app.float.touch_min') })
+                  .textAlign(TextAlign.Center)
+                  .accessibilityText('删除存档 ' + meta.name)
                   .onClick(() => {
                     this.onDelete(meta.name);
                   })

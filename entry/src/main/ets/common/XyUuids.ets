@@ -9,7 +9,7 @@
  *   g.o=0x2000 服务；g.p=0x2001 模式触发（原版仅 abt.d()→adl.d(0) 写字节 0，setAutoMode 用；
  *     **回读不写 0x2001，也不用于选槽/写槽位**：abt.java:82-86、mvp/presenter/a.java:289-292、adl.java:110-112）；
  *   g.q=0x2002 回读A/降级块通道；g.r=0x2003 回读M/降级块通道；g.s=0x2004；g.t=0x2005 降级块通道；
- *   g.u=0x2006 剩余空间（agh.java:15 用 FORMAT_SINT16（=34）读取，2 字节有符号小端）；
+ *   g.u=0x2006 剩余空间（agh.java:15 用 getIntValue(34, 0) 即 FORMAT_UINT16 读取，2 字节无符号小端；2026-12-15 真机复测 108 字节剩余空间）；
  *   g.v=0x2102 **主写入通道 + 回读A**；g.w=0x2103 回读M；
  *   g.x=0x2010 当前压枪档；g.y=0x2011 **写尾包 + 压枪参数**（仅 V2 且型号 type∈{3,6} 可写）；
  *   g.z=0x2100 **宏/原始写入**。
@@ -114,9 +114,6 @@ export class XyConst {
    */
   static readonly CONNECT_SETTLE_MS: number = 1400;
   static readonly NOTIFY_SETTLE_MS: number = 1000;
-  /** 历史遗留：原「向 0x2001 写槽位号后等待再读」的等待。原版回读并不写 0x2001（abt.java:82-86 → adl.e(1)/(2) 直接读），
-   *  本常量已无调用，仅为避免外部引用断裂而保留；新代码不要使用 */
-  static readonly READ_SLOT_SETTLE_MS: number = 300;
   /** 原版判定回读数据有效的最小长度（z1/abt.java:80：length > 10） */
   static readonly MIN_READ_BYTES: number = 11;
 }

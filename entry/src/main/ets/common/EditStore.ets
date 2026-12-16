@@ -61,6 +61,8 @@ class EditStoreConst {
   static readonly TAG: string = 'biz';
   /** 路径分隔符 */
   static readonly SEP: string = '/';
+  /** 异常退出/隐藏时的自动存档名（不出现在用户存档列表；Issue #20 对齐安卓 AutoSaved） */
+  static readonly AUTO_NAME: string = '__auto__';
 }
 
 // ═══════════════════════════════════════════════════════════════ 落盘 DTO（JSON 形状）
@@ -302,7 +304,7 @@ export class EditStore {
     try {
       names = fs.listFileSync(EditStore.dirPath);
     } catch (e) {
-      AppLog.warn(EditStoreConst.TAG, `列出映射目录失败：${EditStore.errText(e)}`);
+      AppLog.warn(EditStoreConst.TAG, `列出映射目录失败：${EditStore.errText(e)}`, e);
       return out;
     }
     for (let i = 0; i < names.length; i++) {
@@ -311,6 +313,9 @@ export class EditStore {
         continue;
       }
       const name: string = fileName.substring(0, fileName.length - EditStoreConst.SUFFIX.length);
+      if (name === EditStoreConst.AUTO_NAME) {
+        continue; // 自动存档不进入用户列表（在「更多 → 恢复自动存档」里单独入口，Issue #20）
+      }
       const m: EditMapping | null = EditStore.load(name);
       if (m === null) {
         continue; // load 内部已记日志
@@ -355,7 +360,7 @@ export class EditStore {
     try {
       text = EditStore.toJsonText(name, m);
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `序列化映射失败（${name}）：${EditStore.errText(e)}`);
+      AppLog.error(EditStoreConst.TAG, `序列化映射失败（${name}）：${EditStore.errText(e)}`, e);
       return false;
     }
     const target: string = EditStore.pathFor(name);
@@ -378,6 +383,21 @@ export class EditStore {
   }
 
   /** 读取一份映射；文件不存在 / 名字非法 / 格式或版本不对 → null（并记日志） */
+  /** 写自动存档（异常退出/隐藏时；Issue #20）。不进入 list()，只供 EditorPage 恢复。 */
+  static saveAuto(m: EditMapping): boolean {
+    return EditStore.save(EditStoreConst.AUTO_NAME, m);
+  }
+
+  /** 读取自动存档；没有/损坏返回 null（不抛异常） */
+  static loadAuto(): EditMapping | null {
+    return EditStore.load(EditStoreConst.AUTO_NAME);
+  }
+
+  /** 删除自动存档（用户恢复/显式保存后调用） */
+  static clearAuto(): boolean {
+    return EditStore.remove(EditStoreConst.AUTO_NAME);
+  }
+
   static load(name: string): EditMapping | null {
     if (!EditStore.isValidName(name)) {
       AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝读取：「${name}」`);
@@ -396,7 +416,7 @@ export class EditStore {
       }
       text = fs.readTextSync(path);
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `读取映射失败（${name}）：${EditStore.errText(e)}`);
+      AppLog.error(EditStoreConst.TAG, `读取映射失败（${name}）：${EditStore.errText(e)}`, e);
       return null;
     }
     const m: EditMapping | null = EditStore.fromJsonText(text);
@@ -425,7 +445,7 @@ export class EditStore {
       AppLog.info(EditStoreConst.TAG, `映射已删除：${name}`);
       return true;
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `删除映射失败（${name}）：${EditStore.errText(e)}`);
+      AppLog.error(EditStoreConst.TAG, `删除映射失败（${name}）：${EditStore.errText(e)}`, e);
       return false;
     }
   }
@@ -486,7 +506,7 @@ export class EditStore {
       }
       root = parsed as EditFileJson;
     } catch (e) {
-      AppLog.warn(EditStoreConst.TAG, `映射文件 JSON 解析失败：${EditStore.errText(e)}`);
+      AppLog.warn(EditStoreConst.TAG, `映射文件 JSON 解析失败：${EditStore.errText(e)}`, e);
       return null;
     }
     if (root === null) {
@@ -825,7 +845,7 @@ export class EditStore {
       return true;
     } catch (e) {
       AppLog.error(EditStoreConst.TAG,
-        `创建映射目录失败（${EditStore.dirPath}）：${EditStore.errText(e)}`);
+        `创建映射目录失败（${EditStore.dirPath}）：${EditStore.errText(e)}`, e);
       return false;
     }
   }
@@ -841,7 +861,7 @@ export class EditStore {
       return true;
     } catch (e) {
       // 某些文件系统 rename 不覆盖已有文件：先删目标再改名（非原子但可用）
-      AppLog.warn(EditStoreConst.TAG, `改名失败，尝试先删后改名：${EditStore.errText(e)}`);
+      AppLog.warn(EditStoreConst.TAG, `改名失败，尝试先删后改名：${EditStore.errText(e)}`, e);
     }
     try {
       if (fs.accessSync(to)) {
@@ -850,7 +870,7 @@ export class EditStore {
       fs.renameSync(from, to);
       return true;
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `改名仍失败：${EditStore.errText(e)}`);
+      AppLog.error(EditStoreConst.TAG, `改名仍失败：${EditStore.errText(e)}`, e);
       return false;
     }
   }
@@ -863,14 +883,14 @@ export class EditStore {
       fs.writeSync(fd, text);
       return true;
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `写文件失败（${path}）：${EditStore.errText(e)}`);
+      AppLog.error(EditStoreConst.TAG, `写文件失败（${path}）：${EditStore.errText(e)}`, e);
       return false;
     } finally {
       if (fd >= 0) {
         try {
           fs.closeSync(fd);
         } catch (e2) {
-          AppLog.warn(EditStoreConst.TAG, `关闭文件失败（${path}）：${EditStore.errText(e2)}`);
+          AppLog.warn(EditStoreConst.TAG, `关闭文件失败（${path}）：${EditStore.errText(e2)}`, e2);
         }
       }
     }
@@ -882,7 +902,7 @@ export class EditStore {
         fs.unlinkSync(path);
       }
     } catch (e) {
-      AppLog.warn(EditStoreConst.TAG, `清理临时文件失败（${path}）：${EditStore.errText(e)}`);
+      AppLog.warn(EditStoreConst.TAG, `清理临时文件失败（${path}）：${EditStore.errText(e)}`, e);
     }
   }
 

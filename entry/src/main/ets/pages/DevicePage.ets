@@ -3,6 +3,7 @@
  * 规范：NavDestination 页面；设置项按设备能力矩阵置灰并给出原因，不做「看起来能用其实不支持」的假按钮。
  */
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import { AppConst } from '../common/AppConst';
 import { HjProtoGen } from '../ble/HjBleCentral';
 import { HjConnectType, HjPadType } from '../common/HjConst';
 import { XyConst } from '../common/XyUuids';
@@ -28,8 +29,6 @@ export struct DevicePage {
   @State capturedKeys: Array<number> = [];
 
   /** 压枪配置（0x2010 当前档 / 0x2011 四组力度）——当前编辑的组号与值 */
-  @State recoilEditSlot: number = 1;
-  @State recoilEditValue: number = 0;
   /** 压枪力度取值范围（原版 dialog_gunconfig_setting 的 seekbar max=100） */
   private static readonly RECOIL_MIN: number = 0;
   private static readonly RECOIL_MAX: number = 100;
@@ -38,20 +37,29 @@ export struct DevicePage {
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
 
-  /** 压枪力度编辑弹窗（原版 dialog_gunconfig_setting：一个数值 + 滑动条 0..100） */
-  private recoilDialog: CustomDialogController = new CustomDialogController({
-    builder: RecoilEditDialog({
-      slot: this.recoilEditSlot,
-      value: this.recoilEditValue,
-      min: DevicePage.RECOIL_MIN,
-      max: DevicePage.RECOIL_MAX,
-      onSave: (slot: number, v: number): void => {
-        this.saveRecoil(slot, v);
-      }
-    }),
-    autoCancel: true,
-    alignment: DialogAlignment.Center
-  });
+  /**
+   * 压枪力度编辑弹窗（原版 dialog_gunconfig_setting：一个数值 + 滑动条 0..100）。
+   * #38：CustomDialogController 构造期会静态捕获 slot/value，若只建一次，第 2–4 组会永远编辑/覆写第 1 组；
+   * 因此每次点开都按最新参数重建 controller。
+   */
+  private recoilDialog: CustomDialogController | undefined = undefined;
+
+  private openRecoilDialog(slot: number, value: number): void {
+    this.recoilDialog = new CustomDialogController({
+      builder: RecoilEditDialog({
+        slot: slot,
+        value: value,
+        min: DevicePage.RECOIL_MIN,
+        max: DevicePage.RECOIL_MAX,
+        onSave: (s: number, v: number): void => {
+          this.saveRecoil(s, v);
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center
+    });
+    this.recoilDialog.open();
+  }
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -59,7 +67,7 @@ export struct DevicePage {
       this.snap = s;
     };
     this.listener.onError = (msg: string): void => {
-      showToast(this.getUIContext(), msg, 2000);
+      showToast(this.getUIContext(), msg, AppConst.TOAST_DEFAULT_MS);
     };
     this.listener.onInput = (): void => {
     };
@@ -147,20 +155,20 @@ export struct DevicePage {
         title: `写入键位槽 ${this.targetSlot}`,
         message: `将把 ${this.cjzcNames(this.capturedKeys)} 写入设备槽位 ${this.targetSlot}（覆盖原值）。是否继续？`,
         primaryButton: {
-          value: '取消',
-          action: (): void => {
-          }
-        },
-        secondaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doWriteKeymap();
           }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
         }
       });
     } catch (e) {
-      AppLog.warn('ui', '键位槽写入确认失败');
+      AppLog.warn('ui', '键位槽写入确认失败', e);
     }
   }
 
@@ -188,6 +196,7 @@ export struct DevicePage {
       PageContainer({ tier: this.tier }) {
         this.basicCard()
         this.infoCard()
+        this.xyHelpCard()
         this.actionCard()
         this.recoilCard()
         this.settingCard()
@@ -247,6 +256,68 @@ export struct DevicePage {
     }
   }
 
+  /** 逍遥模式与 A/M 空间说明（#29）：对齐安卓 a_m_question 三段 + Win+Alt+1/2 快捷键 */
+  @Builder
+  xyHelpCard(): void {
+    SectionCard({ title: '逍遥模式与 A/M 空间' }) {
+      Row() {
+        Column({ space: 3 }) {
+          Text('A 空间（写入/读取）')
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+          Text('快捷键：Win+Alt+1')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Column({ space: 3 }) {
+          Text('M 空间（仅读取）')
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+          Text('快捷键：Win+Alt+2')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('?')
+          .fontSize(16)
+          .fontColor($r('app.color.brand'))
+          .width($r('app.float.touch_min'))
+          .height($r('app.float.touch_min'))
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.showXyHelp();
+          })
+          .accessibilityText('查看逍遥模式与 A/M 说明')
+      }
+      .width('100%')
+    }
+  }
+
+  private showXyHelp(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '逍遥模式与 A/M 空间',
+        message: '* 逍遥模式是什么？\n' +
+          '把映射数据直接存储在外设芯片中，延迟更低、响应更快；保存后可不启动 App 直接游戏。\n\n' +
+          '* A 和 M 是什么？\n' +
+          '外设的两个存储空间，每个空间可保存一条映射配置；数据配置完成后无需启动大厅也可正常游戏。\n\n' +
+          '* 如何保存配置到外设？\n' +
+          '本应用：首页 → 连接键盘 → 键位设置 → 更多 → 保存到外设（写入 A 空间）。\n' +
+          '快捷键：Win+Alt+1（A 空间）/ Win+Alt+2（M 空间）；本版本仅支持写入 A 空间，M 空间只读。',
+        primaryButton: {
+          value: '知道了',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', 'A/M 说明弹窗失败', e);
+    }
+  }
+
   @Builder
   actionCard(): void {
     SectionCard({ title: '操作' }) {
@@ -256,9 +327,9 @@ export struct DevicePage {
             title: '刷新设备信息',
             desc: '重新读一次设备信息',
             isEnabled: this.snap.connected,
-            onTap: (): void => {
-              this.session.refreshInfo();
-              showToast(this.getUIContext(), '已发送查询命令', 2000);
+            onTap: async (): Promise<void> => {
+              await this.session.refreshInfo();
+              showToast(this.getUIContext(), '设备信息查询已发送', AppConst.TOAST_DEFAULT_MS);
             }
           })
             .layoutWeight(1)
@@ -363,16 +434,15 @@ export struct DevicePage {
               .backgroundColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
               .onClick(() => {
                 if (!this.canSetRecoil()) {
-                  showToast(this.getUIContext(), `压枪配置不可用：${this.recoilUnavailableReason()}`, 2000);
+                  showToast(this.getUIContext(), `压枪配置不可用：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
                 if (!this.recoilReady()) {
-                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', 2000);
+                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
-                this.recoilEditSlot = idx + 1;
-                this.recoilEditValue = v;
-                this.recoilDialog.open();
+                // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
+                this.openRecoilDialog(idx + 1, v);
               })
               .accessibilityText(`第 ${idx + 1} 组压枪力度 ${v}`)
             }, (v: number, idx: number) => `recoil-${idx}-${v}`)
@@ -466,11 +536,11 @@ export struct DevicePage {
   /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
   private async saveRecoil(slot: number, value: number): Promise<void> {
     if (!this.canSetRecoil()) {
-      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, 2000);
+      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
       return;
     }
     if (!this.recoilReady()) {
-      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', 2000);
+      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     const cur: Array<number> = this.recoilValues();
@@ -485,9 +555,9 @@ export struct DevicePage {
     }
     const rc: number = await this.session.writeRecoilConfig(payload);
     if (rc === XyConst.ERR_OK) {
-      showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, 2000);
+      showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, AppConst.TOAST_DEFAULT_MS);
     } else {
-      showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, 2000);
+      showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
     }
   }
 
@@ -515,9 +585,9 @@ export struct DevicePage {
               .backgroundColor($r('app.color.btn_secondary_bg'))
               .fontColor($r('app.color.text_primary'))
               .enabled(this.canSetPadType())
-              .onClick(() => {
-                this.session.setPadType(HjPadType.ABSOLUTE);
-                showToast(this.getUIContext(), '已下发：触摸板=绝对', 2000);
+              .onClick(async () => {
+                const ok: boolean = await this.session.setPadType(HjPadType.ABSOLUTE);
+                showToast(this.getUIContext(), ok ? '触摸板=绝对 已生效' : '触摸板=绝对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为绝对模式')
             Button('相对')
@@ -526,9 +596,9 @@ export struct DevicePage {
               .backgroundColor($r('app.color.btn_secondary_bg'))
               .fontColor($r('app.color.text_primary'))
               .enabled(this.canSetPadType())
-              .onClick(() => {
-                this.session.setPadType(HjPadType.RELATIVE);
-                showToast(this.getUIContext(), '已下发：触摸板=相对', 2000);
+              .onClick(async () => {
+                const ok: boolean = await this.session.setPadType(HjPadType.RELATIVE);
+                showToast(this.getUIContext(), ok ? '触摸板=相对 已生效' : '触摸板=相对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为相对模式')
           }
@@ -699,9 +769,9 @@ export struct DevicePage {
   private async switchHid(): Promise<void> {
     const ok: boolean = await this.session.setConnectType(HjConnectType.HID);
     if (ok) {
-      showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', 2000);
+      showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', AppConst.TOAST_DEFAULT_MS);
     } else {
-      showToast(this.getUIContext(), '切换失败，请查看页面提示或重试', 2000);
+      showToast(this.getUIContext(), '切换失败，请查看页面提示或重试', AppConst.TOAST_DEFAULT_MS);
     }
   }
 }

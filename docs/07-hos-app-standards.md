@@ -80,7 +80,7 @@ entry/src/main/ets/
 
 | 项 | 实现 |
 |---|---|
-| 颜色令牌 | `resources/base/element/color.json`（浅色）+ `resources/dark/element/color.json`（深色），页面全部 `$r('app.color.*')` |
+| 颜色令牌 | `resources/base/element/color.json`（浅色）+ `resources/dark/element/color.json`（深色），页面颜色已令牌化（代码级硬编码 `#` 已清零；`Color.White/Color.Black` 仅用于语义白/黑） |
 | 尺寸令牌 | `resources/base/element/float.json`（圆角/间距/字号/触控最小尺寸 `touch_min=44vp`） |
 | 国际化 | `resources/base`（英文兜底）、`zh_CN`、`en_US` 三套 `string.json`（10 个框架级 key 全命中）；`AppScope` 应用名也做了 zh_CN/en_US；页面说明类文案仍为中文（见 §4 取舍说明） |
 | 深浅色切换 | 设置页三选一（跟随系统/浅色/深色），写 `SettingsStore` 并在启动时 `setColorMode` |
@@ -89,7 +89,7 @@ entry/src/main/ets/
 > 已知取舍与覆盖范围（如实说明）：
 > 1. **已资源化**：应用名、页面标题（`nav_*`）、隐私声明全文、权限用途说明、设置项标签等「框架级 UI」；
 > 2. **仍为中文**：各卡片内的说明文案、协议术语（「摇杆」「帧 cmd=」）、诊断输出——这些属技术内容，翻译反而降低可读性，且英文用户极少；
-> 3. 当前 `$r('app.string.*')` 引用 key 在 base / zh_CN / en_US 三套资源中**完整覆盖**（可用脚本核对），不存在缺失 key 的运行时回退风险。
+> 3. 当前 `$r('app.string.*')` 引用 key 在 base / zh_CN / en_US 三套资源中**完整覆盖**（可用脚本核对），不存在缺失 key 的运行时回退风险；**仅统计被引用的 12 处 app.string.*（10 个 key）**，页面说明类文案仍为中文（#35 更正）。
 >
 > 后续若要完整双语，需把 pages 内的说明文案迁到资源（工作量约半天），已列入待办。
 
@@ -156,3 +156,9 @@ entry/src/main/ets/
 | `ContainerReader`（API 26 组件级断点） | 现有页面级断点已满足需求；组件级断点适合复杂自适应组件，后续做「输入可视化」重布局时可引入。 |
 | 原子化服务/卡片 | 本工具属长时连接型应用，不适合原子化投递。 |
 | 2in1 `inputEventClient` 注入预研 | 需 `ohos.permission.CONTROL_DEVICE` 与 ACL 授权，个人开发者无法获取；仅在文档中记录，不实现。 |
+
+
+### 异常日志约定（#31）
+
+- `AppLog.warn/info/error/debug(tag, text, err?)` 第三参传异常对象：主日志自动带 `code`/`message`，`stack` 写入同 tag 的 DEBUG 行（仅本地缓冲，不打印到 hilog）。
+- `catch` 块必须记录异常对象；只有清理阶段的二次异常/返回默认值的纯探测允许注释后忽略，且不得吞掉业务失败。

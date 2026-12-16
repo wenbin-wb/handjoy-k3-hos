@@ -19,6 +19,8 @@ export default class EntryAbility extends UIAbility {
     SettingsStore.init(this.context);
     HjSession.get().init();
     KeepAlive.init(this.context);
+    // #28：冷启动读取保活偏好，否则关掉保活在重启后失效（原仅设置页调用 setEnabled）
+    KeepAlive.setEnabled(SettingsStore.getKeepAlive());
     EditStore.init(this.context.filesDir);
     // 颜色模式跟随系统（用户可在设置页强制浅色/深色）
     const mode: number = SettingsStore.getColorMode();
@@ -31,7 +33,7 @@ export default class EntryAbility extends UIAbility {
         this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
       }
     } catch (err) {
-      AppLog.warn('ui', '设置颜色模式失败');
+      AppLog.warn('ui', '设置颜色模式失败', err);
     }
     HjSession.get().autoReconnect = SettingsStore.getAutoReconnect();
     // 开发者选项：布局档位覆盖（-1 表示跟随窗口）

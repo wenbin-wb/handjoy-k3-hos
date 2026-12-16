@@ -215,7 +215,7 @@ export class HjSession {
         try {
           this.listeners[i].onEvent(ev);
         } catch (e) {
-          AppLog.warn('ui', '输入事件回调异常');
+          AppLog.warn('ui', '输入事件回调异常', e);
         }
       }
     };
@@ -247,7 +247,7 @@ export class HjSession {
         try {
           this.listeners[i].onXiaoyao(st);
         } catch (e) {
-          AppLog.warn('ui', '逍遥状态回调异常');
+          AppLog.warn('ui', '逍遥状态回调异常', e);
         }
       }
       this.emitState();
@@ -284,7 +284,7 @@ export class HjSession {
       try {
         this.listeners[i].onState(snap);
       } catch (e) {
-        AppLog.warn('ui', '状态回调异常');
+        AppLog.warn('ui', '状态回调异常', e);
       }
     }
   }
@@ -477,8 +477,8 @@ export class HjSession {
     return ok;
   }
 
-  async setPadType(type: number): Promise<void> {
-    await this.ble.setPadType(type);
+  async setPadType(type: number): Promise<boolean> {
+    return await this.ble.setPadType(type);
   }
 
   async requestKeymap(slot: number): Promise<void> {
@@ -509,6 +509,11 @@ export class HjSession {
 
   async readDeviceMap(slot: number): Promise<Uint8Array> {
     return await this.ble.readXiaoyaoMap(slot);
+  }
+
+  /** 最近一次回读映射的错误码：0 成功；-1 空/不足；-2 超时；-96 异常（Issue #21 区分“空”与“读失败”） */
+  getLastMapReadError(): number {
+    return this.ble.getLastMapReadError();
   }
 
   /**

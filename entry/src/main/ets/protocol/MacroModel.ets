@@ -58,10 +58,6 @@ export const MACRO_TYPE_SLIDE: number = 102;
 /**
  * `MacroKeyBean.MACRO_KEY_LIMIT` = 5（`MacroKeyBean.java:5`）。
  * ⚠ 不确定：该常量在反编译源码里**只有定义、没有任何引用点**（全量 grep 仅命中 `MacroKeyBean.java:5`），
- * 因此无法从源码证明「单宏动作数上限 5」是一条真实约束。这里只把它导出给 UI 侧做输入限制参考，
- * `MacroCodec.validate()` **不**据此报错（真正的硬上限来自 250 字节）。
- */
-export const MACRO_ACTION_LIMIT_HINT: number = 5;
 
 /** 设备端宏槽位数上限（`acv.java:262` 的 `arrayList2.size() < 5`） */
 export const MACRO_SLOT_MAX: number = 5;

@@ -22,10 +22,6 @@ export class KeepAlive {
     KeepAlive.enabled = v;
   }
 
-  static isRunning(): boolean {
-    return KeepAlive.running;
-  }
-
   /** 开始长时任务（幂等） */
   static async start(): Promise<void> {
     if (KeepAlive.running || !KeepAlive.enabled) {
@@ -53,7 +49,7 @@ export class KeepAlive {
       AppLog.info('biz', '已申请蓝牙长时任务，后台连接保活生效');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.warn('biz', `长时任务申请失败（不影响使用）：${err.code}`);
+      AppLog.warn('biz', `长时任务申请失败（不影响使用）：${err.code}`, e);
     }
   }
 
@@ -72,7 +68,7 @@ export class KeepAlive {
       AppLog.info('biz', '已结束蓝牙长时任务');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      AppLog.warn('biz', `结束长时任务失败：${err.code}`);
+      AppLog.warn('biz', `结束长时任务失败：${err.code}`, e);
     }
   }
 }
