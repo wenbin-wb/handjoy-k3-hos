@@ -57,9 +57,11 @@ export struct EditorMacroPanel {
   callbacks: EditorMacroPanelCallbacks = new EditorMacroPanelCallbacks();
 
   private selMacro(): MacroDef | null {
-    for (let i = 0; i < this.macros.length; i++) {
-      if (this.macros[i].macroId === this.selMacroId) {
-        return this.macros[i];
+    const macros: Array<MacroDef> = this.macros; // 循环外取 @Prop，避免循环内状态读取（lint）
+    const id: number = this.selMacroId;
+    for (let i = 0; i < macros.length; i++) {
+      if (macros[i].macroId === id) {
+        return macros[i];
       }
     }
     return null;

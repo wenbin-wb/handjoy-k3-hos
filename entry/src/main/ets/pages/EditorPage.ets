@@ -2171,6 +2171,7 @@ export struct EditorPage {
     if (plans.length === 0) {
       return '';
     }
+    let fail: string = '';
     for (let i = 0; i < plans.length; i++) {
       const p: MacroWritePlan = plans[i];
       if (p.bytes.length === 0 || p.bytes.length > MacroCodec.MAX_BYTES) {
@@ -2183,12 +2184,16 @@ export struct EditorPage {
       if (rc !== 0) {
         const bad: string = `映射已写入，但按键宏「${p.macro.name}」写入失败` +
           `（槽位 ${p.slot}，返回码 ${rc}：${XyConst.describeError(rc)}）`;
-        this.status = bad;
         AppLog.warn('xy', bad);
         showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
-        return bad;
+        fail = bad; // 循环外再写 @State（lint: 循环内避免状态写入）
+        break;
       }
       AppLog.info('xy', `按键宏「${p.macro.name}」已写入 0x2100 槽位 ${p.slot}（${p.bytes.length} 字节）`);
+    }
+    if (fail.length > 0) {
+      this.status = fail;
+      return fail;
     }
     return '';
   }
