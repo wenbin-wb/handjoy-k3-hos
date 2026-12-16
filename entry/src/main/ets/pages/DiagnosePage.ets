@@ -304,8 +304,8 @@ export struct DiagnosePage {
       subtitle: `${this.macroItems.filter((i: MacroTestItem) => i.pass).length}/${this.macroItems.length}`
     }) {
       Column({ space: 3 }) {
-        // #4：本仓无宏库/宏动作编辑，这里只验证编码器；明确提示避免用户以为可以下发宏
-        Text('仅编码器自检；本版不下发宏（宏库与宏动作编辑未接入，已有宏映射原样保留）。')
+        // 宏已接入：宏库 / 动作编辑 / 按键绑定 / 保存到键盘后写 0x2100；这里仍跑宏编码自检
+        Text('宏编码自检；按键宏已支持宏库、动作编辑与按键绑定，保存到键盘成功后随映射写入键盘（0x2100）。')
           .fontSize(10)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')

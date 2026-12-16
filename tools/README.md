@@ -40,6 +40,21 @@ re/ios/dump/            iOS 提取的 Info.plist / ObjC 符号 / 字符串等
 re/ios/ghidra/          iOS Mach-O 反编译工程或导出伪代码
 ```
 
+## iOS 参考产物（可选，对照交互/文案用）
+
+iOS 包是编译后的 Mach-O，无法像 Android 一样一键得到可读源码；用下面的脚本做可复现的符号 / 字符串 / 本地化 / nib 清单提取：
+
+```bash
+bash tools/dump-ios.sh          # 解包 -> re/ios/payload，提取 -> re/ios/dump
+bash tools/dump-ios.sh --dry-run
+```
+
+产物：`re/ios/payload/Payload/ultraman1.app/`、`re/ios/dump/{Info.plist.txt,strings.txt,objc-classes.txt,otool-ov.txt,lproj/,nib-classes.txt}`。
+> **平台**：`otool -ov`、`objc-classes.txt`（461 个 App 类）、`Info.plist.txt`（plutil）仅 macOS 有；Linux/Windows 只能拿到 `strings.txt`、`lproj/`、`nib-classes.txt`（GNU nm 不解析 Mach-O）。`objc-classes.txt` 从 `otool -ov` 的 `__objc_classlist` 段取，不再用 nm（nm 只有导入系统的 U 符号）。
+需要我时可用 Ghidra 打开主二进制做伪代码（输出放 `re/ios/ghidra/`，脚本不下载 Ghidra）。
+注意：iOS 与鸿蒙同样**没有系统全局悬浮窗**，交互流程（相册截图对齐、编辑器内宏、一键应用、玩家文案）可参考 iOS；
+协议 UUID/命令与 Android 同源，iOS 对照审查见 `docs/24-ios-parity-audit.md`（docs/22 有 round4 记录）。
+
 ## 工具版本与手动获取
 
 脚本默认下载这两个版本（与产出本仓基线时的版本一致，避免行号漂移）：
@@ -69,7 +84,7 @@ JADX_VERSION=1.5.0 bash tools/decompile.sh
 ## 反编译完成后的校验
 
 ```bash
-# 1) 文档里引用到的源码/资源是否都在 re/ 下（CI 门禁用，退出码 0 = 通过）
+# 1) 文档里引用到的源码/资源是否都在 re/ 下（本地校验，退出码 0 = 通过；当前 CI 只跑 catalog 校验）
 python tools/collect-audit-refs.py
 
 # 2) 额外校验 `file.java:123` 的行号是否落在文件行数内

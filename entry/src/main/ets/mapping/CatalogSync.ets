@@ -214,13 +214,14 @@ export class CatalogSync {
   // ------------------------------------------------------------ 同步主流程
 
   /**
-   * 手动检查更新：按源顺序尝试，单源失败/超时立即下一源；全部失败 → ok=false（调用方显示离线用内置库）。
+   * 手动检查更新：按源顺序尝试，单源失败/超时立即下一源；全部失败 → ok=false，
+   * message 带最后一次失败原因（调用方结合缓存情况显示「继续使用已缓存/内置」）。
    * 校验通过才写缓存；已有旧缓存时校验失败的远端不会覆盖它。
    */
   static async sync(filesDir: string, customUrl: string = ''): Promise<CatalogSyncResult> {
     const out: CatalogSyncResult = new CatalogSyncResult();
     if (filesDir === undefined || filesDir === null || filesDir.trim().length === 0) {
-      out.message = '离线使用内置库（没有可用的缓存目录）';
+      out.message = '没有可用的缓存目录';
       return out;
     }
     const root: string = CatalogSync.cachedDir(filesDir);
@@ -385,7 +386,9 @@ export class CatalogSync {
     }
 
     out.ok = false;
-    out.message = '离线使用内置库';
+    // UI 要区分「断网 / 域名不可达 / 数据校验失败 / 写缓存失败」：把最后一次源的原因透出去
+    // （旧文案固定「离线使用内置库」，页面又合并着在线缓存，会误报）。
+    out.message = lastError.length > 0 ? lastError : '所有在线源均不可用';
     AppLog.warn(SyncConst.TAG,
       `在线目录同步失败，继续用本地缓存/内置库：${lastError.length > 0 ? lastError : '所有源均不可用'}`);
     return out;

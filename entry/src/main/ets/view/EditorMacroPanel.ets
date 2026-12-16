@@ -59,6 +59,8 @@ export struct EditorMacroPanel {
   @Prop insetTop: number = 0;
   @Prop insetRight: number = 0;
   @Prop insetBottom: number = 0;
+  /** 专业模式：技术词（0x2100 / acv / aby / 按下帧）只在专业模式显示 */
+  @Prop developerMode: boolean = false;
   callbacks: EditorMacroPanelCallbacks = new EditorMacroPanelCallbacks();
 
   private selMacro(): MacroDef | null {
@@ -125,7 +127,7 @@ export struct EditorMacroPanel {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       TextInput({ text: `${value}` })
         .type(InputType.Number)
-        .height(34)
+        .height($r('app.float.touch_min'))
         .fontSize(12)
         .layoutWeight(1)
         .fontColor($r('app.color.editor_text_primary'))
@@ -147,7 +149,7 @@ export struct EditorMacroPanel {
       }
     }
     .width('100%')
-    .height(38)
+    .height($r('app.float.touch_min'))
   }
 
   /** 单个动作卡片 */
@@ -201,7 +203,9 @@ export struct EditorMacroPanel {
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.editor_text_primary'))
-        Text('单次/循环执行 · 点击/滑动动作 · 绑定按键后随「保存到键盘」写 0x2100')
+        Text(this.developerMode
+          ? '单次/循环执行 · 点击/滑动动作 · 绑定按键后随「保存到键盘」写 0x2100'
+          : '单次/循环执行 · 点击/滑动动作 · 绑定按键后随「保存到键盘」一起写入')
           .fontSize(11)
           .fontColor($r('app.color.editor_text_hint'))
           .layoutWeight(1)
@@ -234,7 +238,9 @@ export struct EditorMacroPanel {
           .padding({ left: 12, right: 12, top: 4, bottom: 4 })
       }
       if (this.captureMacroId !== 0) {
-        Text('等待按键：请在键盘上按一下要绑定的按键（只认按下帧）；点右侧「取消捕获」可退出')
+        Text(this.developerMode
+          ? '等待按键：请在键盘上按一下要绑定的按键（只认按下帧）；点右侧「取消捕获」可退出'
+          : '等待按键：请在键盘上按一下要绑定的按键；点右侧「取消捕获」可退出')
           .fontSize(12)
           .fontColor($r('app.color.editor_highlight'))
           .width('100%')
@@ -265,7 +271,9 @@ export struct EditorMacroPanel {
           }
           .width('100%')
 
-          Text('按键宏最多支持 5 个（acv.java:262）；只有绑定到按键且动作数 > 0 的宏才会下发。')
+          Text(this.developerMode
+            ? '按键宏最多支持 5 个（acv.java:262）；只有绑定到按键且动作数 > 0 的宏才会下发。'
+            : '按键宏最多支持 5 个；只有绑定到按键且添加了动作的宏才会写入键盘。')
             .fontSize(10)
             .fontColor($r('app.color.editor_text_hint'))
             .width('100%')
@@ -373,7 +381,7 @@ export struct EditorMacroPanel {
                     .fontSize(12)
                     .fontColor($r('app.color.editor_text_soft'))
                   TextInput({ text: this.sel().name, placeholder: '宏名称' })
-                    .height(38)
+                    .height($r('app.float.touch_min'))
                     .fontSize(13)
                     .layoutWeight(1)
                     .fontColor($r('app.color.editor_text_primary'))
@@ -421,7 +429,9 @@ export struct EditorMacroPanel {
                       this.callbacks.onRunMode(this.selMacroId, MACRO_RUN_LOOP);
                     }
                   })
-                  Text('仅存本地元数据；aby 编码不读 runMode，不进 0x2100')
+                  Text(this.developerMode
+                    ? '仅存本地元数据；aby 编码不读 runMode，不进 0x2100'
+                    : '仅在手机上保存，不作为宏动作写入键盘')
                     .fontSize(10)
                     .fontColor($r('app.color.editor_text_hint'))
                     .layoutWeight(1)
@@ -521,16 +531,22 @@ export struct EditorMacroPanel {
                 }
                 .width('100%')
 
-                // 说明文案（iOS 原文 + Android 依据）
-                Text('· 点击：持续时间=按下后多久抬起（MacroClickView「持续时间(毫秒)」；源码默认 15ms）。\n' +
-                  '· 滑动分为按下、移动、抬起三个过程：按下点停顿时间→按下后移动前；中间移动时间→滑动总时长；' +
-                  '抬起点停顿时间→移动结束后多久抬起（MacroSlideView 原文）。\n' +
-                  '· 与上一动作时间间隔(毫秒)=动作前延时（MacroClickView/MacroSlideView「与上一动作时间间隔」）。\n' +
-                  '· 时间写入按 15ms 一档量化：ms/15 向 0 截断（<15ms 写 0，≥3840ms 会回绕并被校验拦下）。\n' +
-                  '· 坐标是 5760×3240 设计坐标（aby 原样用 getOriginStartX/Y，不按屏幕换算）。\n' +
-                  '· 最多 5 个宏槽（acv.java:262）；同一宏被两个按键引用会占两个槽、按键指向最后一个槽（原版行为）。\n' +
-                  '· iOS「终止键」：Android KeyBean.MacroAttribute.stopKeyCode 只有字段、全仓无读取/编码路径，' +
-                  '本版不实现、不入字节。')
+                // 说明文案（iOS 原文 + Android 依据）；技术依据只在专业模式展示
+                Text(this.developerMode
+                  ? '· 点击：持续时间=按下后多久抬起（MacroClickView「持续时间(毫秒)」；源码默认 15ms）。\n' +
+                    '· 滑动分为按下、移动、抬起三个过程：按下点停顿时间→按下后移动前；中间移动时间→滑动总时长；' +
+                    '抬起点停顿时间→移动结束后多久抬起（MacroSlideView 原文）。\n' +
+                    '· 与上一动作时间间隔(毫秒)=动作前延时（MacroClickView/MacroSlideView「与上一动作时间间隔」）。\n' +
+                    '· 时间写入按 15ms 一档量化：ms/15 向 0 截断（<15ms 写 0，≥3840ms 会回绕并被校验拦下）。\n' +
+                    '· 坐标是 5760×3240 设计坐标（aby 原样用 getOriginStartX/Y，不按屏幕换算）。\n' +
+                    '· 最多 5 个宏槽（acv.java:262）；同一宏被两个按键引用会占两个槽、按键指向最后一个槽（原版行为）。\n' +
+                    '· iOS「终止键」：Android KeyBean.MacroAttribute.stopKeyCode 只有字段、全仓无读取/编码路径，' +
+                    '本版不实现、不入字节。'
+                  : '· 点击：按下后多久抬起（默认 15 毫秒）。\n' +
+                    '· 滑动：按下 → 移动 → 抬起，可分别设置停顿与时长。\n' +
+                    '· 与上一动作时间间隔：执行这个动作前先等待多久。\n' +
+                    '· 时间按 15 毫秒一档；坐标用 5760×3240 设计坐标。\n' +
+                    '· 最多 5 个按键宏；同一宏被两个按键引用会各占一个位置。')
                   .fontSize(10)
                   .fontColor($r('app.color.editor_text_hint'))
                   .width('100%')

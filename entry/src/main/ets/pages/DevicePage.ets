@@ -347,7 +347,8 @@ export struct DevicePage {
       '键盘里可以保存两套键位：配置 1（常用 / 自动）和配置 2（备用 / 手动），' +
       '游戏中按 Win+Alt+1 / 2 随时切换。\n\n' +
       '* 怎么把方案写进键盘？\n' +
-      '首页 → 选游戏 / 换方案 → 一键写入键盘；或在编辑器「更多 → 保存到外设」选择配置 1 / 配置 2。\n' +
+      '首页 → 选游戏 / 换方案 → 直接写入键盘（推荐）；或在编辑器「更多」菜单里选' +
+      '「保存到键盘 · 配置 1（常用 / 自动）」或「配置 2（备用 / 手动）」。\n' +
       '写入后可以脱离 App 使用，无需保持 App 在前台。\n\n' +
       '* 会互相覆盖吗？\n' +
       '写入配置 1 只覆盖配置 1 原来的内容，写入配置 2 只覆盖配置 2，不会影响另一套。';
@@ -475,11 +476,11 @@ export struct DevicePage {
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
         } else {
-          // #82-3：「配置 1–4」切换（复用原 4 组力度控件）——点选后作为当前编辑/复制目标
+          // #82-3：「压枪档 1–4」切换（复用原 4 组力度控件）——点选后作为当前编辑/复制目标
           Row({ space: 10 }) {
             ForEach(this.recoilValues(), (v: number, idx: number) => {
               Column({ space: 4 }) {
-                Text(`配置 ${idx + 1}`)
+                Text(`压枪档 ${idx + 1}`)
                   .fontSize(10)
                   .fontColor($r('app.color.text_tertiary'))
                 Text(this.recoilReady() ? `${v}` : '--')
@@ -515,7 +516,7 @@ export struct DevicePage {
                 // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
                 this.openRecoilDialog(idx + 1, v);
               })
-              .accessibilityText(`配置 ${idx + 1} 压枪力度 ${this.recoilReady() ? v : '未读取'}${this.recoilEditIdx === idx ? '，正在编辑' : ''}`)
+              .accessibilityText(`压枪档 ${idx + 1} 压枪力度 ${this.recoilReady() ? v : '未读取'}${this.recoilEditIdx === idx ? '，正在编辑' : ''}`)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
             }, (v: number, idx: number) => `recoil-${idx}-${v}`)
           }
@@ -529,7 +530,7 @@ export struct DevicePage {
             .lineHeight(16)
 
           Row({ space: 10 }) {
-            Text(`正在编辑：配置 ${this.recoilEditIdx + 1}`)
+            Text(`正在编辑：压枪档 ${this.recoilEditIdx + 1}`)
               .fontSize(10)
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
@@ -548,7 +549,7 @@ export struct DevicePage {
           .width('100%')
 
           // 从外设 4 组存档复制一组到「当前编辑配置」：整包写回 0x2011（目标组=源组力度），需确认
-          Text(`复制键盘里的存档到当前配置（配置 ${this.recoilEditIdx + 1}）：`)
+          Text(`复制键盘里的存档到当前压枪档（压枪档 ${this.recoilEditIdx + 1}）：`)
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
@@ -565,7 +566,7 @@ export struct DevicePage {
                 .onClick(() => {
                   this.confirmCopyRecoil(idx);
                 })
-                .accessibilityText(`复制键盘存档 ${idx + 1} 到当前配置`)
+                .accessibilityText(`复制键盘存档 ${idx + 1} 到当前压枪档`)
             }, (v: number, idx: number) => `copy-recoil-${idx}-${v}`)
           }
           .width('100%')
@@ -579,7 +580,7 @@ export struct DevicePage {
           .width('100%')
 
           if (this.recoilBusy) {
-            Text('正在写入压枪配置…')
+            Text('正在写入压枪档…')
               .fontSize(10)
               .fontColor($r('app.color.warning'))
               .width('100%')
@@ -721,9 +722,9 @@ export struct DevicePage {
     const vals: Array<number> = this.recoilValues();
     try {
       this.getUIContext().showAlertDialog({
-        title: '复制键盘存档到当前配置',
-        message: `将把键盘存档 ${sourceIdx + 1} 的力度（${vals[sourceIdx]}）复制到配置 ${target + 1}` +
-          `（当前 ${vals[target]}），会覆盖配置 ${target + 1} 当前力度并写回键盘。是否继续？`,
+        title: '复制键盘存档到当前压枪档',
+        message: `将把键盘存档 ${sourceIdx + 1} 的力度（${vals[sourceIdx]}）复制到压枪档 ${target + 1}` +
+          `（当前 ${vals[target]}），会覆盖压枪档 ${target + 1} 当前力度并写回键盘。是否继续？`,
         primaryButton: {
           value: '复制并写入',
           fontColor: $r('app.color.danger'),
@@ -770,7 +771,7 @@ export struct DevicePage {
       const rc: number = await this.session.writeRecoilConfig(payload);
       if (rc === XyConst.ERR_OK) {
         showToast(this.getUIContext(),
-          `已复制键盘存档 ${sourceIdx + 1} 到当前配置（配置 ${target + 1}）`, AppConst.TOAST_DEFAULT_MS);
+          `已复制键盘存档 ${sourceIdx + 1} 到当前压枪档（压枪档 ${target + 1}）`, AppConst.TOAST_DEFAULT_MS);
       } else {
         showToast(this.getUIContext(), `复制键盘存档失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
       }

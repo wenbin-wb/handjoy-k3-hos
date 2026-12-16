@@ -2,7 +2,7 @@
 
 > 本仓库是「HandJoy K3 键鼠 → 鸿蒙端工具」的完整工程与文档。
 > 目标：在一台**能连真机**的电脑上继续完成「逍遥模式写入」的真机验证与编辑器开发。
-> 最后更新：2026-12-16（第四轮 #49–#78 修复中；第一/二/三轮已修复并真机回归；第二轮报告的数字与声明已按 #77 在 [docs/18](docs/18-second-round-report.md) 文末「第四轮勘误」订正；第四轮清单位于 Lead 的 docs/22）
+> 最后更新：2026-12-16（第六轮整体审查；第五轮 #83/#84/#86 与第四轮 #48–#82 已合入 main 并关闭；第一/二/三轮已修复并真机回归；第二轮报告的数字与声明已按 #77 在 [docs/18](docs/18-second-round-report.md) 文末「第四轮勘误」订正；第四轮清单位于 Lead 的 docs/22）
 
 ---
 
@@ -199,7 +199,8 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 
 > **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（当时 协议 100、逍遥 80、预置桥接 54、
 > 宏 55、编辑器 62、预置 33）与 225B 回读夹具逐字节回归；`devecocli build` 成功、`check lint` 0 error、`check arkts` 0 error。
-> **2026-12-16 第四轮（#49–#78）**：自检现为 协议 102 / 逍遥 90 / 桥接 54 / 宏 79 / 编辑 87 / 预置 65（诊断页预置 34+11=45）；`check lint` 0 error / 9 warning；`check arkts` 0 error / 65 文件 / 22 warning（声明型提示）；本轮明细见 Lead 的 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
+> **2026-12-16 第四轮（#48–#82）**：自检 协议 102 / 逍遥 90 / 桥接 54 / 宏 79 / 编辑 87 / 预置 34；`check lint` 0 error / 10 warning；`check arkts` 0 error / 58 文件 / 21 warning；明细见 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
+> **2026-12-16 第五轮（#83–#86）**：预置 34→65（CatalogModel 27 + CatalogSync 4）、内置预置库 37（16 预置/8 游戏）、`check lint` 0 error / 9 warning、`check arkts` 0 error / 65 文件 / 22 warning；新增 catalog/、HelpPage、SafeArea 等，明细见 `docs/23-fifth-round-report.md`；iOS 对照见 `docs/24-ios-parity-audit.md`。
 > **本轮没有真机/模拟器**——以下真机项仍须按原顺序验证。逐项说明见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)。
 > 关键待真机回归：V1 写通道/通知、V2 按型号通知（K3 仅 FFF3，Tmax/Xmax 仅 FFF2）、写入超时与重试、K3 压枪写入、
 > 退后台切 HID/回前台恢复 CONFIG、编辑器 dirty（返回/切换数据确认）、截图透明度与比例提示、保存成功引导的「去设备测试」往返。
@@ -235,7 +236,7 @@ Issue #1–#17 静态对齐修复轮（构建/自检通过，真机未复测）�
 - ArkUI 大坑（已两次踩到，**写面板必看**）：`@Builder` 参数按值传递，状态变化后不刷新；
   需要刷新的必须用 `@Component + @Prop`（见 `view/EditorWidgets.ets` 的 SegBtn/DirKeyCell 与 `view/Widgets.ets` 注释）。
   面板读嵌套对象字段的方法必须手动读 `renderTick` 建依赖，否则不重算。
-- 2026-12-16 第四轮后 lint warning 9 条（`Widgets` 5、`EditorWidgets` 2、`EditorToolbar` 1、`PageContainer` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）；`check arkts` 0 error / 21 条权限声明 warning。
+- 2026-12-16 第四轮后 lint warning 9 条（`Widgets` 5、`EditorWidgets` 2、`EditorToolbar` 1、`EditorMacroPanel` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）；`check arkts` 0 error / 65 文件 / 22 条声明型 warning。
 
 ---
 ## 7. 代码地图（改代码从这里进）
@@ -259,7 +260,9 @@ entry/src/main/ets/
 │   ├── InputPage.ets         # 设备测试（对照 HjDevTestActivity，进出切配置模式）
 │   ├── PresetPage.ets        # 预置浏览与导入导出
 │   ├── DiagnosePage.ets      # 全部自检 + 日志（入口在设置页高级选项，仅专业模式）
+│   ├── HelpPage.ets          # 使用必看 / 快捷键速查（第五轮 #86）
 │   └── SettingsPage.ets      # 主题/保活/开发者选项
+│   └── (mapping/) CatalogModel.ets / CatalogSync.ets  # 静态游戏库 + 在线同步（#84）
 │   （MappingPage 已删除：自创的读写工作台，功能并入编辑器，见 docs/13 §11.7）
 ├── view/                     # 公共 UI：Widgets / Toast / PageContainer / EditorWidgets / Dialogs / EditorOverlays
 ├── editor/                   # 编辑器纯逻辑表（EditorConfigTable）

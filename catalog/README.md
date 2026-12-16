@@ -198,9 +198,9 @@ catalog/
 python3 tools/validate-catalog.py
 
 # 从安卓 .d 重新生成 rawfile + catalog（需要本机 re/ 反编译产物）
-python3 tools/build-catalog.py --touchdata re/apk/assets/touchdata
+python3 tools/build-catalog.py --touchdata re/android/apk/assets/touchdata
 # 只比对：不写文件，检查现有产物是否与 .d 生成结果一致
-python3 tools/build-catalog.py --touchdata re/apk/assets/touchdata --check
+python3 tools/build-catalog.py --touchdata re/android/apk/assets/touchdata --check
 ```
 
 `tools/validate-catalog.py` 检查：schemaVersion、必填/类型、id 与包名唯一、`defaultPresetId ∈ presetIds`、

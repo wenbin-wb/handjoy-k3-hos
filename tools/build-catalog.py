@@ -19,7 +19,7 @@
 （每组 16:9 与 18:9 各一份；lx12 原始 .d 也正好只有这两份）。
 
 用法：
-  python3 tools/build-catalog.py --touchdata /path/to/re/apk/assets/touchdata
+  python3 tools/build-catalog.py --touchdata /path/to/re/android/apk/assets/touchdata
   python3 tools/build-catalog.py --touchdata ... --date 2026-12-16
   python3 tools/build-catalog.py --check      # 只校验现有 rawfile/catalog 与 .d 是否一致（不写）
 """
@@ -349,13 +349,26 @@ def write(path: str, text: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--touchdata", default=os.path.join(REPO, "re/apk/assets/touchdata"),
-                    help="安卓 touchdata 目录（含 <package>/default.d）；默认 re/apk/assets/touchdata")
-    ap.add_argument("--date", default=datetime.date.today().isoformat())
+    ap.add_argument("--touchdata", default=os.path.join(REPO, "re/android/apk/assets/touchdata"),
+                    help="安卓 touchdata 目录（含 <package>/default.d）；默认 re/android/apk/assets/touchdata")
+    ap.add_argument("--date", default=None,
+                    help="更新日期（写入 updatedAt/版本号）；默认：--check 时沿用现有 catalog/index.json 的 updatedAt，否则取今天")
     ap.add_argument("--check", action="store_true", help="只比对现有产物与 .d 生成结果，不写文件")
     args = ap.parse_args()
 
-    built = build(args.touchdata, args.date)
+    date = args.date
+    if date is None:
+        # --check 跨天时会因 updatedAt=今天 而误报不一致：沿用现有 index.json 的日期（无需 --date）。
+        if args.check:
+            try:
+                with open(os.path.join(CATALOG, "index.json"), encoding="utf-8") as f:
+                    date = json.load(f).get("updatedAt")
+            except Exception:
+                date = None
+        if not date:
+            date = datetime.date.today().isoformat()
+
+    built = build(args.touchdata, date)
 
     outputs = {
         RAW_GAMES: built["games_text"],

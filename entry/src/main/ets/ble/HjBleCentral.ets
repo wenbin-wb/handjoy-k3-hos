@@ -62,6 +62,12 @@ export class XyStatus {
   lastReadHex: string = '';
 }
 
+/** 一次 GATT 读的结果：字节 + **本次**读错误码（不依赖共享的 lastReadErrorCode，避免 await 后被下一次读改写） */
+class HjReadResult {
+  bytes: Uint8Array = new Uint8Array(0);
+  errorCode: number = XyConst.ERR_OK;
+}
+
 /** 回调集合（用类承载空实现，避免 ArkTS 对象字面量的类型歧义） */
 export class HjBleHooks {
   onScan: (items: Array<HjScanItem>) => void = () => {
@@ -69,6 +75,14 @@ export class HjBleHooks {
   onStateChange: (text: string) => void = () => {
   };
   onConnected: (gen: HjProtoGen) => void = () => {
+  };
+  /**
+   * 连接初始化「真正完成」（runInitSequence + probeXiaoyao 全部成功，且代际仍有效）。
+   * onConnected 只表示服务发现完成/协议代际确定；自动重连计数必须等到这里才能清零，
+   * 否则初始化超时/ watchdog 走到 onConnectFailed 时计数被提前清零 → 超过 3 次上限仍无限重连。
+   * seq = 当前连接代际（用于丢弃旧连接的迟到回调）。
+   */
+  onInitDone: (seq: number) => void = () => {
   };
   onDisconnected: () => void = () => {
   };
@@ -801,6 +815,8 @@ export class HjBleCentral {
       if (seq !== this.connSeq) {
         return;
       }
+      // 初始化真正完成（探测逍遥模式之后）才通知会话层：此时才允许清零自动重连计数
+      this.hooks.onInitDone(seq);
       this.clearInitTimer();
     } catch (e) {
       if (seq !== this.connSeq) {
@@ -1268,38 +1284,57 @@ export class HjBleCentral {
 
   /** 读特征值（串行队列 + 5s 超时；失败/超时返回空数组，调用方按原语义判定） */
   private async readBytes(char: ble.BLECharacteristic | undefined): Promise<Uint8Array> {
+    const res: HjReadResult = await this.readBytesEx(char);
+    return res.bytes;
+  }
+
+  /**
+   * 同 readBytes，但把**本次**读的错误码随结果返回（低危 L1）：
+   * await 之后调用方不再读共享的 lastReadErrorCode —— 队列里下一次读可能已经先一步改写它。
+   */
+  private async readBytesEx(char: ble.BLECharacteristic | undefined): Promise<HjReadResult> {
+    const out: HjReadResult = new HjReadResult();
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt === undefined || char === undefined) {
       // #53/#75④：早退也必须给错误码，否则会沿用上一次的 -2/-96（或 0 被误当成功空）
       this.lastReadErrorCode = XyConst.ERR_NO_CHANNEL;
-      return new Uint8Array(0);
+      out.errorCode = XyConst.ERR_NO_CHANNEL;
+      return out;
     }
     const epoch: number = this.connSeq;
-    return await this.enqueueGatt((): Promise<Uint8Array> => {
+    return await this.enqueueGatt((): Promise<HjReadResult> => {
       if (epoch !== this.connSeq) {
         this.lastReadErrorCode = XyConst.ERR_NO_CHANNEL;
-        return Promise.resolve(new Uint8Array(0));
+        const stale: HjReadResult = new HjReadResult();
+        stale.errorCode = XyConst.ERR_NO_CHANNEL;
+        return Promise.resolve(stale);
       }
       return this.doReadBytes(gatt, char);
     });
   }
 
-  private async doReadBytes(gatt: ble.GattClientDevice, char: ble.BLECharacteristic): Promise<Uint8Array> {
+  private async doReadBytes(gatt: ble.GattClientDevice, char: ble.BLECharacteristic): Promise<HjReadResult> {
+    const out: HjReadResult = new HjReadResult();
     try {
       const r: ble.BLECharacteristic | undefined = await this.withTimeout<ble.BLECharacteristic | undefined>(
         gatt.readCharacteristicValue(char), HjBleCentral.GATT_TIMEOUT_MS, undefined);
       if (r === undefined) {
         this.lastReadErrorCode = XyConst.ERR_TIMEOUT;
+        out.errorCode = XyConst.ERR_TIMEOUT;
         AppLog.warn('xy', `读 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
-        return new Uint8Array(0);
+        return out;
       }
       this.lastReadErrorCode = XyConst.ERR_OK;
-      return new Uint8Array(r.characteristicValue);
+      out.errorCode = XyConst.ERR_OK;
+      out.bytes = new Uint8Array(r.characteristicValue);
+      return out;
     } catch (e) {
       // #53：保留真实 BusinessError.code（如 2900099/2900011），不折叠成 -96
-      this.lastReadErrorCode = HjBleCentral.errorCodeOf(e);
-      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${this.lastReadErrorCode}`, e);
-      return new Uint8Array(0);
+      const code: number = HjBleCentral.errorCodeOf(e);
+      this.lastReadErrorCode = code;
+      out.errorCode = code;
+      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${code}`, e);
+      return out;
     }
   }
 
@@ -1527,7 +1562,16 @@ export class HjBleCentral {
     const ch: ble.BLECharacteristic | undefined =
       slot === XyConst.SLOT_M ? (this.xyMap2Char !== undefined ? this.xyMap2Char : this.xyR)
         : (this.xyCfgChar !== undefined ? this.xyCfgChar : this.xyQ);
-    const bytes: Uint8Array = await this.readBytes(ch);
+    const epoch: number = this.connSeq;
+    const res: HjReadResult = await this.readBytesEx(ch);
+    if (epoch !== this.connSeq) {
+      // L1：读在途时发生 cleanup/重连 → 结果属于旧代际。绝不写新连接的 xyStatus / 触发 onXiaoyao；
+      // 让旧调用方看到错误码（而不是把迟到空结果当成「空间为空」）。
+      this.lastMapReadError = res.errorCode !== XyConst.ERR_OK ? res.errorCode : XyConst.ERR_NO_CHANNEL;
+      AppLog.info('xy', `回读槽位 ${slot} 的结果已过期（连接代际变化），丢弃`);
+      return empty;
+    }
+    const bytes: Uint8Array = res.bytes;
     this.xyStatus.lastReadSlot = slot;
     this.xyStatus.lastReadHex = HjFrameBuilder.toHex(bytes);
     this.hooks.onXiaoyao(this.xyStatus);
@@ -1535,7 +1579,7 @@ export class HjBleCentral {
       // #53（对齐 abt.java:80 的 length<=10 视作无数据）：
       // - GATT 读失败（lastReadErrorCode != 0）→ lastMapReadError = 真实错误码（-2/-4/2900xxx）
       // - GATT 读成功但 0..10 字节 → 视为「空间为空/无数据」的**成功**态：lastMapReadError = 0，返回空
-      const readCode: number = this.lastReadErrorCode;
+      const readCode: number = res.errorCode;
       this.lastMapReadError = readCode;
       if (readCode === XyConst.ERR_OK) {
         AppLog.info('xy', `回读槽位 ${slot}：读取成功但仅 ${bytes.length} 字节（≤` +

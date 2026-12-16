@@ -27,6 +27,7 @@ export struct HelpPage {
       PageContainer({ tier: this.tier }) {
         this.overviewCard()
         this.switchCard()
+        this.k3PairCard()
         this.playCard()
         this.shortcutCard()
         this.troubleshootCard()
@@ -70,10 +71,30 @@ export struct HelpPage {
   }
 
   @Builder
+  k3PairCard(): void {
+    SectionCard({ title: '首次连接 K3（4 步）' }) {
+      Column({ space: 8 }) {
+        this.stepRow('1', 'K3 开机：短按蓝牙键开机，指示灯亮起。')
+        this.stepRow('2', 'K3 进入配对状态：长按蓝牙键（或按说明书操作），直到指示灯快闪。')
+        this.stepRow('3', '连接键盘鼠标：按说明书把键盘、鼠标（或 USB 接收器）接到 K3 上。')
+        this.stepRow('4', '连接 K3：手机打开蓝牙，回到首页点「扫描设备」，在列表里选 K3 连接。')
+        Text('步骤名称取自 iOS 版「连接引导」原文（1.K3开机 / 2.K3进入配对状态 / 3.连接键盘鼠标 / 4.连接K3），' +
+          '具体按键以随机器说明书为准。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .lineHeight(16)
+          .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
   playCard(): void {
     SectionCard({ title: '② 配置写入后，直接开玩' }) {
       Column({ space: 6 }) {
-        Text('在「选游戏 / 换方案」或编辑器里把配置写入 K3 后，直接切回桌面打开游戏即可。')
+        Text('在「选游戏 / 换方案」里选中配置后点「直接写入键盘（推荐）」，或在编辑器点' +
+          '「更多 → 保存到键盘」把配置写入 K3 后，直接切回桌面打开游戏即可。')
           .fontSize(13)
           .fontColor($r('app.color.text_primary'))
           .width('100%')
@@ -133,7 +154,8 @@ export struct HelpPage {
       Column({ space: 8 }) {
         this.stepRow('1', '检查 K3 物理开关是否拨在安卓 / 通用端。')
         this.stepRow('2', '打开「按键测试」，按一下键盘或动一下鼠标，确认硬件有反应。')
-        this.stepRow('3', '回首页重新连接键盘；或到编辑器「更多 → 保存到外设」重新写入配置；必要时用「更多 → 恢复默认」恢复默认键位。')
+        this.stepRow('3', '回首页重新连接键盘；或到编辑器点「更多 → 保存到键盘 · 配置 1（常用 / 自动）」重新写入配置；' +
+          '必要时用「更多 → 恢复默认」恢复默认键位。')
       }
       .width('100%')
     }

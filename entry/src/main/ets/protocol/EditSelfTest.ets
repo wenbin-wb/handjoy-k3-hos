@@ -47,7 +47,7 @@ const SCREEN_MIN: number = 1080;
 const PREFIX_3_16_9: string = '3/16:9/官方预设/';
 
 /**
- * #51：三个出厂 18:9 样本（`re/apktool/assets/touchdata` 下 `com.tencent.ig`、`com.pubg.krmobile`、
+ * #51：三个出厂 18:9 样本（`re/android/apktool/assets/touchdata` 下 `com.tencent.ig`、`com.pubg.krmobile`、
  * `com.tencent.tmgp.pubgmhd` 的 `default.d` 第 3 行 `3/18:9/...`）内容**逐字节相同**（三份 md5 一致），
  * 这里内嵌一份并在自检里按 3 个来源各跑一次「导入 → validate → encode」。
  * 关键点：第 12 个控件 `"x":5952` 超出 5760 但 ≤5% 历史容差（`MappingConst.COORD_TOLERANCE_RATIO`）。
@@ -920,6 +920,25 @@ export function runEditSelfTest(): Array<EditTestItem> {
   check(items, '#72 两次 rename 失败：回滚后旧档仍是 old、无 .bak 残留', 'false|old|false',
     `${okB}|${fsB.get('/t/y.json')}|${fsB.has('/t/y.json.bak')}`,
     !okB && fsB.get('/t/y.json') === 'old' && !fsB.has('/t/y.json.bak'));
+
+  // ══════════════ 20. #72 回归：自动存档 saveAuto 不能被用户保留名校验拒绝 ══════════════
+  // saveAuto() = ensureDir + saveAutoTransaction(...)；这里直接验证纯核心（不碰文件系统）。
+  const autoMap: EditMapping = EditCodec.blank();
+  let autoTarget: string = '';
+  let autoText: string = '';
+  const autoOk: boolean = EditStore.saveAutoTransaction(autoMap, 23456,
+    (t: string, text: string): boolean => {
+      autoTarget = t;
+      autoText = text;
+      return true;
+    });
+  expect(items, '#72 回归：自动存档 __auto__ 可成功写入，updatedAt 正常提交、文件名正确',
+    'true|23456|true|true',
+    `${autoOk}|${autoMap.updatedAt}|${autoText.indexOf('"name":"__auto__"') >= 0}|` +
+      `${autoTarget.endsWith('__auto__.json')}`);
+  const autoReject: boolean = EditStore.saveVia('__auto__', EditCodec.blank(),
+    (t: string, text: string): boolean => true);
+  expect(items, '#72 回归：用户保存路径 saveVia 仍拒绝保留名 __auto__', 'false', `${autoReject}`);
 
   return items;
 }

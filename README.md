@@ -28,9 +28,11 @@
 | 连接方式 BLE ↔ HID 切换 | ✅ | K3 恢复可用键盘的关键操作 |
 | 设备侧设置（触摸板模式 / 键位槽读写） | ✅ 按型号 | K3 支持键位槽**读取 + 录制写入**；不支持触摸板模式；不支持项置灰并说明原因 |
 | 实时输入测试（键盘高亮 / 鼠标 / 摇杆 / 触摸板 / 事件流 / 原始帧 / 演示数据） | ✅ | 无硬件可用「演示数据」按钮验证解析链路 |
-| 映射预置（5 个出厂预设，解析 / 校验 / 导入 / 导出 `.d`） | ✅ | 与原版配置格式互通 |
+| 映射预置（16 份出厂预置 / 8 款游戏，解析 / 校验 / 导入 / 导出 `.d`） | ✅ | 与原版配置格式互通；内置 games.json 静态游戏库（8 游戏/28 安卓包名）+ `catalog/` 仓库与手动在线同步（超时/ETag/校验后写缓存/离线兜底）；`PresetPage` 分组搜索、一键写入键盘 |
+| 使用必看 / 快捷键速查 / 新手引导 | ✅ | `pages/HelpPage.ets` + Index/Settings 入口；编辑器 3 步对齐引导卡、显眼导入截图、使用帮助浮层 |
+| 横屏异形屏避让 | ✅ 静态 | `editor/EditorSafeArea.ets` + `view/SafeArea.ets`（AvoidArea CUTOUT/SYSTEM/NAVIGATION_INDICATOR，px→vp，画布全屏不内缩）；真机横屏截图待验 |
 | 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（见 `docs/archive/08-firmware-oad.md`），写入需真机联调后才开放 |
-| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 102 + 预置解析 34 + 内置预设库 11（诊断页预置合计 45）+ 逍遥编码 90 + 预置桥接 54 + 宏 55 + 编辑器 87 项；日志可复制或导出文件（#66/#67 后默认不含原始帧，导出已脱敏） |
+| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 102 + 预置 65（解析 34 + 目录 27 + 同步 4）+ 内置预设库 37（诊断页预置合计 102）+ 逍遥编码 90 + 预置桥接 54 + 宏 79 + 编辑器 87 项；日志可复制或导出文件（#66/#67 后默认不含原始帧，导出已脱敏） |
 | 深浅色 / 中英双语 / 手机-平板自适应（2in1 暂未声明，见 #46） | ✅ | 断点三档 + 资源令牌 |
 | 首启隐私声明 / **运行时权限申请** / 权限最小化 / 后台保活 | ✅ | 未授权时扫描置灰并引导申请；蓝牙长时任务可开关 |
 | 键鼠映射注入 / 宏执行 | ❌ | 平台限制，见 docs/04 |
@@ -80,6 +82,14 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 | [docs/17-fix-round-report.md](docs/17-fix-round-report.md) | **Issue #1–#17 修复轮报告**：逐项修复内容、Java 依据、自检/构建验证、225B 回读夹具回归与真机待验清单 |
 | [docs/13-interaction-redesign.md](docs/13-interaction-redesign.md) | **编辑器 1:1 复刻全记录**：四轮复核、面板控件实证、已知偏差速查、过程截图索引 |
 | [docs/12-realdevice-verification.md](docs/12-realdevice-verification.md) | **K3 真机验证（P0）**：实测值、完整十六进制、返回码、缺陷修复、未通过项 |
+| [docs/18-second-round-report.md](docs/18-second-round-report.md) | 第二轮审核修复（#18–#40）报告 + 第四轮勘误 |
+| [docs/19-third-round-report.md](docs/19-third-round-report.md) | 第三轮 #44–#47 修复报告 |
+| [docs/20-avscreencapture-research.md](docs/20-avscreencapture-research.md) | AVScreenCapture 截图对齐预研（#48，本轮不实施） |
+| [docs/21-feature-gap-eval.md](docs/21-feature-gap-eval.md) | 核心功能缺口评估（#80） |
+| [docs/22-fourth-round-report.md](docs/22-fourth-round-report.md) | 第四轮 #48–#82 修复报告（含 M 空间真机验证、宏 0x2100） |
+| [docs/23-fifth-round-report.md](docs/23-fifth-round-report.md) | 第五轮 #83/#84/#86 修复报告（AvoidArea、游戏库+在线同步、极简 UI） |
+| [docs/24-ios-parity-audit.md](docs/24-ios-parity-audit.md) | iOS 4.4.35 对照审查（第六轮；iOS 与鸿蒙同为无悬浮窗场景） |
+| [docs/25-round6-audit-fixes.md](docs/25-round6-audit-fixes.md) | 第六轮整体审查（代码/体验/工程/iOS）与修复（自动存档回归、重连计数等；无 Issue 巡检轮） |
 
 ### 协议与实现参考
 
@@ -114,14 +124,14 @@ bash tools/decompile.sh             # macOS / Linux（Git Bash 亦可）
 产物就绪后，文档里所有 `文件:行号` 引用都能直接打开核对，并可跑校验：
 
 ```bash
-python tools/collect-audit-refs.py          # 文档引用的源码是否都在 re/ 下（CI 门禁）
+python tools/collect-audit-refs.py          # 文档引用的源码是否都在 re/ 下（本地校验；CI 目前只跑 catalog 校验）
 python tools/audit-panel.py visible         # 面板控件的真实可见性（XML+代码交叉）
 python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # 按括号深度读嵌套 if
 ```
 
 ## 六、验证状态
 
-- 全量清理构建 **0 error / 0 告警**（第四轮 Lead 复跑）；`devecocli check lint` **0 error / 9 warning**（均为有意为之的
+- 全量清理构建 **0 error / 0 告警**（第五轮 Lead 复跑）；`devecocli check lint` **0 error / 9 warning**（均为有意为之的
   `@Component` vs `@Builder` 取舍，见 `docs/14` §7 与 `view/PageContainer.ets` 注释）；
   `devecocli check arkts` **0 error**（65 文件；22 条声明型 warning）。
 - 自检（Node 24 以源码转译运行，2026-12-16 第五轮）：协议 **102/102**（deviceType 2/3/4/6/8 均通过）、逍遥编码 **90/90**、
@@ -141,10 +151,9 @@ python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # �
   - **写 A：读 A → 原样写回 → 回读 225B → diff 0**；写前/写后设备 A 与原始 225B 逐字节一致。
   - 真机发现并修复：空间预检查误拦截保存（free 108<225 仍可覆写）、写后校验误把包头偏移 3 计入差异、
     空间值按 SINT16 误解析（Java 为 UINT16）。详见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md) §3.7。
-- 真机**未验证**：V1 通道、Tmax/Xmax V2（`FFF2` 通知）、
-  固件升级（只读）；截图比例提示仅静态检查。第二轮审核 Issue（#18–#40）与第三轮（#44–#47）已修复；
-  第二轮报告中的 12 处数字/声明已按第四轮 #77 在文末勘误（[docs/18](docs/18-second-round-report.md)），第三轮见
-  [docs/19](docs/19-third-round-report.md)。第四轮 #49–#78 的逐项状态以 GitHub issue 与 Lead 的 docs/22 为准（**不是「全部已关闭」**）。
+- 真机**未验证**：V1 通道、Tmax/Xmax V2（`FFF2` 通知）、固件升级（只读）；截图比例提示仅静态检查；第五轮之后无真机（#83 横屏 AvoidArea、#84 在线同步、#86 首页/引导观感均待真机复核）。
+- 审核 Issue 状态：#1–#17（PR #41）→ #18–#40（PR #42/#43）→ #44–#47（PR #81）→ #48–#82（PR #85）→ #83/#84/#86（PR #87）**均已修复并关闭**；第六轮为无 Issue 的整体审查（报告 docs/25）。
+  各轮报告：[docs/17](docs/17-fix-round-report.md)、[docs/18](docs/18-second-round-report.md)（含第四轮勘误）、[docs/19](docs/19-third-round-report.md)、[docs/22](docs/22-fourth-round-report.md)、[docs/23](docs/23-fifth-round-report.md)、[docs/24](docs/24-ios-parity-audit.md)、[docs/25](docs/25-round6-audit-fixes.md)。
 
 ## 七、重要提示
 
