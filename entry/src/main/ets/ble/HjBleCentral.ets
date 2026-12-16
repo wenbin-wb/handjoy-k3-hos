@@ -85,6 +85,12 @@ export class HjBleHooks {
   /** 扫描自动停止后回调（hit = 本次发现的设备数；0 表示「没有搜索到设备」） */
   onScanFinished: (hit: number) => void = () => {
   };
+  /**
+   * 连接初始化（runInitSequence）决定下发的连接方式：入参为持久化偏好（SettingsStore），
+   * 默认原样返回。HjSession 可覆盖为「当前页面需要配置模式时优先 CONFIG」，
+   * 避免持久化偏好为 HID 时重连后编辑器/设备测试收不到按键（#44）。
+   */
+  resolveConnectType: (persisted: number) => number = (persisted: number): number => persisted;
 }
 
 export class HjBleCentral {
@@ -857,7 +863,9 @@ export class HjBleCentral {
 
     // 初始化写入的连接方式用持久化值（默认 CONFIG=1）：安卓 HjAppDataBean.b 默认 1（app/b.java:7），
     // 连接时 V1 写 cmd221 / V2 写 0xFFF6 均取当前值（ade.java:111、adi.java:114-119、adh.java:38）。
-    const connectType: number = SettingsStore.getConnectType();
+    // #44：先经 hooks.resolveConnectType 过一层（HjSession 在编辑器/设备测试页需要配置模式时返回 CONFIG），
+    // 这样即使持久化偏好被用户设为 HID，页面重连后仍能收到按键。
+    const connectType: number = this.hooks.resolveConnectType(SettingsStore.getConnectType());
     if (gen === HjProtoGen.V1) {
       AppLog.info('ble', `V1 初始化：下发持久化连接方式 ${connectType}`);
       // 严格对齐 z1/ade.java#a()：e()->c()->b()->a(connectType)->d()->f()

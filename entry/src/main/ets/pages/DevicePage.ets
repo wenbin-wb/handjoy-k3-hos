@@ -333,13 +333,19 @@ export struct DevicePage {
             }
           })
             .layoutWeight(1)
+          // #44：两个方向都是「用户主动在设备页切换模式」→ 会写入持久化偏好（persist=true）；
+          // 当前设备处于 HID 时提供「切回配置模式」，让用户能把自己选的 HID 偏好改回 App 管理（CONFIG）。
           ActionTile({
-            title: '当普通蓝牙键盘用',
-            desc: '切换后到系统蓝牙里配对',
+            title: this.snap.connectType === HjConnectType.HID ? '切回配置模式（App 设置）' : '当普通蓝牙键盘用',
+            desc: this.snap.connectType === HjConnectType.HID ? '恢复由 App 管理键盘，写入偏好' : '切换后到系统蓝牙里配对',
             primary: this.snap.connected,
             isEnabled: this.snap.connected,
             onTap: (): void => {
-              this.switchHid();
+              if (this.snap.connectType === HjConnectType.HID) {
+                this.switchConfig();
+              } else {
+                this.switchHid();
+              }
             }
           })
             .layoutWeight(1)
@@ -766,8 +772,20 @@ export struct DevicePage {
     return '可用';
   }
 
+  /** #44：用户主动在设备页切回配置模式（App 管理）→ 写入持久化偏好 CONFIG（与「当普通蓝牙键盘用」互逆） */
+  private async switchConfig(): Promise<void> {
+    const ok: boolean = await this.session.setConnectType(HjConnectType.CONFIG, true);
+    if (ok) {
+      showToast(this.getUIContext(), '已切换为配置模式（App 管理），并记为偏好', AppConst.TOAST_DEFAULT_MS);
+    } else {
+      showToast(this.getUIContext(), '切换失败，请查看页面提示或重试', AppConst.TOAST_DEFAULT_MS);
+    }
+  }
+
   private async switchHid(): Promise<void> {
-    const ok: boolean = await this.session.setConnectType(HjConnectType.HID);
+    // #44：用户主动在设备页选择「当普通蓝牙键盘用」→ 写入持久化偏好（persist=true 默认值），
+    // 下次连接初始化会直接以 HID 启动；进入编辑器/设备测试时仍会临时切 CONFIG。
+    const ok: boolean = await this.session.setConnectType(HjConnectType.HID, true);
     if (ok) {
       showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', AppConst.TOAST_DEFAULT_MS);
     } else {

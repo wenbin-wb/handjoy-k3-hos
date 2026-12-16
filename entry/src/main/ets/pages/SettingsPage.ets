@@ -446,7 +446,7 @@ export struct SettingsPage {
             }
           })
           Divider().color($r('app.color.divider'))
-          Text('强制布局档位（用于在单一设备上验证手机/平板/2in1 版式；选择会保存，重启后仍生效）')
+          Text('强制布局档位（用于在单一设备上验证手机/平板版式；选择会保存，重启后仍生效）')
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')

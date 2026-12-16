@@ -2,7 +2,7 @@
 
 - 适用工程：**仓库根即 DevEco 工程根**（ArkTS / Stage 模型 / API 26 / HarmonyOS 7.0）；
   `docs/`、`re/`、`tools/` 与 `entry/`、`AppScope/` 平级放在同一工程目录下
-- 目标形态：phone（手机）、tablet（平板）、2in1（PC 形态）/ foldable，一套代码自适应
+- 目标形态：phone（手机）、tablet（平板）/ foldable，一套代码自适应；2in1 暂未声明（`deviceTypes` 仅 phone/tablet，见 #46）
 - 证据口径：**API 名称与版本以本机 SDK 声明文件为准**（`D:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\ets\...`，可逐行复核）；官方指南链接作为背景说明，访问日期 2026-12-12。
 
 > 说明：本文件不做泛泛而谈，只列「本工程实际用了什么、为什么、怎么改」。每条都可在源码里找到对应实现。
@@ -142,7 +142,7 @@ entry/src/main/ets/
 |---|---|
 | 协议逻辑 | `protocol/HjSelfTest.ets` 22 项断言（纯逻辑，不依赖硬件） |
 | 映射预置逻辑 | `mapping/PresetSelfTest.ets`（正例/反例/往返/资源可读性） |
-| 页面可达性 | 模拟器实机安装 + 逐页截图（tablet 档位已验；手机/2in1 档位用「强制布局档位」验证版式） |
+| 页面可达性 | 模拟器实机安装 + 逐页截图（tablet 档位已验；手机档位用「强制布局档位」验证版式；2in1 暂未声明） |
 | 静态检查 | `devecocli check lint`（DevEco Code Linter） |
 | 构建 | `devecocli build`（clean + 增量均通过，无 ArkTS 告警） |
 
