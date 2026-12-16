@@ -24,7 +24,11 @@ import {
   MacroSet
 } from './MacroModel';
 import { MacroCodec } from './MacroCodec';
-import { XY_HEIGHT_PRECISION, XY_WIDTH_PRECISION } from './XiaoyaoModel';
+import { MacroBindingInfo, MacroStore, MacroWritePlan } from './MacroStore';
+import { EditControl, EditMapping } from './EditModel';
+import { EditCodec } from './EditCodec';
+import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
+import { XY_HEIGHT_PRECISION, XY_WIDTH_PRECISION, XyConfig } from './XiaoyaoModel';
 
 /** 单条自检结果（契约类型） */
 export class MacroTestItem {
@@ -348,6 +352,205 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   // 点击动作 10 字节 + 滑动动作 18 字节 + 宏尾 00 1 字节 = 29
   checkNum(items, '校验：点击+滑动 = 10 + 18 + 宏尾 1 = 29', 29, MacroCodec.encodedLength(okMacro));
   checkNum(items, '校验：点击+滑动实际字节数 = 29', 29, MacroCodec.encode(okMacro, 0).length);
+
+  // ════════ 11. #82 宏库 ↔ type23 绑定 / 0x2100 槽位（纯逻辑，不碰 UI/BLE）════════
+  // 绑定：1 个宏（1 个点击动作）→ type23 按键 → toXy → encode → decode 回槽位 0（0 起）
+  const map1: EditMapping = EditCodec.blank();
+  const bm1: MacroDef = MacroStore.addMacro(map1.macros);
+  bm1.actions.push(mkClick(1000, 2000, 0, 0));
+  const bk1: EditControl = EditCodec.addControl(map1, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  bk1.keyRaw = 107; // A
+  bk1.macroId = bm1.macroId;
+  bk1.macroValid = true;
+  bk1.macroIndex = -1;
+  MacroStore.syncBindings(map1);
+  check(items, '#82 绑定：syncBindings 后 type23 → macroValid=true、macroIndex=-1（保存时重算槽位）',
+    'true,-1', `${bk1.macroValid},${bk1.macroIndex}`);
+  const xcfg1: XyConfig = EditCodec.toXy(map1, 1080);
+  const xb1: Uint8Array = XiaoyaoCodec.encode(xcfg1, 1080);
+  const xd1: XyConfig = XiaoyaoCodec.decode(xb1);
+  check(items, '#82 往返：encode→decode 得 type23 键，macroIndex=0（abyVar.a(i) 槽位 0 起）',
+    '23,0', xd1.keys.length === 1 ? `${xd1.keys[0].type},${xd1.keys[0].macroIndex}` : `keys=${xd1.keys.length}`);
+  const xb1b: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(EditCodec.fromXy(xd1, 1080), 1080), 1080);
+  check(items, '#82 往返：decode 的 macroIndex 回显 → 重编码字节一致（不依赖 macroId）',
+    hex(xb1), hex(xb1b));
+
+  // 回读后保留宏库 → relinkReadback 按槽位 0 关联回 macroId，再 encode 字节一致
+  const mapR: EditMapping = EditCodec.fromXy(xd1, 1080);
+  mapR.macros = MacroStore.cloneMacros(map1.macros);
+  const relinked: number = MacroStore.relinkReadback(mapR);
+  const relKind: string = mapR.controls.length === 1
+    ? `${mapR.controls[0].macroId},${mapR.controls[0].macroValid},${mapR.controls[0].macroIndex}` : '-';
+  check(items, '#82 回读：relinkReadback 按槽位把 macroId 关联回宏库（macroValid=true、macroIndex=-1）',
+    `1,${bm1.macroId},true,-1`, `${relinked},${relKind}`);
+  const xbR: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapR, 1080), 1080);
+  check(items, '#82 回读：relink 后重编码与回读字节一致', hex(xb1), hex(xbR));
+
+  // 两个 type23 按键按 keys 顺序占槽 0/1（与 XiaoyaoCodec.macroIndexMap 一致）
+  const map2: EditMapping = EditCodec.blank();
+  const a2: MacroDef = MacroStore.addMacro(map2.macros);
+  a2.actions.push(mkClick(1000, 2000, 0, 0));
+  const b2: MacroDef = MacroStore.addMacro(map2.macros);
+  b2.actions.push(mkClick(1000, 2000, 0, 0));
+  const k2a: EditControl = EditCodec.addControl(map2, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  k2a.keyRaw = 107;
+  k2a.macroId = a2.macroId;
+  k2a.macroValid = true;
+  k2a.macroIndex = -1;
+  const k2b: EditControl = EditCodec.addControl(map2, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  k2b.keyRaw = 108;
+  k2b.macroId = b2.macroId;
+  k2b.macroValid = true;
+  k2b.macroIndex = -1;
+  MacroStore.syncBindings(map2);
+  const xd2: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(EditCodec.toXy(map2, 1080), 1080));
+  let slots2: string = '';
+  for (let i = 0; i < xd2.keys.length; i++) {
+    slots2 += (i > 0 ? ',' : '') + `${xd2.keys[i].macroIndex}`;
+  }
+  check(items, '#82 槽位：两 type23 按 keys 顺序 → macroIndex 0,1', '0,1', slots2);
+  const plans2: Array<MacroWritePlan> = MacroStore.plansForWrite(map2, 1080);
+  check(items, '#82 写包计划：槽位 0,1 且按按键顺序对应宏 id', `0/${a2.macroId}|1/${b2.macroId}`,
+    plans2.map((p: MacroWritePlan): string => `${p.slot}/${p.macro.macroId}`).join('|'));
+  check(items, '#82 写包计划：槽位 0 字节 == MacroCodec.encode(宏)', hex(MacroCodec.encode(a2, 1080)),
+    plans2.length === 2 ? hex(plans2[0].bytes) : '-');
+  check(items, '#82 槽位：slotOfMacro(a)=0、slotOfMacro(b)=1',
+    `0,1`, `${MacroStore.slotOfMacro(map2, a2.macroId)},${MacroStore.slotOfMacro(map2, b2.macroId)}`);
+
+  // 交换按键绑定顺序 → 槽位随按键顺序变化（不是宏库数组顺序）
+  k2a.macroId = b2.macroId;
+  k2b.macroId = a2.macroId;
+  MacroStore.syncBindings(map2);
+  const xd2b: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(EditCodec.toXy(map2, 1080), 1080));
+  let slots2b: string = '';
+  for (let i = 0; i < xd2b.keys.length; i++) {
+    slots2b += (i > 0 ? ',' : '') + `${xd2b.keys[i].macroIndex}`;
+  }
+  check(items, '#82 槽位：交换绑定后仍按 keys 顺序 → macroIndex 0,1', '0,1', slots2b);
+  const plans2b: Array<MacroWritePlan> = MacroStore.plansForWrite(map2, 1080);
+  check(items, '#82 槽位：交换后写包计划 = b 在槽 0、a 在槽 1', `${b2.macroId},${a2.macroId}`,
+    `${plans2b.length === 2 ? plans2b[0].macro.macroId : -1},${plans2b.length === 2 ? plans2b[1].macro.macroId : -1}`);
+
+  // 同一宏被两个 type23 引用：占 2 个槽，按键都指向最后槽位（HashMap 覆盖，acv.java:260）
+  const mapD: EditMapping = EditCodec.blank();
+  const dm: MacroDef = MacroStore.addMacro(mapD.macros);
+  dm.actions.push(mkClick(1000, 2000, 0, 0));
+  for (let i = 0; i < 2; i++) {
+    const kd: EditControl = EditCodec.addControl(mapD, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+    kd.keyRaw = 107 + i;
+    kd.macroId = dm.macroId;
+    kd.macroValid = true;
+    kd.macroIndex = -1;
+  }
+  MacroStore.syncBindings(mapD);
+  const xdD: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(EditCodec.toXy(mapD, 1080), 1080));
+  check(items, '#82 重复引用：两个按键都写 macroIndex=1（acd.a HashMap 后写覆盖）且占 2 槽',
+    `1,1|2|1`,
+    `${xdD.keys.length === 2 ? xdD.keys[0].macroIndex : -1},${xdD.keys.length === 2 ? xdD.keys[1].macroIndex : -1}` +
+      `|${MacroStore.collectDeviceMacros(mapD).length}|${MacroStore.slotOfMacro(mapD, dm.macroId)}`);
+
+  // 无动作宏绑定：macroValid=false、不占槽、写外设校验报「未生效」
+  const mapE: EditMapping = EditCodec.blank();
+  const em: MacroDef = MacroStore.addMacro(mapE.macros);
+  const ek: EditControl = EditCodec.addControl(mapE, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  ek.keyRaw = 107;
+  ek.macroId = em.macroId;
+  ek.macroValid = true;
+  ek.macroIndex = -1;
+  MacroStore.syncBindings(mapE);
+  check(items, '#82 无动作：syncBindings → macroValid=false、不占槽、collect=0',
+    'false,0,-1', `${ek.macroValid},${MacroStore.collectDeviceMacros(mapE).length},${ek.macroIndex}`);
+  checkBool(items, '#82 无动作：validateForWrite 报「未生效」（不假装成功）', true,
+    hasError(MacroStore.validateForWrite(mapE), '未生效'));
+
+  // 合法绑定：validateForWrite 无错误；slideDuration=0 报错；runMode 不进字节
+  const mapV: EditMapping = EditCodec.blank();
+  const vm: MacroDef = MacroStore.addMacro(mapV.macros);
+  vm.actions.push(mkClick(1000, 2000, 0, 0));
+  const vk: EditControl = EditCodec.addControl(mapV, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  vk.keyRaw = 107;
+  vk.macroId = vm.macroId;
+  vk.macroValid = true;
+  vk.macroIndex = -1;
+  MacroStore.syncBindings(mapV);
+  check(items, '#82 校验：合法绑定 validateForWrite 无错误', '无错误', errSummary(MacroStore.validateForWrite(mapV)));
+  const vx1: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapV, 1080), 1080);
+  vm.runMode = 2;
+  const vx2: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapV, 1080), 1080);
+  checkBool(items, '#82 runMode 仅 UI 元数据：单次(1)↔循环(2) 编码字节完全一致（aby 不读）', true,
+    hex(vx1) === hex(vx2));
+  const vBad: MacroDef = MacroStore.cloneMacro(vm);
+  vBad.actions[0].type = MACRO_TYPE_SLIDE;
+  vBad.actions[0].slideDurationMs = 0;
+  const vMapBad: EditMapping = EditCodec.blank();
+  vMapBad.macros.push(vBad);
+  const vkb: EditControl = EditCodec.addControl(vMapBad, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  vkb.keyRaw = 107;
+  vkb.macroId = vBad.macroId;
+  vkb.macroValid = true;
+  vkb.macroIndex = -1;
+  checkBool(items, '#82 校验：绑定宏 slideDurationMs=0 → validateForWrite 报错', true,
+    hasError(MacroStore.validateForWrite(vMapBad), 'slideDurationMs'));
+
+  // 默认值（MacroKeyBean.java:18-19：duration=15 / slideDuration=90）与克隆深拷贝
+  const dClick: MacroAction = MacroStore.newAction(MACRO_TYPE_CLICK);
+  const dSlide: MacroAction = MacroStore.newAction(MACRO_TYPE_SLIDE);
+  check(items, '#82 默认值：新点击 durationMs=15；新滑动 slideDurationMs=90',
+    '15,90', `${dClick.durationMs},${dSlide.slideDurationMs}`);
+  const srcClone: MacroDef = MacroStore.cloneMacro(bm1);
+  srcClone.actions[0].x = 4321;
+  srcClone.name = 'changed';
+  check(items, '#82 克隆：cloneMacro 深拷贝，改副本不影响原宏',
+    `1000,${bm1.name}`, `${bm1.actions[0].x},${bm1.name}`);
+  const infos: Array<MacroBindingInfo> = MacroStore.bindingInfos(map2);
+  check(items, '#82 绑定列表：2 个 type23 → macroName/slot 与按键顺序一致（已交换绑定）',
+    `0/${b2.name}|1/${a2.name}`,
+    infos.map((b: MacroBindingInfo): string => `${b.slot}/${b.macroName}`).join('|'));
+  const mapLegacy: EditMapping = EditCodec.blank();
+  const lk: EditControl = EditCodec.addControl(mapLegacy, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  lk.keyRaw = 107;
+  lk.macroIndex = 2;
+  MacroStore.syncBindings(mapLegacy);
+  const li: Array<MacroBindingInfo> = MacroStore.bindingInfos(mapLegacy);
+  check(items, '#82 回读 legacy：macroId=0/macroIndex=2 原样保留并显示 legacySlot=2、slot=-1',
+    '2,-1,2,false',
+    li.length === 1 ? `${li[0].legacySlot},${li[0].slot},${lk.macroIndex},${lk.macroValid}` : '-');
+
+  // 槽位归一 + 回读反查：绑定顺序与宏库创建顺序相反时，normalizeLibraryOrder 保证回读能反查正确宏
+  const mapN: EditMapping = EditCodec.blank();
+  const nA: MacroDef = MacroStore.addMacro(mapN.macros);
+  nA.actions.push(mkClick(1000, 2000, 0, 0));
+  const nB: MacroDef = MacroStore.addMacro(mapN.macros);
+  nB.actions.push(mkClick(1000, 2000, 0, 0));
+  const nk1: EditControl = EditCodec.addControl(mapN, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  nk1.keyRaw = 107;
+  nk1.macroId = nB.macroId; // 第一个按键先绑「后创建」的 B
+  nk1.macroValid = true;
+  nk1.macroIndex = -1;
+  const nk2: EditControl = EditCodec.addControl(mapN, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+  nk2.keyRaw = 108;
+  nk2.macroId = nA.macroId;
+  nk2.macroValid = true;
+  nk2.macroIndex = -1;
+  MacroStore.syncBindings(mapN);
+  const nxb: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapN, 1080), 1080);
+  MacroStore.normalizeLibraryOrder(mapN);
+  let nOrder: string = '';
+  for (let i = 0; i < mapN.macros.length; i++) {
+    nOrder += (i > 0 ? ',' : '') + `${mapN.macros[i].macroId}`;
+  }
+  check(items, '#82 归序：normalizeLibraryOrder → 宏库顺序 = 当前槽位顺序（B,A）',
+    `${nB.macroId},${nA.macroId}`, nOrder);
+  const nxb2: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapN, 1080), 1080);
+  checkBool(items, '#82 归序：不改编码字节', true, hex(nxb) === hex(nxb2));
+  const nxd: XyConfig = XiaoyaoCodec.decode(nxb2);
+  const nMapR: EditMapping = EditCodec.fromXy(nxd, 1080);
+  nMapR.macros = MacroStore.cloneMacros(mapN.macros);
+  const nRel: number = MacroStore.relinkReadback(nMapR);
+  check(items, '#82 回读反查：归序后 relinkReadback 把槽位 0/1 还原为 B/A（macroId）',
+    `2,${nB.macroId},${nA.macroId}`,
+    `${nRel},${nMapR.controls.length === 2 ? nMapR.controls[0].macroId : -1},` +
+      `${nMapR.controls.length === 2 ? nMapR.controls[1].macroId : -1}`);
 
   return items;
 }

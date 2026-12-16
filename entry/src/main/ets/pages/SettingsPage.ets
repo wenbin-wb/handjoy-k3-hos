@@ -32,6 +32,8 @@ export struct SettingsPage {
   @State modelOverride: number = -1;
   /** 手动型号的展示名（type 6 同时对应 KING1 与 K3，只能靠名字区分高亮） */
   @State modelOverrideName: string = '';
+  /** 当前设备广播名（教程 tid / K3 激活说明都按设备名判定，与安卓 b.java 一致） */
+  @State deviceName: string = '';
   private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
@@ -45,6 +47,7 @@ export struct SettingsPage {
     this.keepAlive = SettingsStore.getKeepAlive();
     this.layoutOverride = SettingsStore.getLayoutOverride();
     this.developerMode = SettingsStore.getDeveloperMode();
+    this.deviceName = HjSession.get().snapshot().deviceName;
     HjSession.get().autoReconnect = this.autoReconnect;
     KeepAlive.setEnabled(this.keepAlive);
   }
@@ -73,6 +76,7 @@ export struct SettingsPage {
       this.colorMode = SettingsStore.getColorMode();
       this.autoReconnect = SettingsStore.getAutoReconnect();
       this.layoutOverride = SettingsStore.getLayoutOverride();
+      this.deviceName = HjSession.get().snapshot().deviceName;
     })
     .backgroundColor($r('app.color.bg_page'))
   }
@@ -92,11 +96,12 @@ export struct SettingsPage {
               .height($r('app.float.touch_min'))
               .fontSize(12)
               .backgroundColor(this.colorMode === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
-              .fontColor(this.colorMode === mode ? Color.White : $r('app.color.text_primary'))
+              .fontColor(this.colorMode === mode ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
               .onClick(() => {
                 this.setColorMode(mode);
               })
-              .accessibilityText(`颜色模式：${mode === 0 ? '跟随系统' : (mode === 1 ? '浅色' : '深色')}`)
+              .accessibilityText(`颜色模式：${mode === 0 ? '跟随系统' : (mode === 1 ? '浅色' : '深色')}，${this.colorMode === mode ? '已选中' : '未选中'}`)
+              .accessibilitySelected(this.colorMode === mode)
           }, (mode: number) => `cm-${mode}`)
         }
         .width('100%')
@@ -127,7 +132,7 @@ export struct SettingsPage {
           // 「自动识别」+ 9 个型号（安卓 DeviceSelectActivity 的候选）
           Text('自动识别')
             .fontSize(12)
-            .fontColor(this.modelOverride < 0 ? Color.White : $r('app.color.text_primary'))
+            .fontColor(this.modelOverride < 0 ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .margin({ right: 8, bottom: 8 })
             .backgroundColor(this.modelOverride < 0 ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
@@ -137,10 +142,12 @@ export struct SettingsPage {
               this.setModelOverride(-1);
             })
             .accessibilityText('设备型号自动识别')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilitySelected(this.modelOverride < 0)
           ForEach(HjDeviceName.candidates(), (m: HjModelInfo) => {
             Text(m.label)
               .fontSize(12)
-              .fontColor(this.modelOverrideName === m.label ? Color.White : $r('app.color.text_primary'))
+              .fontColor(this.modelOverrideName === m.label ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
               .margin({ right: 8, bottom: 8 })
               .backgroundColor(this.modelOverrideName === m.label ?
@@ -151,6 +158,8 @@ export struct SettingsPage {
                 this.setModelOverride(m.type, m.label);
               })
               .accessibilityText(`指定型号 ${m.label}`)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilitySelected(this.modelOverrideName === m.label)
           }, (m: HjModelInfo) => `model-${m.label}`)
         }
         .width('100%')
@@ -201,7 +210,7 @@ export struct SettingsPage {
               SettingsStore.setAutoReconnect(on);
               HjSession.get().autoReconnect = on;
             })
-            .accessibilityText('自动重连开关')
+            .accessibilityText(`自动重连开关，${this.autoReconnect ? '已开启' : '已关闭'}`)
         }
         .width('100%')
         .padding({ top: 4, bottom: 4 })
@@ -230,7 +239,7 @@ export struct SettingsPage {
                 KeepAlive.stop();
               }
             })
-            .accessibilityText('后台保活开关')
+            .accessibilityText(`后台保活开关，${this.keepAlive ? '已开启' : '已关闭'}`)
         }
         .width('100%')
         .padding({ top: 4, bottom: 4 })
@@ -256,45 +265,68 @@ export struct SettingsPage {
             this.openTutorial();
           }
         })
-        ActionTile({
-          title: 'K3 激活说明',
-          desc: '首次使用需要先激活，点开看步骤',
-          onTap: (): void => {
-            this.showK3ActiveDialog();
-          }
-        })
+        // #73：安卓 GuideActOrConnFragment:164-168 只在设备是 K3 时给该引导（d==203）
+        if (this.isK3Device()) {
+          ActionTile({
+            title: 'K3 激活说明',
+            desc: '首次使用需要先激活，点开看步骤',
+            onTap: (): void => {
+              this.showK3ActiveDialog();
+            }
+          })
+        }
       }
       .width('100%')
     }
   }
 
   /**
-   * 打开当前型号的设置教程。原版按内部设备 id 查表拼 URL
-   * （hjdevice/b.java:79-97 的 d()：id 4→976、2→980、7→977、8→978、9→979），
-   * 查不到时 toast「该设备暂无设置教程」（device_no_setting_guide）。
-   * 这里按能力 type 近似映射，未命中则提示而不是硬塞 K3 的教程（复核 D18）。
+   * 设备广播名 → 安卓 hjdevice/b.java 的 name→id→tid 可达路径（#58）：
+   *   K3 → id 4 → 976；Nano → id 9 → 979；Xmax / Handjoy-X → id 8 → 978。
+   * b.java 的 a() 只对这三个型号能拿到 d() != -1，其它（King1/Tmax/Kmax/D3/D4/…）
+   * 原版 ConnectQuestionFragment:139-146 会提示「该设备暂无设置教程」（device_no_setting_guide），
+   * 这里同样提示而不是按能力 type 硬塞别的型号教程。
+   * 注意：手动型号 override 只影响能力判定，教程始终按 snap.deviceName（真实设备名）判定。
    */
   private openTutorial(): void {
-    const type: number = HjSession.get().snapshot().capability.type;
-    // type → BBS tid。K3/D3/Tmax 等与官方 id 的对应关系来自 b.java:79-97 的表；
-    // 未列出的型号给出提示，避免用错教程。
-    let tid: number = 0;
-    if (type === 6) {
-      tid = 976; // K3 / King1（官方 id 4）
-    } else if (type === 3) {
-      tid = 980; // Kmax / D3 系列（官方 id 2）
-    } else if (type === 1) {
-      tid = 977; // M2（官方 id 7）
-    } else if (type === 8) {
-      tid = 978; // Xmax / Nano（官方 id 8）
-    } else if (type === 4) {
-      tid = 979; // Tmax（官方 id 9）
-    }
+    const name: string = HjSession.get().snapshot().deviceName.length > 0
+      ? HjSession.get().snapshot().deviceName : this.deviceName;
+    const tid: number = SettingsPage.tutorialTidForName(name);
     if (tid === 0) {
       showToast(this.getUIContext(), '该设备暂无设置教程', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=' + tid + '&extra=');
+  }
+
+  /** 按安卓 hjdevice/b.java（name→id→tid）的可达映射返回 tid；0 表示暂无教程 */
+  private static tutorialTidForName(name: string): number {
+    const n: string = name.toUpperCase().replace(/ /g, '');
+    if (n.length === 0) {
+      return 0;
+    }
+    if (n.startsWith('HJK3')) {
+      return 976;
+    }
+    if (n.startsWith('HJNANO')) {
+      return 979;
+    }
+    if (n.startsWith('HJXMAX') || n.startsWith('HANDJOY-X')) {
+      return 978;
+    }
+    return 0;
+  }
+
+  /**
+   * 是否 K3：安卓 GuideActOrConnFragment:164-168 仅在 d==203（K3）时展示 K3 激活引导。
+   * type 6 同时覆盖 K3/King1，不能只看 capability.type；未连接时只在手动指定 K3 时提供。
+   */
+  private isK3Device(): boolean {
+    const name: string = this.deviceName.length > 0 ? this.deviceName : HjSession.get().snapshot().deviceName;
+    if (name.length > 0) {
+      return name.toUpperCase().replace(/ /g, '').startsWith('HJK3');
+    }
+    return SettingsStore.getDeviceTypeOverrideName() === 'K3';
   }
 
   /** K3 激活说明（原文取自 guide_fragment_k3_active_help2 / _body） */
@@ -331,7 +363,7 @@ export struct SettingsPage {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       // #27：openLink 失败走 Promise 拒绝，必须 catch 后回退复制链接，不能静默失败
       ctx.openLink(url, { appLinkingOnly: false }).catch((e: BusinessError) => {
-        AppLog.warn('ui', `打开链接失败：${e.code}`);
+        AppLog.warn('ui', `打开链接失败：${e.code}`, e);
         this.copyToClipboard(url);
       });
     } catch (e) {
@@ -392,13 +424,15 @@ export struct SettingsPage {
             .fontSize($r('app.float.font_body'))
             .fontColor($r('app.color.danger'))
           Blank()
-          Text('会清除隐私同意状态与全部偏好')
+          Text('会清除隐私同意、偏好与全部本地存档（不可恢复）')
             .fontSize(10)
             .fontColor($r('app.color.text_tertiary'))
+            .textAlign(TextAlign.End)
         }
         .width('100%')
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .accessibilityText('重置本地设置，需要二次确认')
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick(() => {
           this.confirmReset();
         })
@@ -428,7 +462,7 @@ export struct SettingsPage {
               HjSession.get().setDeveloperMode(on);
               showToast(this.getUIContext(), on ? '专业模式已开启' : '专业模式已关闭');
             })
-            .accessibilityText('专业模式开关')
+            .accessibilityText(`专业模式开关，${this.developerMode ? '已开启' : '已关闭'}`)
         }
         .width('100%')
         .padding({ top: 4, bottom: 4 })
@@ -456,9 +490,10 @@ export struct SettingsPage {
                 .layoutWeight(1)
                 .height($r('app.float.touch_min'))
                 .fontSize(12)
-                .accessibilityText(`布局档位：${mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展'))}`)
+                .accessibilityText(`布局档位：${mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展'))}，${this.layoutOverride === mode ? '已选中' : '未选中'}`)
+                .accessibilitySelected(this.layoutOverride === mode)
                 .backgroundColor(this.layoutOverride === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
-                .fontColor(this.layoutOverride === mode ? Color.White : $r('app.color.text_primary'))
+                .fontColor(this.layoutOverride === mode ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
                 .onClick(() => {
                   this.layoutOverride = mode;
                   BreakpointUtil.setOverride(mode);
@@ -533,12 +568,18 @@ export struct SettingsPage {
     }
   }
 
-  /** 重置二次确认 */
+  /** 重置二次确认（#57：删前统计本地存档数量，并把「同时删除 N 份本地存档与自动存档」写进文案） */
   private confirmReset(): void {
+    let archiveCount: number = 0;
+    try {
+      archiveCount = EditStore.list().length;
+    } catch (e) {
+      AppLog.warn('ui', '统计本地存档数量失败', e);
+    }
     try {
       this.getUIContext().showAlertDialog({
         title: '重置本地设置',
-        message: '将清除隐私同意状态、自动重连/保活开关与外观偏好，下次启动需重新同意隐私声明。是否继续？',
+        message: `将清除隐私同意状态、自动重连/保活开关与外观偏好，并同时删除 ${archiveCount} 份本地存档与自动存档，不可恢复。下次启动需重新同意隐私声明。是否继续？`,
         primaryButton: {
           value: '重置',
           fontColor: $r('app.color.danger'),
@@ -549,6 +590,7 @@ export struct SettingsPage {
         secondaryButton: {
           value: '取消',
           action: (): void => {
+            // 取消不删除任何内容
           }
         }
       });
@@ -559,10 +601,12 @@ export struct SettingsPage {
 
   private doReset(): void {
     // #28：本地设置全部清空（隐私/游戏名/备份/上次设备/外观/型号…），并同步运行时状态；
-    // 本地映射存档/自动存档也按「本地设置」语义删除（二次确认已明示）。
+    // #57：本地映射存档/自动存档也删除 —— 确认弹窗已写明会删除的存档数量（不可恢复）。
     SettingsStore.clearAll();
+    let removedCount: number = 0;
     try {
       const metas: Array<EditedMappingMeta> = EditStore.list();
+      removedCount = metas.length;
       for (let i = 0; i < metas.length; i++) {
         EditStore.remove(metas[i].name);
       }
@@ -570,6 +614,7 @@ export struct SettingsPage {
     } catch (e) {
       AppLog.warn('ui', `清除本地存档失败：${(e as BusinessError).code}`, e);
     }
+    AppLog.info('ui', `重置本地设置：已删除本地存档 ${removedCount} 份与自动存档`);
     this.modelOverride = -1;
     this.modelOverrideName = '自动识别';
     this.colorMode = 0;
@@ -610,6 +655,7 @@ export struct SettingsPage {
       await pasteboard.getSystemPasteboard().setData(data);
       showToast(this.getUIContext(), '日志已复制');
     } catch (e) {
+      AppLog.warn('ui', `复制日志失败：${(e as BusinessError).code}`, e);
       showToast(this.getUIContext(), '复制失败');
     }
   }

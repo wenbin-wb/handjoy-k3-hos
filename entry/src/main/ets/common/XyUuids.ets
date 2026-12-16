@@ -102,6 +102,16 @@ export class XyConst {
         return '未选择游戏（包名为空）；本机写入层不产生该码';
       case XyConst.ERR_PARAM_NULL:
         return '没有可写入的数据，请重新设置';
+      // #53/#75④：GATT 失败保留 BusinessError.code 原值（本机 SDK 为 2900xxx 正数），不再折叠成 -96；
+      // 这里对常见码给可读说明并原样带出码值，其它正码走 default 的「未知错误（返回码 N）」。
+      case 2900011:
+        return '操作失败：上一次蓝牙操作尚未完成（2900011 设备忙），请稍后重试';
+      case 2900099:
+        return '操作失败（2900099）：蓝牙服务未完成该操作，请靠近键盘后重试';
+      case 2900001:
+        return '操作失败（2900001）：蓝牙服务已停止，请重开蓝牙后重试';
+      case 2900003:
+        return '操作失败（2900003）：蓝牙未开启';
       default:
         return `未知错误（返回码 ${code}）`;
     }

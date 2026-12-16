@@ -21,6 +21,7 @@
  * `EditCodec.nextUid` 递增生成，保证同一份映射内唯一（UI 列表 `ForEach` 的 key 可直接用它）。
  */
 import { XyDirection, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
+import { MacroDef } from './MacroModel';
 
 /**
  * 一个可编辑控件（按键类）。
@@ -75,7 +76,11 @@ export class EditControl {
   periodRaw: number = -1;
   /** 解码回显：宏槽位下标（`>=0` 时编码直接写该下标，`acd.java:209-213`） */
   macroIndex: number = -1;
-  /** 宏是否有效（`acv.java:259-265`）：本仓无宏库，false = type23 不占槽、不写 136 记录 */
+  /**
+   * 宏是否有效（`acv.java:259-265`）：true = 本键的宏在宏库里**存在且有动作** → 占槽并写 `[136][key][idx]`；
+   * false = 不占槽、不写 136 记录。回读得到的 type23 默认 false，但保留 `macroIndex>=0` 时编码器
+   * 仍按显式槽位原样写回（见 XiaoyaoCodec.macroSlot）；新增绑定由 EditorPage/MacroStore 维护本字段。
+   */
   macroValid: boolean = false;
   /** 解码回显：type20 switchKey 实际写入的设备字节（`-1` = 按 switchKey 查 k 表） */
   switchKeyDevice: number = -1;
@@ -134,8 +139,22 @@ export class EditMapping {
   motions: Array<XyMotion> = [];
   /** 按键控件集合（顺序即编码顺序） */
   controls: Array<EditControl> = [];
+  /**
+   * 按键宏库（`MacroUtmanBean[]`，应用侧数据；对齐 Android `touchdata/<pkg>/macro/macro_touch.d`）。
+   * 不进 0x2102 映射包；保存到外设时按 type23 按键顺序收集（acv.java:255-265），逐个编码写 0x2100。
+   * 本地存档 JSON 字段 `macros`；旧档缺省 []。由 `protocol/MacroStore.ets` 维护。
+   */
+  macros: Array<MacroDef> = [];
   /** 全局「连点键」开关（0 在编码器里等价于 171） */
   repeatSwitch: number = 0;
+  /**
+   * 重复点击尾里**实际写入的设备字节**（#52A；对应 `XyConfig.repeatSwitchDevice`，编码器优先用它）。
+   * `-1` = 无回显，按 `repeatSwitch` 查 `k.java` 表；`>=0` 时编码器原样写该字节。
+   * 回读得到的值必须原样透传：`repeatSwitch=10(L3)/13(R3)` 时 `keyToDevice` 未收录，设备里存的是
+   * `84 00 85`；若丢掉这个回显，`fromXy→toXy→encode` 会改写成 `84 6A 85`。
+   * 用户在编辑器重新捕获开关键时应由调用方清回 `-1`（EditorPage 负责，见 #52B）。
+   */
+  repeatSwitchDevice: number = -1;
   /**
    * 设备回读/桥接的 4 字节 support 回显（写尾包 0x2011 用）。
    * 权威来源是各控件的 `support1..4`：`EditCodec.toXy` 与 `XiaoyaoCodec.encode` 都按

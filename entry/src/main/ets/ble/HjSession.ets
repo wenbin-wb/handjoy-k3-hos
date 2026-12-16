@@ -22,6 +22,13 @@ export class ConnSnapshot {
   gen: number = 0; // HjProtoGen
   deviceName: string = '';
   deviceId: string = '';
+  /**
+   * 上一次连接/尝试连接的设备（#56）：冷启动从 SettingsStore 灌入，connect 成功后更新，
+   * 由 snapshot() 持续下发——扫描/错误/RSSI 等状态广播不会把它清空。
+   * 首页「自动重连」应读这两个字段（而不是只用 deviceId 的冷启动补丁）。
+   */
+  lastDeviceId: string = '';
+  lastDeviceName: string = '';
   statusText: string = '未连接';
   errorText: string = '';
   servicesText: string = '';
@@ -118,6 +125,10 @@ export class HjSession {
   /** 用户主动断开：不触发自动重连 */
   private manualDisconnect: boolean = false;
   private reconnectTimer: number = -1;
+  /** 自动重连最多尝试次数；达到后 errorText 文案与之保持一致（#55「最多 3 次尝试」） */
+  private static readonly MAX_RECONNECT_ATTEMPTS: number = 3;
+  /** 自动重连间隔（原 2000ms；#55 收敛为具名常量） */
+  private static readonly RECONNECT_DELAY_MS: number = 2000;
   /**
    * 当前页面是否需要配置模式（CONFIG=1）：EditorPage/InputPage 进入时置 true、离开时置 false。
    * 应用退后台切 HID 时**保留**该标记；回前台时据此恢复 CONFIG（Issue #14）。
@@ -145,6 +156,10 @@ export class HjSession {
     this.initialized = true;
     // 恢复上次的专业模式开关，保证各页与设置页一致
     this.state.developerMode = SettingsStore.getDeveloperMode();
+    AppLog.setVerbose(this.state.developerMode);
+    // #56：冷启动把「上次设备」灌进会话状态（而不是只在首页页面快照里改），后续 emitState 不会清空
+    this.state.lastDeviceId = SettingsStore.getLastDeviceId();
+    this.state.lastDeviceName = SettingsStore.getLastDeviceName();
     const hooks: HjBleHooks = new HjBleHooks();
     hooks.onScan = (items: Array<HjScanItem>): void => {
       this.scanItems = items;
@@ -174,11 +189,13 @@ export class HjSession {
       this.state.connected = true;
       this.state.connecting = false;
       this.state.gen = gen;
+      this.state.errorText = ''; // #75③：连接成功清掉上一轮错误卡片
       this.reconnectAttempts = 0;
       const model: HjModelInfo = HjDeviceName.toModel(this.state.deviceName, SettingsStore.getDeviceTypeOverride());
       this.state.capability = DeviceCapabilities.of(model);
       AppLog.info('conn', `已连接：${this.state.deviceName} 协议=${gen === HjProtoGen.V2 ? 'V2' : 'V1'} 型号=${this.state.capability.label}`);
       // 连接期间申请蓝牙长时任务，降低后台被系统回收的概率
+      KeepAlive.setConnected(true);
       KeepAlive.start();
       this.emitState();
     };
@@ -186,6 +203,23 @@ export class HjSession {
       this.state.connected = false;
       this.state.connecting = false;
       this.state.gen = 0;
+      this.state.errorText = ''; // #75③：断开后不残留上一轮错误
+      KeepAlive.setConnected(false);
+      KeepAlive.stop();
+      this.emitState();
+      this.scheduleReconnect();
+    };
+    // #55：连接失败统一出口（连接超时/异常/服务发现失败/初始化超时/GATT 卡死）：
+    // 结束 connecting 并按代际去重后自动重连；与 onDisconnected 的排程通过 reconnectTimer 去重。
+    hooks.onConnectFailed = (msg: string, seq: number): void => {
+      if (seq !== this.ble.connectionSeq) {
+        return; // 旧 attempt 的迟到失败：不得打断新连接/重复计数
+      }
+      this.state.connected = false;
+      this.state.connecting = false;
+      this.state.gen = 0;
+      this.state.errorText = msg;
+      KeepAlive.setConnected(false);
       KeepAlive.stop();
       this.emitState();
       this.scheduleReconnect();
@@ -240,6 +274,9 @@ export class HjSession {
       this.emitState();
     };
     hooks.onRssi = (rssi: number): void => {
+      if (this.state.rssi === rssi) {
+        return; // #65B：值没变不广播整份快照
+      }
       this.state.rssi = rssi;
       this.emitState();
     };
@@ -258,7 +295,8 @@ export class HjSession {
       this.emitState();
     };
     hooks.onError = (msg: string): void => {
-      this.state.connecting = false;
+      // #75②：普通 GATT 操作错误（订阅/读写超时等）不再清 connecting——
+      // connecting 只由 onConnected/onDisconnected/onConnectFailed/用户取消驱动。
       this.state.errorText = msg;
       AppLog.error('ble', msg);
       this.pushInput(3, msg);
@@ -303,6 +341,8 @@ export class HjSession {
     s.gen = this.state.gen;
     s.deviceName = this.state.deviceName;
     s.deviceId = this.state.deviceId;
+    s.lastDeviceId = this.state.lastDeviceId;
+    s.lastDeviceName = this.state.lastDeviceName;
     s.statusText = this.state.statusText;
     s.errorText = this.state.errorText;
     s.servicesText = this.state.servicesText;
@@ -337,6 +377,7 @@ export class HjSession {
   setDeveloperMode(on: boolean): void {
     SettingsStore.setDeveloperMode(on);
     this.state.developerMode = on;
+    AppLog.setVerbose(on); // r4-refactor：专业模式联动原始帧 DEBUG 开关
     this.emitState();
   }
 
@@ -407,6 +448,7 @@ export class HjSession {
     // 先启动、成功后再置标志：BLE 层在「蓝牙未开启」等分支会提前返回（不抛异常、
     // 也不会走 onScanFinished），若先置 scanning 会让 UI 永远停在「扫描中」。
     this.state.scanHit = -1; // 新一轮扫描：清掉上一轮结果，避免空态残留
+    this.state.errorText = ''; // #75③：新一轮扫描清掉上一轮错误
     this.emitState();
     const started: boolean = await this.ble.startScan();
     if (!started) {
@@ -422,10 +464,23 @@ export class HjSession {
 
   /** 用户手动停止扫描：让 BLE 层按当前命中数回传结论（原版停止即判定找到/没找到） */
   stopScan(): void {
+    if (!this.scanning && !this.state.scanning) {
+      return; // #75①：未在扫描时不伪造「扫描结束/没有搜索到设备」空态
+    }
     this.scanning = false;
     this.state.scanning = false;
     this.ble.stopScan(true);
     this.emitState();
+  }
+
+  /**
+   * 发起连接前静默停扫（#75①）：只停扫描，不产出「扫描结束/没有搜索到设备」结论，
+   * 也不改 scanHit（scanHit 只在真实扫描结束/手动停止时由 onScanFinished 更新）。
+   */
+  private stopScanForConnect(): void {
+    this.scanning = false;
+    this.state.scanning = false;
+    this.ble.stopScan(false);
   }
 
   /**
@@ -436,7 +491,7 @@ export class HjSession {
    *        仅在连接成功时归零 :200）。
    */
   async connect(deviceId: string, name: string, resetAttempts: boolean = true): Promise<void> {
-    this.stopScan();
+    this.stopScanForConnect();
     this.cancelReconnect();
     if (resetAttempts) {
       this.reconnectAttempts = 0;
@@ -444,6 +499,10 @@ export class HjSession {
     this.manualDisconnect = false;
     this.state.deviceId = deviceId;
     this.state.deviceName = name;
+    // #56：「上次设备」随连接更新，进会话状态（snapshot 持续下发）并落偏好
+    this.state.lastDeviceId = deviceId;
+    this.state.lastDeviceName = name;
+    SettingsStore.saveLastDevice(deviceId, name);
     this.state.connecting = true;
     this.state.errorText = '';
     this.state.serial = '';
@@ -524,7 +583,12 @@ export class HjSession {
     return await this.ble.readXiaoyaoMap(slot);
   }
 
-  /** 最近一次回读映射的错误码：0 成功；-1 空/不足；-2 超时；-96 异常（Issue #21 区分“空”与“读失败”） */
+  /**
+   * 最近一次回读映射的错误码（#53 约定）：
+   * 0 = 读成功（含 GATT 成功但 0..10 字节的空/无数据，对齐 abt.java:80 的 ≤10 语义）；
+   * 非 0 = 读失败：-2 超时 / -4 无通道 / 其它为 BusinessError.code 原值（2900xxx，不折叠成 -96）。
+   * 页面应按 `err !== 0` 才判失败；err===0 的空数据走「空间为空，可首次写入」分支。
+   */
   getLastMapReadError(): number {
     return this.ble.getLastMapReadError();
   }
@@ -567,6 +631,23 @@ export class HjSession {
   /** 原版仅对 -2/-97 重试：只有这两个码会转成 acn 异常触发 retryWhen（acv.java:126-160） */
   private static isRetryableWriteCode(rc: number): boolean {
     return rc === XyConst.ERR_TIMEOUT || rc === XyConst.ERR_NOT_ADL;
+  }
+
+  /**
+   * 写入单个按键宏数据（#82）：对应 `z1/abx.java#a(aby)` → `adl.java#a(byte[], long, byte)`，
+   * 通道 0x2100（`adl.v`），头包第 4 字节 = `index`（**0 起槽位**，来自 `abyVar.a(i)`，`acv.java:266-271`）。
+   * 原版 abx **不重试**（超时 5000ms，失败直接返回错误码），本层同样不重试；
+   * 返回 0 成功 / -3 超长 / -4 无 0x2100 通道 / -97 非 adl / 超时或 GATT 错误码原值。
+   * 写成功只代表 BLE 写包被接受——是否生效需真机验证（由 Lead 做）。
+   */
+  async writeXiaoyaoMacro(bytes: Uint8Array, index: number): Promise<number> {
+    const rc: number = await this.ble.writeXiaoyaoMacro(bytes, index);
+    if (rc === XyConst.ERR_OK) {
+      AppLog.info('xy', `宏写入完成：槽位 ${index}，${bytes.length} 字节`);
+    } else {
+      AppLog.warn('xy', `宏写入失败：槽位 ${index}，${bytes.length} 字节，rc=${rc}（${XyConst.describeError(rc)}）`);
+    }
+    return rc;
   }
 
   /** 读取写尾包 support（0x2011，4 字节） */
@@ -655,20 +736,26 @@ export class HjSession {
     if (this.manualDisconnect || !this.autoReconnect || this.state.deviceId.length === 0) {
       return;
     }
-    if (this.reconnectAttempts >= 3) {
+    // #55 去重：同一次失败可能同时经 onDisconnected / onConnectFailed / onError 到达；
+    // 已有待执行的重连定时器时不再排程，也不重复计数。
+    if (this.reconnectTimer !== -1) {
+      return;
+    }
+    if (this.reconnectAttempts >= HjSession.MAX_RECONNECT_ATTEMPTS) {
       // 达到上限要对用户可见（原版 failed.overtimes 语义：多次重连失败请重新扫描）
-      AppLog.warn('conn', '自动重连已停止（连续 3 次失败），可手动重连');
-      this.state.errorText = '多次自动重连失败：请确认外设已开机、在手机附近，' +
+      AppLog.warn('conn', `自动重连已停止（已达上限 ${HjSession.MAX_RECONNECT_ATTEMPTS} 次尝试），可手动重连`);
+      this.state.errorText = `自动重连已尝试 ${HjSession.MAX_RECONNECT_ATTEMPTS} 次仍未成功` +
+        `（最多 ${HjSession.MAX_RECONNECT_ATTEMPTS} 次）：请确认外设已开机、在手机附近，` +
         '且没有被其他手机连接；可点「扫描设备」重新连接';
       this.emitState();
       return;
     }
     this.reconnectAttempts++;
-    this.cancelReconnect();
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = -1;
       AppLog.info('conn', `自动重连（第 ${this.reconnectAttempts} 次）`);
       this.connect(this.state.deviceId, this.state.deviceName, false);
-    }, 2000);
+    }, HjSession.RECONNECT_DELAY_MS);
   }
 
   private cancelReconnect(): void {

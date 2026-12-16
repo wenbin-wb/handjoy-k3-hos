@@ -51,6 +51,7 @@ export struct SaveDataPanel {
             .layoutWeight(1)
             .height(40)
             .fontSize(13)
+            .accessibilityText('存档文件名')
             .backgroundColor($r('app.color.editor_input_bg'))
             .fontColor(Color.White)
             .placeholderColor($r('app.color.editor_placeholder'))
@@ -92,6 +93,8 @@ export struct SaveDataPanel {
               .padding({ top: 6, bottom: 6, left: 8, right: 8 })
               .backgroundColor($r('app.color.editor_input_bg'))
               .borderRadius(6)
+              .accessibilityText('选择存档 ' + meta.name)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
                 // 点列表项 = 把该名字填入文件名框（原版：选中后 setText(title)）
                 this.fileName = meta.title.length > 0 ? meta.title : meta.name;
@@ -122,6 +125,7 @@ export struct SaveDataPanel {
           .layoutWeight(1)
           .width('100%')
           .fontSize(12)
+          .accessibilityText('存档描述')
           .backgroundColor($r('app.color.editor_input_bg'))
           .fontColor(Color.White)
           .placeholderColor($r('app.color.editor_placeholder'))
@@ -132,17 +136,21 @@ export struct SaveDataPanel {
           Blank()
           Button('保存')
             .width(90)
+            .height($r('app.float.touch_min'))
             .fontSize(13)
             .backgroundColor($r('app.color.editor_accent'))
             .fontColor(Color.White)
+            .accessibilityText('保存到本地')
             .onClick(() => {
               this.onSave(this.fileName, this.fileDesc);
             })
           Button('返回')
             .width(90)
+            .height($r('app.float.touch_min'))
             .fontSize(13)
             .backgroundColor($r('app.color.editor_divider'))
             .fontColor(Color.White)
+            .accessibilityText('返回画布，不保存')
             .onClick(() => {
               this.onClose();
             })
@@ -230,8 +238,8 @@ export struct LoadDataPanel {
       return '把键盘 A 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。';
     }
     if (this.loadKind === 2) {
-      // #15：M 空间只读，读进编辑器后仍可编辑；保存时固定写入 A 空间（设备只有 A 写入通道）
-      return '把键盘 M 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。保存时仍写入 A 空间（会覆盖 A 空间原内容）。';
+      // #80：M 空间读进编辑器后仍可编辑；保存目标由「保存到外设」的 A/M 入口决定
+      return '把键盘 M 空间里现在存着的键位方案读进编辑器（只读，不改键盘）。之后保存时可选择写回 A 或 M 空间。';
     }
     if (this.loadKind === 3) {
       const list: Array<EditedMappingMeta> = this.savedList;
@@ -299,6 +307,9 @@ export struct LoadDataPanel {
     .margin({ bottom: 5 })
     .backgroundColor(this.isLoadSelected(kind, selName) ? $r('app.color.editor_selected_bg') : $r('app.color.editor_surface'))
     .borderRadius(8)
+    .accessibilityText('选择 ' + label + (note.length > 0 ? '，' + note : ''))
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilitySelected(this.isLoadSelected(kind, selName))
     .onClick(() => {
       this.loadKind = kind;
       this.loadSelName = selName;
@@ -375,20 +386,24 @@ export struct LoadDataPanel {
       Row({ space: 10 }) {
         Button('返回')
           .width(100)
+          .height($r('app.float.touch_min'))
           .fontSize(13)
           .backgroundColor($r('app.color.editor_divider'))
           .fontColor(Color.White)
+          .accessibilityText('关闭切换数据浮层')
           .onClick(() => {
             this.onClose();
           })
         Button('载入')
           .width(100)
+          .height($r('app.float.touch_min'))
           .fontSize(13)
           .backgroundColor(this.loadKind > 0 ? $r('app.color.editor_accent') : $r('app.color.editor_button_disabled_bg'))
           .fontColor(this.loadKind > 0 ? Color.White : $r('app.color.editor_text_disabled'))
           // 未选中时置灰并禁用：原版没选中时会静默 return（只打日志），
           // 用户点了没反应更困惑，这里显式禁用。
           .enabled(this.loadKind > 0)
+          .accessibilityText('载入所选项')
           .onClick(() => {
             this.onLoad(this.loadKind, this.loadSelName);
           })

@@ -538,6 +538,34 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
     '83 1A 07 16 04 02 60 03 4A 04 59 01 84 00 82', streamOf(walkDefault));
   checkNum(items, '缺省 walkOn=1 记录数=3', 3, countOf(walkDefault));
 
+  // 27b. #49 方向盘 walkOn=0/1 的 decode→encode 逐字节回归（含后接 motion / keys）。
+  //   依据：aca.java:32-37 只在 walk_on==1 时写 [84][keyToDevice(walkKey)][82]；
+  //   DirectionBean 构造器的默认 1 只适用于新建对象，不能反推「流里没有静步尾」的原值。
+  for (let w: number = 0; w <= 1; w++) {
+    const wc: XyConfig = baseCfg();
+    wc.gameId = 4;
+    wc.direction = mkDir();
+    wc.direction.walkOn = w;
+    wc.direction.walkKey = w === 1 ? 94 : 0; // walkOn=0 时 walkKey 不编码（应为 0）
+    wc.motions = [mkMotion(1, 94), mkMotion(2, 0)];
+    wc.keys = [
+      mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000),
+      mkKey(XyOp.TYPE_NORMAL, 25, 1100, 1700)
+    ];
+    const wb: Uint8Array = XiaoyaoCodec.encode(wc, SCREEN_MIN);
+    const wDec: XyConfig = XiaoyaoCodec.decode(wb);
+    const wb2: Uint8Array = XiaoyaoCodec.encode(wDec, SCREEN_MIN);
+    check(items, `#49 walkOn=${w} decode→encode 逐字节一致（含后接 motion/keys）`,
+      hex(wb), hex(wb2));
+    check(items, `#49 walkOn=${w} 解码无错误/无未知 opcode，walkOn 原样回显`,
+      `${w}||0`, `${wDec.direction !== null ? wDec.direction.walkOn : -1}|` +
+        `${wDec.decodeError}|${wDec.unknownOps.length}`);
+    checkNum(items, `#49 walkOn=${w} 记录数不变`, wb[XiaoyaoCodec.RECORD_COUNT_INDEX],
+      wDec.recordCount);
+    check(items, `#49 walkOn=${w} 后接 motion/keys 数量保留`,
+      '2/2', `${wDec.motions.length}/${wDec.keys.length}`);
+  }
+
   // 28. #3 合成回显往返（decode→encode 逐字节相等，screenMin=1440 让 rDevice=101 无法整除）
   const echoCfg: XyConfig = baseCfg();
   echoCfg.gameId = 3;
@@ -664,4 +692,3 @@ export class XyTestSummary {
   passed: number = 0;
   failed: Array<string> = [];
 }
-

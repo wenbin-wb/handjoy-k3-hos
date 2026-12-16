@@ -29,7 +29,8 @@ import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoi
 import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
 import { EditControl, EditMapping } from './EditModel';
 import { EditCodec, EditConst } from './EditCodec';
-import { EditedMappingMeta, EditStore } from '../common/EditStore';
+import { EditedMappingMeta, EditReplacePolicy, EditStore } from '../common/EditStore';
+import { SettingsStore } from '../common/SettingsStore';
 
 /** 单条自检结果（契约类型） */
 export class EditTestItem {
@@ -44,6 +45,15 @@ const SCREEN_MIN: number = 1080;
 
 /** 5 份真实样本首行的公共前缀（device=3, ratio=16:9, title=官方预设） */
 const PREFIX_3_16_9: string = '3/16:9/官方预设/';
+
+/**
+ * #51：三个出厂 18:9 样本（`re/apktool/assets/touchdata` 下 `com.tencent.ig`、`com.pubg.krmobile`、
+ * `com.tencent.tmgp.pubgmhd` 的 `default.d` 第 3 行 `3/18:9/...`）内容**逐字节相同**（三份 md5 一致），
+ * 这里内嵌一份并在自检里按 3 个来源各跑一次「导入 → validate → encode」。
+ * 关键点：第 12 个控件 `"x":5952` 超出 5760 但 ≤5% 历史容差（`MappingConst.COORD_TOLERANCE_RATIO`）。
+ */
+const REAL_18_9_LINE: string =
+  '3/18:9/官方预设-全面屏手机/{"direction":{"attribute":{"acceleration":0,"centerX":960,"centerY":2427,"maxSpeed":0,"radius":167,"type":3},"down":108,"entity":"direction","id":0,"keycode_walk":0,"left":107,"right":109,"up":94,"viewKeyCode":10006,"walk_on":1},"keys":[{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":300,"y":1647},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":25},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":5549,"y":1659},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":26},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":5292,"y":1245},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":131},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":3969,"y":1404},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":111},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":13,"x":4631,"y":1011},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":133},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":5547,"y":2292},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":134},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":358,"y":2928},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":92},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":682,"y":1170},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":93},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":1100,"y":1173},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":95},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":4584,"y":3042},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":96},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":4099,"y":771},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":97},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":5952,"y":162},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":78},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":2496,"y":2931},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":79},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":5443,"y":2928},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":120},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":2911,"y":1968},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":121},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":4992,"y":3054},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":122},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":5280,"y":1767},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":123},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":3126,"y":2949},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":80},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":3404,"y":2685},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":81},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":1948,"y":3015},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":82},{"attribute":{"onDown":{"endX":-101,"endY":0,"type":1,"x":3840,"y":2994},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":83},{"attribute":{"onDown":{"endX":3025,"endY":2745,"type":10,"x":2511,"y":2670},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":124},{"attribute":{"onDown":{"endX":4102,"endY":2229,"type":10,"x":3943,"y":1095},"onUp":{"endX":0,"endY":0,"type":0,"x":0,"y":0}},"devType":0,"entity":"key","id":0,"keyCode":110}],"mouse":{"attribute":{"centerX":3331,"centerY":1032,"radius":-1,"speed":2,"type":1},"devType":0,"entity":"mouse","id":0}}';
 
 /** 9 种可序列化类型的合成样本（紧凑写法 + 部分 attribute 扩展字段；语义取自 docs/03 §3.1） */
 const ALL_TYPES_JSON: string =
@@ -400,12 +410,12 @@ export function runEditSelfTest(): Array<EditTestItem> {
   expect(items, 'validate：5 份合法预置零问题（-101 哨兵不误报）', '0,0,0,0,0', presetIssues);
 
   const badMove: EditMapping = EditCodec.blank();
-  const badCtl: EditControl = EditCodec.addControl(badMove, XyOp.TYPE_AUTO_CLICK, 6000, 4000);
+  const badCtl: EditControl = EditCodec.addControl(badMove, XyOp.TYPE_AUTO_CLICK, 7000, 4000);
   badCtl.freq = 42;
   badCtl.r = -5;
   const coordIssues: Array<string> = EditCodec.validate(badMove);
-  check(items, 'validate：坐标越界 + r<0 + freq 越界', '含「x=6000 超出」/「y=4000 超出」/「半径」/「freq」',
-    coordIssues.join(' | '), issuesHit(coordIssues, 'x=6000 超出 0..5760') &&
+  check(items, 'validate：坐标越界（>5% 容差）+ r<0 + freq 越界', '含「x=7000 超出」/「y=4000 超出」/「半径」/「freq」',
+    coordIssues.join(' | '), issuesHit(coordIssues, 'x=7000 超出 0..5760') &&
       issuesHit(coordIssues, 'y=4000 超出 0..3240') && issuesHit(coordIssues, '半径 r=-5') &&
       issuesHit(coordIssues, 'freq=42 越界'));
 
@@ -514,7 +524,7 @@ export function runEditSelfTest(): Array<EditTestItem> {
   const typeList: Array<number> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
   expect(items, 'typeName(1..23) 字面期望（type8→分身模式、type10→按下抬起点击、type19→分身连续连击）',
     '普通点击|移动模式|MOBA模式|MOBA模式|MOBA模式|MOBA模式|连续点击|分身模式|普通点击|按下抬起点击|' +
-      '扫射模式|视觉模式|吃鸡视角|重置映射|鼠标开关|手势模拟|按下点击|模式切换|分身连续连击|' +
+      '扫射模式|视觉模式|吃鸡视角|重置映射|鼠标开关|按键宏|按下点击|模式切换|分身连续连击|' +
       '辅助射击|辅助射击|辅助射击|按键宏',
     typeList.map((t: number): string => EditCodec.typeName(t)).join('|'));
   expect(items, 'typeName 边界：1001..1003→组合键，1004/未知→未知控件',
@@ -708,6 +718,208 @@ export function runEditSelfTest(): Array<EditTestItem> {
     }
   }
   expect(items, '空壳 type23（macroId=0 且无宏数据）validate 报「缺 macroId」', 'true', `${emHit}`);
+
+
+  // ══════════════ 16. #51 18:9 出厂预置（坐标 ≤5% 容差）+ acd 分支校验 ══════════════
+  const sources189: Array<string> = ['com.tencent.ig', 'com.pubg.krmobile', 'com.tencent.tmgp.pubgmhd'];
+  for (let s: number = 0; s < sources189.length; s++) {
+    const m189: EditMapping = EditCodec.fromPresetText(REAL_18_9_LINE, 1, 1, 3, '18:9');
+    const iss189: Array<string> = EditCodec.validate(m189);
+    let maxX189: number = -1;
+    for (let i: number = 0; i < m189.controls.length; i++) {
+      if (m189.controls[i].x > maxX189) {
+        maxX189 = m189.controls[i].x;
+      }
+    }
+    let note189: boolean = false;
+    const nts189: Array<string> = EditCodec.notes(m189);
+    for (let i: number = 0; i < nts189.length; i++) {
+      if (nts189[i].indexOf('≤5% 历史容差') >= 0) {
+        note189 = true;
+      }
+    }
+    expect(items, `#51 18:9 出厂样本（${sources189[s]}）：validate 零问题 + x=5952 原值保留 + 容差提示`,
+      '23|0|5952|true', `${m189.controls.length}|${iss189.length}|${maxX189}|${note189}`);
+    const pk189: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(m189, SCREEN_MIN), SCREEN_MIN);
+    const pk189Dec: XyConfig = XiaoyaoCodec.decode(pk189);
+    const pk189Again: Uint8Array = XiaoyaoCodec.encode(pk189Dec, SCREEN_MIN);
+    expect(items, `#51 18:9 出厂样本（${sources189[s]}）：encode→decode→encode 逐字节一致`,
+      `${bytesHex(pk189)}|false`, `${bytesHex(pk189Again)}|${XiaoyaoCodec.lastEncodeTruncated}`);
+  }
+
+  const mkBranchMap = (t: number, k: number): EditMapping => {
+    const mm: EditMapping = EditCodec.blank();
+    const cc: EditControl = EditCodec.addControl(mm, t, 1000, 2000);
+    cc.keyRaw = k;
+    return mm;
+  };
+  const neg13: Array<string> = EditCodec.validate(mkBranchMap(XyOp.TYPE_KEEP_MOUSE, 25));
+  const neg20: Array<string> = EditCodec.validate(mkBranchMap(XyOp.TYPE_FIREKEY_SUPPORT, 110));
+  const neg10: Array<string> = EditCodec.validate(mkBranchMap(XyOp.TYPE_NORMAL, 10));
+  const neg3: Array<string> = EditCodec.validate(mkBranchMap(XyOp.TYPE_MOBA_NORMAL, 25));
+  expect(items, '#51 反例 type13+key25（鼠标分支不吃 type13）：被拒且说明「不写任何字节」',
+    'true', `${issuesHit(neg13, '鼠标键分支') && issuesHit(neg13, '不写任何字节')}`);
+  expect(items, '#51 反例 type20+key110（键盘分支不吃 type20）：被拒且说明「不写任何字节」',
+    'true', `${issuesHit(neg20, '键盘分支') && issuesHit(neg20, '不写任何字节')}`);
+  expect(items, '#51 反例 type1+key10（keyToDevice=0）：被拒且说明 usage 0',
+    'true', `${issuesHit(neg10, 'keyToDevice=0') && issuesHit(neg10, 'usage 0')}`);
+  expect(items, '#51 反例 type3+key25（鼠标分支不吃 type3）：被拒且说明「不写任何字节」',
+    'true', `${issuesHit(neg3, '鼠标键分支') && issuesHit(neg3, '不写任何字节')}`);
+  // 合法边界不得误伤：鼠标 EX 键 34 走 acd.b() 分支（keyToDevice=0 但原版照写）；27 走键盘分支 usage=3
+  expect(items, '#51 合法边界：type1+key34（鼠标 EX1）与 type1+key27 不被分支校验误拒',
+    '0|0', `${EditCodec.validate(mkBranchMap(XyOp.TYPE_NORMAL, 34)).length}|` +
+      `${EditCodec.validate(mkBranchMap(XyOp.TYPE_NORMAL, 27)).length}`);
+  expect(items, '#51 合法边界：type20+key25（鼠标分支）/ type3+key110（键盘分支）仍被接受',
+    '0|0', `${EditCodec.validate(mkBranchMap(XyOp.TYPE_FIREKEY_SUPPORT, 25)).length}|` +
+      `${EditCodec.validate(mkBranchMap(XyOp.TYPE_MOBA_NORMAL, 110)).length}`);
+
+  // ══════════════ 17. #49 walkOn=0 经 EditCodec 读回→写回不追加静步尾 ══════════════
+  const nwCfg: XyConfig = new XyConfig();
+  nwCfg.slot = 1;
+  nwCfg.gameId = 1;
+  const nwDir: XyDirection = new XyDirection();
+  nwDir.up = 94; nwDir.right = 109; nwDir.down = 108; nwDir.left = 107;
+  nwDir.centerX = 1098; nwDir.centerY = 2376; nwDir.r = 115;
+  nwDir.walkOn = 0;
+  nwDir.walkKey = 0;
+  nwCfg.direction = nwDir;
+  const nwKey: XyKey = new XyKey();
+  nwKey.type = XyOp.TYPE_NORMAL; nwKey.keyCode = 110; nwKey.x = 1000; nwKey.y = 2000;
+  nwCfg.keys = [nwKey];
+  const nwBytes: Uint8Array = XiaoyaoCodec.encode(nwCfg, SCREEN_MIN);
+  const nwDec: XyConfig = XiaoyaoCodec.decode(nwBytes);
+  const nwMap: EditMapping = EditCodec.fromXy(nwDec, SCREEN_MIN);
+  const nwIssues: Array<string> = EditCodec.validate(nwMap);
+  const nwAgain: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(nwMap, SCREEN_MIN), SCREEN_MIN);
+  expect(items, '#49 walkOn=0：decode→fromXy→toXy→encode 逐字节一致、不加静步尾、validate 零问题',
+    `${bytesHex(nwBytes)}|0|0|0|false`,
+    `${bytesHex(nwAgain)}|${nwDec.direction === null ? -1 : nwDec.direction.walkOn}|` +
+      `${nwMap.direction === null ? -1 : nwMap.direction.walkOn}|${nwIssues.length}|` +
+      `${bytesHex(nwAgain).indexOf('84 00 82') >= 0}`);
+
+  // ══════════════ 18. #52A repeatSwitchDevice 贯通 ══════════════
+  const rsSamples: Array<number> = [10, 13];
+  for (let i: number = 0; i < rsSamples.length; i++) {
+    const rsCfg: XyConfig = new XyConfig();
+    rsCfg.slot = 1;
+    rsCfg.gameId = 1;
+    const rsKey: XyKey = new XyKey();
+    rsKey.type = XyOp.TYPE_AUTO_CLICK; rsKey.keyCode = 110;
+    rsKey.x = 1000; rsKey.y = 2000; rsKey.freq = 3;
+    rsCfg.keys = [rsKey];
+    rsCfg.repeatSwitch = rsSamples[i]; // 10/13 的 keyToDevice=0 → 流尾 84 00 85
+    const rsBytes: Uint8Array = XiaoyaoCodec.encode(rsCfg, SCREEN_MIN);
+    const rsDec: XyConfig = XiaoyaoCodec.decode(rsBytes);
+    const rsMap: EditMapping = EditCodec.fromXy(rsDec, SCREEN_MIN);
+    const rsBack: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(rsMap, SCREEN_MIN), SCREEN_MIN);
+    const rsJson: string = EditStore.toJsonText('rs', rsMap);
+    const rsLoaded: EditMapping | null = EditStore.fromJsonText(rsJson);
+    expect(items, `#52A repeatSwitch=${rsSamples[i]}：读回→编辑→写回尾字节 84 00 85 不变、DTO/clone 透传`,
+      `0|0|0|0|true|true`,
+      `${rsDec.repeatSwitchDevice}|${rsMap.repeatSwitchDevice}|` +
+        `${rsLoaded === null ? -2 : rsLoaded.repeatSwitchDevice}|` +
+        `${EditCodec.clone(rsMap).repeatSwitchDevice}|` +
+        `${bytesHex(rsBytes) === bytesHex(rsBack)}|` +
+        `${bytesHex(rsBack).indexOf('84 00 85') >= 0}`);
+  }
+  expect(items, '#52A EditMapping.repeatSwitchDevice 默认 -1（无回显）', '-1',
+    `${EditCodec.blank().repeatSwitchDevice}`);
+  expect(items, '#52A 旧存档缺 repeatSwitchDevice → 默认 -1', '-1',
+    `${oldMap === null ? -2 : oldMap.repeatSwitchDevice}`);
+
+  // ══════════════ 19. #72 存储健壮性（保留名 / 游戏名 JSON / 保存事务） ══════════════
+  expect(items, '#72 存档名拒绝 __auto__/__ 前缀保留名，并给出可读原因',
+    'false,false,true|true',
+    `${EditStore.isValidName('__auto__')},${EditStore.isValidName('__foo')},${EditStore.isValidName('正常')}|` +
+      `${EditStore.nameError('__auto__').indexOf('保留名') >= 0}`);
+  const legacyNames: string = '1:和平精英|2:PUBG:刺激战场|3:高德|地图';
+  expect(items, '#72 旧格式 id:name|... 兼容读取（含名字里的冒号）', '和平精英|PUBG:刺激战场|高德|',
+    `${SettingsStore.getGameNameFromRaw(legacyNames, 1)}|` +
+      `${SettingsStore.getGameNameFromRaw(legacyNames, 2)}|` +
+      `${SettingsStore.getGameNameFromRaw(legacyNames, 3)}|` +
+      `${SettingsStore.getGameNameFromRaw(legacyNames, 9)}`);
+  const updatedNames: string = SettingsStore.updateGameNamesRaw(legacyNames, 4, 'A:B|C');
+  expect(items, '#72 游戏名含 : 与 | 可保存回读（JSON 存储，旧条目保留）',
+    'true|A:B|C|和平精英|true',
+    `${updatedNames.charAt(0) === '['}|${SettingsStore.getGameNameFromRaw(updatedNames, 4)}|` +
+      `${SettingsStore.getGameNameFromRaw(updatedNames, 1)}|` +
+      `${updatedNames.indexOf('"name":"A:B|C"') >= 0}`);
+  const clearedNames: string = SettingsStore.updateGameNamesRaw(updatedNames, 4, '');
+  expect(items, '#72 清空游戏名只删该条、其余保留；validateGameName 拦超长/控制字符', '|和平精英|true|true|true',
+    `${SettingsStore.getGameNameFromRaw(clearedNames, 4)}|` +
+      `${SettingsStore.getGameNameFromRaw(clearedNames, 1)}|` +
+      `${SettingsStore.validateGameName('A:B|C').length === 0}|` +
+      `${SettingsStore.validateGameName('x'.repeat(40)).length > 0}|` +
+      `${SettingsStore.validateGameName('a\nb').length > 0}`);
+  const txMap: EditMapping = EditCodec.blank();
+  let txText: string = '';
+  const txFail: boolean = EditStore.saveTransaction('tx', txMap, 12345,
+    (t: string, text: string): boolean => {
+      txText = text;
+      return false;
+    });
+  expect(items, '#72 保存失败不污染 updatedAt（writer 返回 false → 保持 0）', 'false|0',
+    `${txFail}|${txMap.updatedAt}`);
+  const txOk: boolean = EditStore.saveTransaction('tx', txMap, 12345,
+    (t: string, text: string): boolean => {
+      txText = text;
+      return true;
+    });
+  expect(items, '#72 保存成功才提交 updatedAt，落盘文本使用同一时间',
+    'true|12345|true', `${txOk}|${txMap.updatedAt}|${txText.indexOf('"updatedAt":12345') >= 0}`);
+
+  const fsA: Map<string, string> = new Map<string, string>();
+  fsA.set('/t/x.json', 'old');
+  fsA.set('/t/x.json.tmp', 'new');
+  const existsA = (p: string): boolean => fsA.has(p);
+  const unlinkA = (p: string): void => {
+    fsA.delete(p);
+  };
+  const renameNoOverwrite = (a: string, b: string): boolean => {
+    if (fsA.has(b) || !fsA.has(a)) {
+      return false;
+    }
+    const v: string | undefined = fsA.get(a);
+    if (v === undefined) {
+      return false;
+    }
+    fsA.delete(a);
+    fsA.set(b, v);
+    return true;
+  };
+  const okA: boolean = EditReplacePolicy.replace('/t/x.json.tmp', '/t/x.json',
+    existsA, renameNoOverwrite, unlinkA);
+  check(items, '#72 rename 不覆盖目标的 FS：先备份旧档再替换，成功清理 .bak', 'true|new|false',
+    `${okA}|${fsA.get('/t/x.json')}|${fsA.has('/t/x.json.bak')}`,
+    okA && fsA.get('/t/x.json') === 'new' && !fsA.has('/t/x.json.bak'));
+
+  const fsB: Map<string, string> = new Map<string, string>();
+  fsB.set('/t/y.json', 'old');
+  fsB.set('/t/y.json.tmp', 'new');
+  let failWrites: number = 2; // 两次 tmp→target 都失败（模拟 rename 不可用）
+  const renameFail = (a: string, b: string): boolean => {
+    if (a === '/t/y.json.tmp' && b === '/t/y.json' && failWrites > 0) {
+      failWrites -= 1;
+      return false;
+    }
+    if (!fsB.has(a)) {
+      return false;
+    }
+    const v: string | undefined = fsB.get(a);
+    if (v === undefined) {
+      return false;
+    }
+    fsB.delete(a);
+    fsB.set(b, v);
+    return true;
+  };
+  const okB: boolean = EditReplacePolicy.replace('/t/y.json.tmp', '/t/y.json',
+    (p: string): boolean => fsB.has(p), renameFail, (p: string): void => {
+      fsB.delete(p);
+    });
+  check(items, '#72 两次 rename 失败：回滚后旧档仍是 old、无 .bak 残留', 'false|old|false',
+    `${okB}|${fsB.get('/t/y.json')}|${fsB.has('/t/y.json.bak')}`,
+    !okB && fsB.get('/t/y.json') === 'old' && !fsB.has('/t/y.json.bak'));
 
   return items;
 }

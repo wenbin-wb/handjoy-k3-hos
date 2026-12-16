@@ -54,6 +54,18 @@
 export const MACRO_TYPE_CLICK: number = 101;
 /** 动作类型：滑动（`MacroKeyBean.TYPE_MACRO_SLIDE` = 102，`MacroKeyBean.java:7`） */
 export const MACRO_TYPE_SLIDE: number = 102;
+/**
+ * 执行方式：单次（1）/ 循环（2）。
+ * 依据：`KeyBean.MacroAttribute.runMode` 默认 1（`KeyBean.java:124`），
+ * `DragViewConfigKeyRecordMacroUtman2.java:506-517` 点「单次执行」→ setRunMode(1)、
+ * 点「循环执行」→ setRunMode(2)；Android 侧由手机端宏播放服务读取
+ * （`touchservice/service/a.java:486`：`getRunMode() == 2` 传入 loop 标志）。
+ * ⚠ `0x2100` 的 `aby.java#c()` 只编码 actions，**完全不读 runMode**（见 MacroCodec 文件头），
+ * 所以本字段只是与 Android 模型对齐的 UI 元数据，不进任何设备字节。
+ */
+export const MACRO_RUN_SINGLE: number = 1;
+/** 执行方式：循环（2，见 `MACRO_RUN_SINGLE` 注释） */
+export const MACRO_RUN_LOOP: number = 2;
 
 /**
  * `MacroKeyBean.MACRO_KEY_LIMIT` = 5（`MacroKeyBean.java:5`）。
@@ -103,6 +115,11 @@ export class MacroDef {
   macroId: number = 1;
   /** 宏名（`MacroUtmanBean.getName()`，只影响 UI） */
   name: string = '';
+  /**
+   * 执行方式（1=单次 / 2=循环；`MacroUtmanBean.runMode`，`MacroUtmanBean.java:18`）。
+   * 仅 UI 元数据：`aby.java#c()` 不读它，不进 0x2100 字节（见 `MACRO_RUN_SINGLE` 注释）。
+   */
+  runMode: number = MACRO_RUN_SINGLE;
   /** 动作列表（`MacroUtmanBean.getActions()`），顺序即编码顺序 */
   actions: Array<MacroAction> = [];
 }

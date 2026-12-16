@@ -18,7 +18,8 @@ export class EditorToolbarCallbacks {
   };
   onMacro: () => void = (): void => {
   };
-  onSaveExternal: () => void = (): void => {
+  /** 保存到外设：slot=1（A 空间，默认）/ slot=2（M 空间）；通道恒 0x2102，只有包头槽位不同（#80） */
+  onSaveExternal: (slot: number) => void = (slot: number): void => {
   };
   onRestoreDefault: () => void = (): void => {
   };
@@ -90,6 +91,7 @@ export struct EditorToolbar {
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
             .accessibilityText('添加按键，打开方向键菜单')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .bindMenu([
               { value: '键鼠方向键', action: (): void => { this.callbacks.onAddKbm(); } },
               // #24：按机型分档（adapter.a.b()：1/3/6=键鼠，2/4/5/8=手柄，Xmax=8 菜单为空）
@@ -109,6 +111,7 @@ export struct EditorToolbar {
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
             .accessibilityText('切换数据：读取 A/M 空间、本地存档或预置')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               this.callbacks.onSwitchData();
             })
@@ -120,7 +123,8 @@ export struct EditorToolbar {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
-            .accessibilityText('按键宏：本版不下发宏，仅保留已有宏映射')
+            .accessibilityText('按键宏：打开宏库与按键绑定，保存到外设时写入 0x2100')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               this.callbacks.onMacro();
             })
@@ -132,17 +136,22 @@ export struct EditorToolbar {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
-            .accessibilityText('更多操作：保存到外设、恢复默认、保存到本地、设置游戏名称')
-            // 「更多」菜单按 KeysMapToolBar.java:174-200 的顺序与文案：
-            //   保存到外设（原版带子菜单 A/M：keys_map_toolbar_more_0_sub）→ 恢复默认 → 保存到本地 → 查看包名和分辨率
-            // #15：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取；「保存到外设」收敛为 A 空间确认，
-            // 不再提供「保存到 M 空间」假入口（确认弹窗里注明这一限制）。
+            .accessibilityText('更多操作：保存到外设 A 空间或 M 空间、恢复默认、保存到本地、设置游戏名称')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            // 「更多」菜单按 KeysMapToolBar.java:236-240：keys_map_save_auto → A 空间(slot=1)、
+            // keys_map_save_mannual → M 空间(slot=2)。两者共用写入通道 0x2102，仅包头 header[3] 不同（#80）。
             // 「导入游戏截图」「演示按键」是鸿蒙独有的补充项，放在安卓原有项之后
             .bindMenu([
               {
-                value: '保存到外设',
+                value: '保存到外设（A 空间）',
                 action: (): void => {
-                  this.callbacks.onSaveExternal();
+                  this.callbacks.onSaveExternal(1);
+                }
+              },
+              {
+                value: '保存到外设（M 空间）',
+                action: (): void => {
+                  this.callbacks.onSaveExternal(2);
                 }
               },
               {
@@ -199,6 +208,7 @@ export struct EditorToolbar {
               .backgroundColor($r('app.color.editor_button_bg'))
               .borderRadius($r('app.float.radius_chip'))
               .accessibilityText(this.bgVisible ? '隐藏对齐截图背景' : '显示对齐截图背景')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
                 this.callbacks.onToggleBg();
               })
@@ -221,6 +231,7 @@ export struct EditorToolbar {
             .backgroundColor($r('app.color.editor_close_bg'))
             .borderRadius(8)
             .accessibilityText('关闭编辑器，有未保存修改会先确认')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               // #15：有未保存修改时先确认「放弃修改？」
               this.callbacks.onClose();

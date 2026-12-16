@@ -489,15 +489,14 @@ export class HjSelfTest {
 
   /**
    * cmd 218 序列号（源 z1/afo.java:17-22）：aejVar.a(0,16) 取 16 字节 → zq.b(bytes, false) 逐字节 `%x`、不补零。
-   * 夹具 16 字节 [03 01 01 00 01 00 06 09 00 00 02 02 00 05 08 01] → "3110106900220581"；
+   * 夹具 16 字节 [0A 0B 0C 0D 01 02 03 04 05 06 07 08 09 0E 0F 10] → "abcd123456789ef10"（#76 合成值，不用真机序列号）；
    * payload 不足 16 时 aej.a(0,16) 返回空数组 → zq.b 得空串，原版 setDeviceSerizeNo("")。
    */
   private static checkSerial(report: SelfTestReport): void {
     const parser: HjProtocolParser = HjSelfTest.parser(3);
-    const payload: Uint8Array = new Uint8Array([0x03, 0x01, 0x01, 0x00, 0x01, 0x00, 0x06, 0x09,
-      0x00, 0x00, 0x02, 0x02, 0x00, 0x05, 0x08, 0x01]);
+    const payload: Uint8Array = new Uint8Array([0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x0F, 0x10]);
     parser.parseFrame(HjSelfTest.framesOf(HjFrameBuilder.build(HjCmd.SERIAL, payload))[0]);
-    HjSelfTest.add(report, '序列号(218)：zq.b(false) 逐字节 %x 不补零', '3110106900220581', parser.info.serial);
+    HjSelfTest.add(report, '序列号(218)：zq.b(false) 逐字节 %x 不补零', 'abcd123456789ef10', parser.info.serial);
     parser.parseFrame(HjSelfTest.framesOf(HjFrameBuilder.build(HjCmd.SERIAL, new Uint8Array([0x03, 0x01])))[0]);
     HjSelfTest.add(report, '序列号(218)：payload<16 → 空串（aej.a 返回空数组）', '', parser.info.serial);
   }
@@ -571,6 +570,25 @@ export class HjSelfTest {
     }
     HjSelfTest.add(report, '键位槽写入→回读闭环', '78,80,95,119,25,28,79', back.join(','));
     HjSelfTest.add(report, '键位槽写入帧长度', '20', `${wf.length}`);
+
+    // #75⑤（源 z1/aex.java:23-28）：只有 deviceType 6（King 表）/3（Kmax 表）才产出 CJCZ 键位槽事件，
+    // 其它型号（如 type 8）源实现不产生事件——不能拿 King 表兜底。
+    const type8Events: Array<HjInputEvent> = HjSelfTest.parser(8).parseFrame(frames[0]);
+    let type8CjzcCount: number = 0;
+    for (let i = 0; i < type8Events.length; i++) {
+      if (type8Events[i].kind === HjEventKind.CJZC) {
+        type8CjzcCount++;
+      }
+    }
+    HjSelfTest.add(report, '键位槽回包：type 8 不产生 CJZC 事件', '0', `${type8CjzcCount}`);
+    const type3Events: Array<HjInputEvent> = HjSelfTest.parser(3).parseFrame(frames[0]);
+    let type3Keys: number = -1;
+    for (let i = 0; i < type3Events.length; i++) {
+      if (type3Events[i].kind === HjEventKind.CJZC) {
+        type3Keys = type3Events[i].keyList.length;
+      }
+    }
+    HjSelfTest.add(report, '键位槽回包：type 3（Kmax）仍产出 7 个键', '7', `${type3Keys}`);
   }
 
   /**
@@ -622,7 +640,7 @@ export class HjSelfTest {
     HjSelfTest.add(report, '152 键位槽写入回包：payload[1]=槽位 2', 'CJZCACK:2', HjSelfTest.eventSummary(ack));
 
     parser.parseFrame(HjSelfTest.framesOf(HjFrameBuilder.build(HjCmd.SERIAL,
-      new Uint8Array([0x03, 0x01, 0x01, 0x00, 0x01, 0x00, 0x06, 0x09, 0x00, 0x00, 0x02, 0x02, 0x00, 0x05, 0x08, 0x01])))[0]);
+      new Uint8Array([0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x0F, 0x10])))[0]);
     const text: string = 'HJ1234567890ABCD';
     const ascii: Uint8Array = new Uint8Array(16);
     for (let i = 0; i < text.length; i++) {
@@ -631,7 +649,7 @@ export class HjSelfTest {
     const note: Array<HjInputEvent> = parser.parseFrame(HjSelfTest.framesOf(HjFrameBuilder.build(HjCmd.SERIAL_SET, ascii))[0]);
     HjSelfTest.add(report, '224 序列号设置回包：UTF-8 回显文本可观测', `NOTE:设置序列号回包：${text}`,
       HjSelfTest.eventSummary(note));
-    HjSelfTest.add(report, '224 不改写设备序列号（仍为 218 的十六进制）', '3110106900220581', parser.info.serial);
+    HjSelfTest.add(report, '224 不改写设备序列号（仍为 218 的十六进制）', 'abcd123456789ef10', parser.info.serial);
   }
 
   /**
@@ -737,11 +755,10 @@ export class HjSelfTest {
     HjSelfTest.add(report, 'V2 固件：长度 9 → firmwareGit=0', '8.5/B/17/0',
       `${p9.info.firmwareMajor}.${p9.info.firmwareMinor}/${p9.info.imageAbi}/${p9.info.ic}/${p9.info.firmwareGit}`);
 
-    const sn: Uint8Array = new Uint8Array([0x03, 0x01, 0x01, 0x00, 0x01, 0x00, 0x06, 0x09, 0x00, 0x00,
-      0x02, 0x02, 0x00, 0x05, 0x08, 0x01]);
+    const sn: Uint8Array = new Uint8Array([0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x0F, 0x10]);
     const p2: HjProtocolParser = HjSelfTest.parser(6);
     p2.parseV2Serial(sn);
-    HjSelfTest.add(report, 'V2 序列号：逐字节 %x 拼接', '3110106900220581', `${p2.info.serial}`);
+    HjSelfTest.add(report, 'V2 序列号：逐字节 %x 拼接', 'abcd123456789ef10', `${p2.info.serial}`);
 
     const empty: HjProtocolParser = HjSelfTest.parser(6);
     empty.parseV2Firmware(new Uint8Array([0x00, 0x01]));

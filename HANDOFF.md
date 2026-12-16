@@ -2,7 +2,7 @@
 
 > 本仓库是「HandJoy K3 键鼠 → 鸿蒙端工具」的完整工程与文档。
 > 目标：在一台**能连真机**的电脑上继续完成「逍遥模式写入」的真机验证与编辑器开发。
-> 最后更新：2026-12-15（第一轮 #1–#17 已合并 main 并完成 K3 真机回归；第二轮 #18–#40 已关闭 35/40，剩余 #17/#33/#39 架构拆分与 #13/#36 总览，见 [docs/18-second-round-report.md](docs/18-second-round-report.md)）
+> 最后更新：2026-12-16（第四轮 #49–#78 修复中；第一/二/三轮已修复并真机回归；第二轮报告的数字与声明已按 #77 在 [docs/18](docs/18-second-round-report.md) 文末「第四轮勘误」订正；第四轮清单位于 Lead 的 docs/22）
 
 ---
 
@@ -46,7 +46,7 @@ devecocli build
 devecocli run --device <真机序列号>     # devecocli device list 查看
 ```
 
-> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）；本地签名材料可参考 `build-profile.local.json5.example`（示例不含真实口令）。
+> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）；本地签名材料可参考 `build-profile.local.json5.example`（示例不含真实口令）；**只能**把其中 `app.signingConfigs` 合并进 `build-profile.json5`，`build-profile.local.json5` 不会被仓库/构建自动读取。
 > 若 `devecocli build` 报签名相关错误，先执行上面第 2 步。
 >
 > 生成签名后该文件会被本地修改。想让 `git status` 保持干净，可执行：
@@ -197,8 +197,9 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 
 ## 6. 接下来该做什么（建议顺序）
 
-> **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（协议 100、逍遥 80、预置桥接 54、
+> **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（当时 协议 100、逍遥 80、预置桥接 54、
 > 宏 55、编辑器 62、预置 33）与 225B 回读夹具逐字节回归；`devecocli build` 成功、`check lint` 0 error、`check arkts` 0 error。
+> **2026-12-16 第四轮（#49–#78）**：自检现为 协议 102 / 逍遥 90 / 桥接 54 / 宏 55 / 编辑 87 / 预置 34（诊断页预置 34+11=45）；`check lint` 0 error / 9 warning；`check arkts` 0 error / 21 warning（权限提示）；本轮明细见 Lead 的 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
 > **本轮没有真机/模拟器**——以下真机项仍须按原顺序验证。逐项说明见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)。
 > 关键待真机回归：V1 写通道/通知、V2 按型号通知（K3 仅 FFF3，Tmax/Xmax 仅 FFF2）、写入超时与重试、K3 压枪写入、
 > 退后台切 HID/回前台恢复 CONFIG、编辑器 dirty（返回/切换数据确认）、截图透明度与比例提示、保存成功引导的「去设备测试」往返。
@@ -234,7 +235,7 @@ Issue #1–#17 静态对齐修复轮（构建/自检通过，真机未复测）�
 - ArkUI 大坑（已两次踩到，**写面板必看**）：`@Builder` 参数按值传递，状态变化后不刷新；
   需要刷新的必须用 `@Component + @Prop`（见 `view/EditorWidgets.ets` 的 SegBtn/DirKeyCell 与 `view/Widgets.ets` 注释）。
   面板读嵌套对象字段的方法必须手动读 `renderTick` 建依赖，否则不重算。
-- 2026-12-15 修复轮后 lint warning 8 条（`Widgets` 5、`EditorWidgets` 2、`PageContainer` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）。
+- 2026-12-16 第四轮后 lint warning 9 条（`Widgets` 5、`EditorWidgets` 2、`EditorToolbar` 1、`PageContainer` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）；`check arkts` 0 error / 21 条权限声明 warning。
 
 ---
 ## 7. 代码地图（改代码从这里进）
@@ -272,8 +273,8 @@ entry/src/main/ets/
 
 > **以下 1～5 项已在 2026-12-13 真机取得，见 [docs/12](docs/12-realdevice-verification.md)；6 项待取。**
 
-1. ~~设备信息~~ → 已取得：HUAWEI Pura 80 Pro+ / HarmonyOS 7.0.0.111 / API 26；键盘 `HJ K3       F82`，
-   固件 **8.5**、IC **17**、序列号 **3110106900220581**、镜像 B、K3 不上报电量
+1. ~~设备信息~~ → 已取得：HUAWEI Pura 80 Pro+ / HarmonyOS 7.0.0.111 / API 26；键盘 `HJ K3       F**`，
+   固件 **8.5**、IC **17**、序列号 **3110***0581**、镜像 B、K3 不上报电量
 2. ~~协议代际~~ → 已取得：**V2（0xFFF0）**
 3. ~~逍遥通道~~ → 已取得：主通道 + 原始通道均存在；压枪档 0、参数 `00 00 00 00`；
    **剩余空间原版从不读取**（非故障）

@@ -12,11 +12,13 @@
  * - `support` 是 `Uint8Array`，JSON 里落成 **4 个数字的数组**（`JSON.stringify` 对 TypedArray 会产出
  *   `{"0":0,...}` 这种对象，故显式转 `Array<number>`；读取时再按 4 字节回填并 `& 0xFF`）。
  * - `direction`/`mouse` 为 `null` 时落 `null`（保持"有无该控件"的语义，不用"字段缺失"表达）。
- * - 写入策略与 `docs/03-mapping-model.md` §6.1 原版一致：**先写 `<name>.json.tmp` 再改名替换**，
- *   中途失败不会留下半截文件（改名失败才回退直接写，并记日志）。
- * - 文件名安全过滤见 `isValidName`：拒绝 `..`、`/`、`\`、前导 `.`、控制字符与 `< > : " | ? *`，
- *   长度 1..64、不允许首尾空白 —— 因此不存在路径穿越。
- * - `list()` 按 `updatedAt` **倒序**（同刻按名字升序），返回空数组而不是 null。
+ * - 写入策略（#72）：**先写 `<name>.json.tmp` 再原子 rename 替换**；rename 失败时走
+ *   `EditReplacePolicy` 的「备份旧档 → 替换 → 失败回滚」，绝不再先删旧档，也不回退直接写目标；
+ *   只有写入成功才把新的 `updatedAt` 提交回内存模型（失败不污染指纹）。
+ * - 文件名安全过滤见 `isValidName`/`nameError`：拒绝 `..`、`/`、`\`、前导 `.`、控制字符与
+ *   `< > : " | ? *`，长度 1..64、不允许首尾空白、拒绝 `__` 前缀保留名（`__auto__` 等）——
+ *   因此不存在路径穿越，也不会让用户存档与自动存档互相覆盖。
+ * - `list()` 按 `updatedAt` **倒序**（同刻按名字升序），返回空数组而不是 null；跳过保留名文件。
  *
  * 生命周期：应用启动时（如 `EntryAbility.onCreate`）调一次 `EditStore.init(context.filesDir)`；
  * 未 init 时 `save/load/remove/list` 都是安全失败（返回 false/null/空数组 + 错误日志），不抛异常。
@@ -26,6 +28,7 @@ import { AppLog } from './AppLog';
 import { XyDirection, XyMotion, XyMouse, XyPoint } from '../protocol/XiaoyaoModel';
 import { EditControl, EditMapping } from '../protocol/EditModel';
 import { XyOp } from '../protocol/XiaoyaoCodec';
+import { MacroAction, MacroDef } from '../protocol/MacroModel';
 
 /** 已保存映射的列表项（`list()` 用，不含全部控件数据，避免列表页把每份映射都完整解析） */
 export class EditedMappingMeta {
@@ -63,6 +66,12 @@ class EditStoreConst {
   static readonly SEP: string = '/';
   /** 异常退出/隐藏时的自动存档名（不出现在用户存档列表；Issue #20 对齐安卓 AutoSaved） */
   static readonly AUTO_NAME: string = '__auto__';
+  /** 保留名前缀（`__auto__` 等内部名；用户存档名禁止以此开头，#72） */
+  static readonly RESERVED_PREFIX: string = '__';
+  /** 中文保留名「自动存档」（iOS 对齐 #82-2：禁止用户把配置命名为自动存档，避免与硬件自动槽位混淆） */
+  static readonly AUTO_LABEL: string = '自动存档';
+  /** 原子替换失败时的旧档备份后缀（先备份→替换→成功才清理；失败回滚备份，#72） */
+  static readonly BAK_SUFFIX: string = '.bak';
 }
 
 // ═══════════════════════════════════════════════════════════════ 落盘 DTO（JSON 形状）
@@ -136,6 +145,28 @@ class EditMotionDto {
   rDevice: number = 0;
 }
 
+/** 宏动作落盘 DTO（字段名 = `MacroAction`；旧存档没有 `macros` → 空数组） */
+class MacroActionDto {
+  type: number = 101;
+  x: number = 0;
+  y: number = 0;
+  endX: number = 0;
+  endY: number = 0;
+  delayMs: number = 0;
+  durationMs: number = 0;
+  startDurationMs: number = 0;
+  endDurationMs: number = 0;
+  slideDurationMs: number = 0;
+}
+
+/** 宏落盘 DTO（`MacroDef`；runMode 是 UI 元数据，不进 0x2100 字节） */
+class MacroDefDto {
+  macroId: number = 1;
+  name: string = '';
+  runMode: number = 1;
+  actions: Array<MacroActionDto> = [];
+}
+
 class EditMappingDto {
   title: string = '';
   desc: string = '';
@@ -154,7 +185,11 @@ class EditMappingDto {
   mouse: EditMouseDto | null = null;
   motions: Array<EditMotionDto> = [];
   controls: Array<EditControlDto> = [];
+  /** 按键宏库（旧存档缺省 []） */
+  macros: Array<MacroDefDto> = [];
   repeatSwitch: number = 0;
+  /** #52A 重复点击尾设备字节回显（旧存档缺省 -1） */
+  repeatSwitchDevice: number = -1;
   support: Array<number> = [];
   updatedAt: number = 0;
 }
@@ -233,6 +268,26 @@ interface EditMotionJson {
   rDevice?: number | null;
 }
 
+interface MacroActionJson {
+  type?: number | null;
+  x?: number | null;
+  y?: number | null;
+  endX?: number | null;
+  endY?: number | null;
+  delayMs?: number | null;
+  durationMs?: number | null;
+  startDurationMs?: number | null;
+  endDurationMs?: number | null;
+  slideDurationMs?: number | null;
+}
+
+interface MacroDefJson {
+  macroId?: number | null;
+  name?: string | null;
+  runMode?: number | null;
+  actions?: Array<MacroActionJson> | null;
+}
+
 interface EditMappingJson {
   title?: string | null;
   desc?: string | null;
@@ -250,7 +305,9 @@ interface EditMappingJson {
   mouse?: EditMouseJson | null;
   motions?: Array<EditMotionJson> | null;
   controls?: Array<EditControlJson> | null;
+  macros?: Array<MacroDefJson> | null;
   repeatSwitch?: number | null;
+  repeatSwitchDevice?: number | null;
   support?: Array<number> | null;
   updatedAt?: number | null;
 }
@@ -282,7 +339,7 @@ export class EditStore {
     }
     EditStore.dirPath = root + EditStoreConst.SEP + EditStoreConst.DIR_NAME;
     if (EditStore.ensureDir()) {
-      AppLog.info(EditStoreConst.TAG, `映射存储就绪：${EditStore.dirPath}`);
+      AppLog.info(EditStoreConst.TAG, `映射存储就绪（目录长度 ${EditStore.dirPath.length}）`);
     }
   }
 
@@ -313,8 +370,8 @@ export class EditStore {
         continue;
       }
       const name: string = fileName.substring(0, fileName.length - EditStoreConst.SUFFIX.length);
-      if (name === EditStoreConst.AUTO_NAME) {
-        continue; // 自动存档不进入用户列表（在「更多 → 恢复自动存档」里单独入口，Issue #20）
+      if (EditStore.isReservedName(name)) {
+        continue; // 保留名（自动存档 __auto__ 等）不进入用户列表；自动存档另有「恢复自动存档」入口
       }
       const m: EditMapping | null = EditStore.load(name);
       if (m === null) {
@@ -340,12 +397,24 @@ export class EditStore {
 
   /**
    * 保存一份映射（同名覆盖）。
-   * 副作用：把 `m.updatedAt` 刷新为当前时间（列表排序依据），再落盘。
+   * 副作用：**写入成功后**才把 `m.updatedAt` 刷新为本次时间（列表排序依据）。
+   * #72：写入失败时 `m.updatedAt` 保持原值（否则 `JSON.stringify(mapping)` 指纹变化，
+   * 原本干净的映射会被判 dirty，关闭时误弹「未保存的修改」）。
    * @returns true = 已写入；false = 名字非法 / 未 init / IO 失败（均已记日志，不抛异常）
    */
   static save(name: string, m: EditMapping): boolean {
-    if (!EditStore.isValidName(name)) {
-      AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝保存：「${name}」`);
+    return EditStore.saveVia(name, m, EditStore.writeAtomic);
+  }
+
+  /**
+   * 保存事务（#72；写入策略可注入，自检用假 writer 验证「失败不污染 updatedAt」）。
+   * 序列化时用 `toJsonTextAt(name, m, stamp)` **不修改 m**；只有 writer 返回 true 才提交 `m.updatedAt`。
+   */
+  static saveVia(name: string, m: EditMapping,
+    writer: (target: string, text: string) => boolean): boolean {
+    const nameErr: string = EditStore.nameError(name);
+    if (nameErr.length > 0) {
+      AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝保存（${EditStore.safeRef(name)}）：${nameErr}`);
       return false;
     }
     if (m === undefined || m === null) {
@@ -355,54 +424,78 @@ export class EditStore {
     if (!EditStore.ensureDir()) {
       return false;
     }
-    m.updatedAt = Date.now();
+    return EditStore.saveTransaction(name, m, Date.now(), writer);
+  }
+
+  /**
+   * 保存事务的纯核心（#72；自检可直接调用，不碰文件系统）：校验已由调用方完成。
+   * 序列化时用 `toJsonTextAt(name, m, stamp)` **不修改 m**；只有 writer 返回 true 才提交 `m.updatedAt`。
+   */
+  static saveTransaction(name: string, m: EditMapping, stamp: number,
+    writer: (target: string, text: string) => boolean): boolean {
     let text: string = '';
     try {
-      text = EditStore.toJsonText(name, m);
+      text = EditStore.toJsonTextAt(name, m, stamp);
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `序列化映射失败（${name}）：${EditStore.errText(e)}`, e);
+      AppLog.error(EditStoreConst.TAG, `序列化映射失败（${EditStore.safeRef(name)}）：${EditStore.errText(e)}`, e);
       return false;
     }
     const target: string = EditStore.pathFor(name);
+    if (!writer(target, text)) {
+      // #72：不再「删旧档后直接写目标」；失败保持旧档与内存 updatedAt 原样
+      AppLog.error(EditStoreConst.TAG, `写入映射失败，旧存档保持不变（${EditStore.safeRef(name)}）`);
+      return false;
+    }
+    m.updatedAt = stamp;
+    AppLog.info(EditStoreConst.TAG,
+      `映射已保存（${EditStore.safeRef(name)}，${m.controls.length} 控件，${text.length} 字符）`);
+    return true;
+  }
+
+  /**
+   * 原子写入：先写 `<name>.json.tmp`，再 rename 覆盖（`renameOver` 内部带备份回滚）。
+   * 任何一步失败都保持旧目标文件不动，并清理临时文件。
+   */
+  private static writeAtomic(target: string, text: string): boolean {
     const tmp: string = target + EditStoreConst.TMP_SUFFIX;
     if (!EditStore.writeText(tmp, text)) {
+      EditStore.tryRemove(tmp);
       return false;
     }
     if (EditStore.renameOver(tmp, target)) {
-      AppLog.info(EditStoreConst.TAG,
-        `映射已保存：${name}（${m.controls.length} 控件，${text.length} 字符）`);
       return true;
     }
-    // 改名失败：删临时文件后回退直接写目标文件（宁可少一次原子性，也不要丢用户编辑）
     EditStore.tryRemove(tmp);
-    if (EditStore.writeText(target, text)) {
-      AppLog.warn(EditStoreConst.TAG, `映射已写入（非原子路径）：${name}`);
-      return true;
-    }
     return false;
   }
 
-  /** 读取一份映射；文件不存在 / 名字非法 / 格式或版本不对 → null（并记日志） */
   /** 写自动存档（异常退出/隐藏时；Issue #20）。不进入 list()，只供 EditorPage 恢复。 */
   static saveAuto(m: EditMapping): boolean {
-    return EditStore.save(EditStoreConst.AUTO_NAME, m);
+    // 内部保留名，绕过用户名的保留前缀校验（仍走同一套写入/updatedAt 事务）
+    return EditStore.saveVia(EditStoreConst.AUTO_NAME, m, EditStore.writeAtomic);
   }
 
   /** 读取自动存档；没有/损坏返回 null（不抛异常） */
   static loadAuto(): EditMapping | null {
-    return EditStore.load(EditStoreConst.AUTO_NAME);
+    return EditStore.loadImpl(EditStoreConst.AUTO_NAME);
   }
 
   /** 删除自动存档（用户恢复/显式保存后调用） */
   static clearAuto(): boolean {
-    return EditStore.remove(EditStoreConst.AUTO_NAME);
+    return EditStore.removeImpl(EditStoreConst.AUTO_NAME);
   }
 
+  /** 读取一份映射；文件不存在 / 名字非法 / 格式或版本不对 → null（并记日志） */
   static load(name: string): EditMapping | null {
-    if (!EditStore.isValidName(name)) {
-      AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝读取：「${name}」`);
+    const nameErr: string = EditStore.nameError(name);
+    if (nameErr.length > 0) {
+      AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝读取（${EditStore.safeRef(name)}）：${nameErr}`);
       return null;
     }
+    return EditStore.loadImpl(name);
+  }
+
+  private static loadImpl(name: string): EditMapping | null {
     if (EditStore.dirPath.length === 0) {
       AppLog.warn(EditStoreConst.TAG, 'EditStore 尚未 init(filesDir)，无法读取');
       return null;
@@ -411,27 +504,32 @@ export class EditStore {
     let text: string = '';
     try {
       if (!fs.accessSync(path)) {
-        AppLog.warn(EditStoreConst.TAG, `映射不存在：${path}`);
+        AppLog.warn(EditStoreConst.TAG, `映射不存在（${EditStore.safeRef(path)}）`);
         return null;
       }
       text = fs.readTextSync(path);
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `读取映射失败（${name}）：${EditStore.errText(e)}`, e);
+      AppLog.error(EditStoreConst.TAG, `读取映射失败（${EditStore.safeRef(name)}）：${EditStore.errText(e)}`, e);
       return null;
     }
     const m: EditMapping | null = EditStore.fromJsonText(text);
     if (m === null) {
-      AppLog.warn(EditStoreConst.TAG, `映射文件格式非法，已跳过：${path}`);
+      AppLog.warn(EditStoreConst.TAG, `映射文件格式非法，已跳过（${EditStore.safeRef(path)}）`);
     }
     return m;
   }
 
   /** 删除一份映射；删到了 true，不存在/名字非法/IO 失败 false */
   static remove(name: string): boolean {
-    if (!EditStore.isValidName(name)) {
-      AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝删除：「${name}」`);
+    const nameErr: string = EditStore.nameError(name);
+    if (nameErr.length > 0) {
+      AppLog.warn(EditStoreConst.TAG, `映射名非法，拒绝删除（${EditStore.safeRef(name)}）：${nameErr}`);
       return false;
     }
+    return EditStore.removeImpl(name);
+  }
+
+  private static removeImpl(name: string): boolean {
     if (EditStore.dirPath.length === 0) {
       AppLog.warn(EditStoreConst.TAG, 'EditStore 尚未 init(filesDir)，无法删除');
       return false;
@@ -442,52 +540,85 @@ export class EditStore {
         return false;
       }
       fs.unlinkSync(path);
-      AppLog.info(EditStoreConst.TAG, `映射已删除：${name}`);
+      AppLog.info(EditStoreConst.TAG, `映射已删除（${EditStore.safeRef(name)}）`);
       return true;
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `删除映射失败（${name}）：${EditStore.errText(e)}`, e);
+      AppLog.error(EditStoreConst.TAG, `删除映射失败（${EditStore.safeRef(name)}）：${EditStore.errText(e)}`, e);
       return false;
     }
   }
 
+  /** 是否保留名（`__` 前缀：自动存档 `__auto__` 等内部名，用户不可用作存档名，#72） */
+  static isReservedName(name: string): boolean {
+    return name !== undefined && name !== null &&
+      (name.indexOf(EditStoreConst.RESERVED_PREFIX) === 0 || name === EditStoreConst.AUTO_LABEL);
+  }
+
   /**
    * 映射名合法性（保存/读取/删除共用；也是 UI 输入框的校验依据）。
-   * 拒绝：空串、超长（>64）、首尾空白、`..`、`/`、`\`、前导 `.`、控制字符与 `< > : " | ? *`。
+   * 拒绝：空串、超长（>64）、首尾空白、`..`、`/`、`\`、前导 `.`、控制字符与 `< > : " | ? *`，
+   * 以及 `__` 前缀的保留名（`__auto__` 是自动存档名；让用户用它保存会当场被 clearAuto 删掉，Issue #72）。
    * 允许中文/空格（内部空格）/字母/数字/`_`/`-`/`(`/`)` 等文件名安全字符。
+   * 需要具体原因给用户提示时用 `nameError()`。
    */
   static isValidName(name: string): boolean {
+    return EditStore.nameError(name).length === 0;
+  }
+
+  /**
+   * 映射名不合法原因（空串 = 合法）。UI 保存弹窗应直接展示该文案（`EditStore.isValidName` 只是其布尔封装）。
+   */
+  static nameError(name: string): string {
     if (name === undefined || name === null) {
-      return false;
+      return '映射名不能为空';
     }
-    if (name.length === 0 || name.length > EditStoreConst.NAME_MAX) {
-      return false;
+    if (name.length === 0) {
+      return '映射名不能为空';
+    }
+    if (name.length > EditStoreConst.NAME_MAX) {
+      return `映射名最长 ${EditStoreConst.NAME_MAX} 个字符`;
     }
     if (name !== name.trim()) {
-      return false;
+      return '映射名首尾不能有空白';
     }
     if (name.indexOf('..') >= 0) {
-      return false;
+      return '映射名不能包含 ..';
     }
     if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
-      return false;
+      return '映射名不能包含 / 或 \\';
     }
     if (name.charAt(0) === '.') {
-      return false;
+      return '映射名不能以 . 开头';
     }
     if (/[\u0000-\u001F\u007F<>:"|?*]/.test(name)) {
-      return false;
+      return '映射名不能包含控制字符或 < > : " | ? *';
     }
-    return true;
+    if (name === EditStoreConst.AUTO_LABEL) {
+      return `「${EditStoreConst.AUTO_LABEL}」是保留名，请换一个名字`;
+    }
+    if (EditStore.isReservedName(name)) {
+      return `以「${EditStoreConst.RESERVED_PREFIX}」开头的是保留名（如自动存档 ${EditStoreConst.AUTO_NAME}），请换一个名字`;
+    }
+    return '';
   }
 
   // ══════════════════════════════════════════════════════ JSON 文本 ↔ 模型（可单独测）
 
   /** 模型 → 落盘 JSON 文本（`save` 的纯函数部分；自检无需文件系统即可验证往返） */
   static toJsonText(name: string, m: EditMapping): string {
+    return EditStore.toJsonTextAt(name, m, m.updatedAt);
+  }
+
+  /**
+   * 同 `toJsonText`，但按给定 `updatedAt` 序列化且**不修改 `m`**（#72 保存事务用：
+   * 写入成功后才把 stamp 提交到 `m.updatedAt`；任何失败路径都不污染内存模型）。
+   */
+  static toJsonTextAt(name: string, m: EditMapping, updatedAt: number): string {
     const file: EditFileDto = new EditFileDto();
     file.v = EditStoreConst.VERSION;
     file.name = name;
     file.mapping = EditStore.mappingToDto(m);
+    file.mapping.updatedAt = updatedAt;
     return JSON.stringify(file);
   }
 
@@ -542,6 +673,7 @@ export class EditStore {
     dto.slot = m.slot;
     dto.screenMin = m.screenMin;
     dto.repeatSwitch = m.repeatSwitch;
+    dto.repeatSwitchDevice = m.repeatSwitchDevice;
     dto.updatedAt = m.updatedAt;
     dto.support = EditStore.supportToArray(m.support);
     if (m.direction !== null) {
@@ -580,6 +712,33 @@ export class EditStore {
     }
     for (let i = 0; i < m.controls.length; i++) {
       dto.controls.push(EditStore.controlToDto(m.controls[i]));
+    }
+    for (let i = 0; i < m.macros.length; i++) {
+      dto.macros.push(EditStore.macroToDto(m.macros[i]));
+    }
+    return dto;
+  }
+
+  /** 宏 → DTO（动作字段一一对应，不做量化/换算） */
+  private static macroToDto(m: MacroDef): MacroDefDto {
+    const dto: MacroDefDto = new MacroDefDto();
+    dto.macroId = m.macroId;
+    dto.name = m.name;
+    dto.runMode = m.runMode;
+    for (let i = 0; i < m.actions.length; i++) {
+      const src: MacroAction = m.actions[i];
+      const a: MacroActionDto = new MacroActionDto();
+      a.type = src.type;
+      a.x = src.x;
+      a.y = src.y;
+      a.endX = src.endX;
+      a.endY = src.endY;
+      a.delayMs = src.delayMs;
+      a.durationMs = src.durationMs;
+      a.startDurationMs = src.startDurationMs;
+      a.endDurationMs = src.endDurationMs;
+      a.slideDurationMs = src.slideDurationMs;
+      dto.actions.push(a);
     }
     return dto;
   }
@@ -637,6 +796,7 @@ export class EditStore {
     m.slot = EditStore.readInt(mj.slot, m.slot);
     m.screenMin = EditStore.readInt(mj.screenMin, m.screenMin);
     m.repeatSwitch = EditStore.readInt(mj.repeatSwitch, m.repeatSwitch);
+    m.repeatSwitchDevice = EditStore.readInt(mj.repeatSwitchDevice, m.repeatSwitchDevice);
     m.updatedAt = EditStore.readInt(mj.updatedAt, m.updatedAt);
     m.support = EditStore.arrayToSupport(mj.support);
     const dirJson: EditDirectionJson | null = EditStore.asDirection(mj.direction);
@@ -683,6 +843,56 @@ export class EditStore {
             legacyDone = true;
           }
           m.controls.push(EditStore.controlFromJson(one, i, legacySupport));
+        }
+      }
+    }
+    // 按键宏库（#82）：旧存档没有 macros → 空数组；字段逐个带默认值，非对象条目跳过
+    if (mj.macros !== undefined && mj.macros !== null) {
+      if (!Array.isArray(mj.macros)) {
+        AppLog.warn(EditStoreConst.TAG, 'macros 字段不是数组，已忽略');
+      } else {
+        const arr: Array<MacroDefJson> = mj.macros;
+        for (let i = 0; i < arr.length; i++) {
+          const one: MacroDefJson | null = EditStore.asMacro(arr[i]);
+          if (one === null) {
+            AppLog.warn(EditStoreConst.TAG, `macros[${i}] 不是对象，已跳过`);
+            continue;
+          }
+          m.macros.push(EditStore.macroFromJson(one));
+        }
+      }
+    }
+    return m;
+  }
+
+  private static macroFromJson(mj: MacroDefJson): MacroDef {
+    const m: MacroDef = new MacroDef();
+    m.macroId = EditStore.readInt(mj.macroId, m.macroId);
+    m.name = EditStore.readStr(mj.name, m.name);
+    m.runMode = EditStore.readInt(mj.runMode, m.runMode);
+    if (mj.actions !== undefined && mj.actions !== null) {
+      if (!Array.isArray(mj.actions)) {
+        AppLog.warn(EditStoreConst.TAG, 'macro.actions 字段不是数组，已忽略');
+      } else {
+        const arr: Array<MacroActionJson> = mj.actions;
+        for (let i = 0; i < arr.length; i++) {
+          const one: MacroActionJson | null = EditStore.asMacroAction(arr[i]);
+          if (one === null) {
+            AppLog.warn(EditStoreConst.TAG, `macro.actions[${i}] 不是对象，已跳过`);
+            continue;
+          }
+          const a: MacroAction = new MacroAction();
+          a.type = EditStore.readInt(one.type, a.type);
+          a.x = EditStore.readInt(one.x, a.x);
+          a.y = EditStore.readInt(one.y, a.y);
+          a.endX = EditStore.readInt(one.endX, a.endX);
+          a.endY = EditStore.readInt(one.endY, a.endY);
+          a.delayMs = EditStore.readInt(one.delayMs, a.delayMs);
+          a.durationMs = EditStore.readInt(one.durationMs, a.durationMs);
+          a.startDurationMs = EditStore.readInt(one.startDurationMs, a.startDurationMs);
+          a.endDurationMs = EditStore.readInt(one.endDurationMs, a.endDurationMs);
+          a.slideDurationMs = EditStore.readInt(one.slideDurationMs, a.slideDurationMs);
+          m.actions.push(a);
         }
       }
     }
@@ -845,7 +1055,7 @@ export class EditStore {
       return true;
     } catch (e) {
       AppLog.error(EditStoreConst.TAG,
-        `创建映射目录失败（${EditStore.dirPath}）：${EditStore.errText(e)}`, e);
+        `创建映射目录失败（目录长度 ${EditStore.dirPath.length}）：${EditStore.errText(e)}`, e);
       return false;
     }
   }
@@ -854,23 +1064,49 @@ export class EditStore {
     return EditStore.dirPath + EditStoreConst.SEP + name + EditStoreConst.SUFFIX;
   }
 
-  /** 覆盖式改名；任何一步失败返回 false（由调用方回退） */
+  /**
+   * 覆盖式改名（#72）：先尝试原子 rename（POSIX 下覆盖是原子的）；失败时走 `EditReplacePolicy`
+   * 的「备份旧档 → 替换 → 失败回滚」策略，**绝不先删旧档**。
+   */
   private static renameOver(from: string, to: string): boolean {
-    try {
-      fs.renameSync(from, to);
-      return true;
-    } catch (e) {
-      // 某些文件系统 rename 不覆盖已有文件：先删目标再改名（非原子但可用）
-      AppLog.warn(EditStoreConst.TAG, `改名失败，尝试先删后改名：${EditStore.errText(e)}`, e);
+    const ok: boolean = EditReplacePolicy.replace(from, to,
+      (p: string): boolean => EditStore.fileExists(p),
+      (a: string, b: string): boolean => EditStore.renameRaw(a, b),
+      (p: string): void => {
+        EditStore.unlinkRaw(p);
+      });
+    if (!ok) {
+      AppLog.error(EditStoreConst.TAG, '原子替换失败，旧存档保持不变');
     }
+    return ok;
+  }
+
+  /** 是否存在（`fs.accessSync` 抛异常按不存在处理） */
+  private static fileExists(path: string): boolean {
     try {
-      if (fs.accessSync(to)) {
-        fs.unlinkSync(to);
-      }
+      return fs.accessSync(path);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 一次 rename；失败返回 false（不在这里删除任何文件） */
+  private static renameRaw(from: string, to: string): boolean {
+    try {
       fs.renameSync(from, to);
       return true;
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `改名仍失败：${EditStore.errText(e)}`, e);
+      return false;
+    }
+  }
+
+  private static unlinkRaw(path: string): boolean {
+    try {
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+      return true;
+    } catch (e) {
       return false;
     }
   }
@@ -883,14 +1119,14 @@ export class EditStore {
       fs.writeSync(fd, text);
       return true;
     } catch (e) {
-      AppLog.error(EditStoreConst.TAG, `写文件失败（${path}）：${EditStore.errText(e)}`, e);
+      AppLog.error(EditStoreConst.TAG, `写文件失败（${EditStore.safeRef(path)}）：${EditStore.errText(e)}`, e);
       return false;
     } finally {
       if (fd >= 0) {
         try {
           fs.closeSync(fd);
         } catch (e2) {
-          AppLog.warn(EditStoreConst.TAG, `关闭文件失败（${path}）：${EditStore.errText(e2)}`, e2);
+          AppLog.warn(EditStoreConst.TAG, `关闭文件失败（${EditStore.safeRef(path)}）：${EditStore.errText(e2)}`, e2);
         }
       }
     }
@@ -902,7 +1138,7 @@ export class EditStore {
         fs.unlinkSync(path);
       }
     } catch (e) {
-      AppLog.warn(EditStoreConst.TAG, `清理临时文件失败（${path}）：${EditStore.errText(e)}`, e);
+      AppLog.warn(EditStoreConst.TAG, `清理临时文件失败（${EditStore.safeRef(path)}）：${EditStore.errText(e)}`, e);
     }
   }
 
@@ -951,6 +1187,20 @@ export class EditStore {
     return v;
   }
 
+  private static asMacro(v: MacroDefJson | null | undefined): MacroDefJson | null {
+    if (v === undefined || v === null || typeof v !== 'object' || Array.isArray(v)) {
+      return null;
+    }
+    return v;
+  }
+
+  private static asMacroAction(v: MacroActionJson | null | undefined): MacroActionJson | null {
+    if (v === undefined || v === null || typeof v !== 'object' || Array.isArray(v)) {
+      return null;
+    }
+    return v;
+  }
+
   /** 读整数：缺省/null/非 number/非有限值一律给默认（不猜字符串里的数字） */
   private static readInt(v: number | null | undefined, def: number): number {
     if (v === undefined || v === null || typeof v !== 'number') {
@@ -978,6 +1228,18 @@ export class EditStore {
     return typeof v === 'object';
   }
 
+  /**
+   * 日志脱敏（r4-refactor #66/#67）：不把用户存档名/完整路径直接写进 AppLog，
+   * 只用「长度 + 32 位短 hash」标识，仍可对照排查同一个文件。
+   */
+  private static safeRef(text: string): string {
+    let h: number = 5381;
+    for (let i = 0; i < text.length; i++) {
+      h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+    }
+    return `len=${text.length},hash=${h.toString(16)}`;
+  }
+
   private static errText(e: Object): string {
     if (e === null || e === undefined) {
       return '未知错误';
@@ -987,5 +1249,47 @@ export class EditStore {
     }
     const err: Error = e as Error;
     return err.message === undefined ? `${e}` : err.message;
+  }
+}
+
+/**
+ * #72 原子替换策略（纯算法；IO 以回调注入，EditSelfTest 可用内存假文件系统模拟 rename 失败）。
+ *
+ * 算法（全程**不先删旧档**）：
+ * 1. `rename(from,to)` 成功 → 完成（POSIX rename 覆盖已有目标是原子操作）；
+ * 2. 失败且目标不存在 → 再试一次 `rename(from,to)`；
+ * 3. 目标存在（文件系统不覆盖已有文件）：先把**旧档 rename 到 `.bak` 备份**，再 `rename(from,to)`；
+ *    成功 → 删备份；失败 → `rename(.bak,to)` 把旧档原样恢复。
+ *
+ * 任一步失败时旧目标要么原封不动（步骤 1/2 或备份失败），要么由备份恢复（步骤 3 第二次失败）。
+ * 只有「备份改回也失败」这种极端情况才会留下 `.bak`（旧内容仍在，可人工恢复）。
+ */
+export class EditReplacePolicy {
+  static replace(from: string, to: string,
+    exists: (path: string) => boolean,
+    rename: (from: string, to: string) => boolean,
+    unlink: (path: string) => void): boolean {
+    if (rename(from, to)) {
+      return true;
+    }
+    if (!exists(to)) {
+      return rename(from, to);
+    }
+    const bak: string = to + EditStoreConst.BAK_SUFFIX;
+    if (exists(bak)) {
+      unlink(bak);
+    }
+    if (!rename(to, bak)) {
+      return false; // 旧档还没动过
+    }
+    if (rename(from, to)) {
+      unlink(bak);
+      return true;
+    }
+    // 替换第二次仍失败：把备份改回目标，旧档恢复
+    if (!rename(bak, to)) {
+      return false;
+    }
+    return false;
   }
 }

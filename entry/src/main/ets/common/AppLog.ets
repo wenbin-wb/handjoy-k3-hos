@@ -1,6 +1,12 @@
 /**
  * 统一日志：hilog 输出 + 内存环形缓冲（供诊断页展示/导出）。
- * 规范：使用 hilog 而非 console，域名/标签统一，敏感数据不入日志。
+ * 规范：使用 hilog 而非 console，域名/标签统一。
+ *
+ * 隐私（#67）：写入前统一脱敏 —— MAC 只留后 4 位（末 2 字节），设备名/存档名折叠为占位符，
+ * 长 hex（原始帧/按键流）与长数字折叠为长度占位符；系统 hilog 用 %{private}s；导出前再脱敏一次。
+ * 性能（#66）：固定容量 600 条环形缓冲（无 splice 搬移）；notifyChange 在 100ms 窗口内合并；
+ * debug 只在 verbose（专业模式，由 HjSession.setDeveloperMode 联动调用 setVerbose）时记录，
+ * 普通模式下高频 gatt/protocol RAW/帧 hex 直接丢弃，不会把 WARN/ERROR 挤出缓冲。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppConst } from './AppConst';
@@ -42,12 +48,37 @@ export interface LoggableError {
 }
 
 export class AppLog {
+  /** 固定容量：满了以后覆盖最旧条目（环形，不再 splice 搬移） */
   private static readonly MAX: number = 600;
+  private static readonly NOTIFY_INTERVAL_MS: number = 100;
+  /** 连续 hex 达到该长度视为长 hex（原始帧/按键流）并折叠 */
+  private static readonly LONG_HEX_MIN: number = 24;
+  /** 连续数字达到该长度视为设备序列号等稳定标识并折叠 */
+  private static readonly LONG_NUM_MIN: number = 14;
   private static entries: Array<LogEntry> = [];
+  /** 环形缓冲下一写入位置（仅在 entries 已满时使用） */
+  private static head: number = 0;
   private static seq: number = 0;
   private static listeners: Array<() => void> = [];
+  /** 是否记录 DEBUG（原始帧/高频细节）：默认 false，仅专业模式开启 */
+  private static verbose: boolean = false;
+  private static notifyTimer: number = -1;
 
-  /** 异常对象 → 可读详情（code/message；stack 单独写入 DEBUG 行，避免污染主日志并脱敏到本地缓冲） */
+  /** 由 HjSession 在 developerMode 变化时调用（默认 false） */
+  static setVerbose(on: boolean): void {
+    const next: boolean = on === true;
+    if (AppLog.verbose === next) {
+      return;
+    }
+    AppLog.verbose = next;
+    AppLog.info('log', next ? '原始帧日志已开启（专业模式）' : '原始帧日志已关闭');
+  }
+
+  static isVerbose(): boolean {
+    return AppLog.verbose;
+  }
+
+  /** 异常对象 → 可读详情（code/message）；stack 由 appendErr 同条目保留，不因 DEBUG 门控丢掉 */
   private static errDetail(err?: Object): string {
     if (err === undefined) {
       return '';
@@ -58,21 +89,29 @@ export class AppLog {
     return `（${code}${msg}）`;
   }
 
+  private static stackOf(err?: Object): string {
+    if (err === undefined) {
+      return '';
+    }
+    const e: LoggableError = err as LoggableError;
+    return e.stack !== undefined && e.stack.length > 0 ? e.stack : '';
+  }
+
   private static appendErr(level: LogLevel, tag: string, text: string, err?: Object): void {
-    let stack: string = '';
-    if (err !== undefined) {
-      const e: LoggableError = err as LoggableError;
-      if (e.stack !== undefined && e.stack.length > 0) {
-        stack = e.stack;
-      }
-    }
-    AppLog.append(level, tag, text + AppLog.errDetail(err));
+    let full: string = text + AppLog.errDetail(err);
+    const stack: string = AppLog.stackOf(err);
     if (stack.length > 0) {
-      AppLog.append(LogLevel.DEBUG, tag, `stack/${stack}`);
+      // #69：异常堆栈必须留得住；不再作为 DEBUG 行（否则普通模式会被门控丢弃）
+      full += `\nstack/${stack}`;
     }
+    AppLog.append(level, tag, full);
   }
 
   static debug(tag: string, text: string, err?: Object): void {
+    // #66：非 verbose（非专业模式）时 debug 直接丢弃；RAW/帧 hex 高频日志不进缓冲也不进 hilog
+    if (!AppLog.verbose) {
+      return;
+    }
     AppLog.appendErr(LogLevel.DEBUG, tag, text, err);
   }
 
@@ -93,25 +132,28 @@ export class AppLog {
     e.ts = Date.now();
     e.level = level;
     e.tag = tag;
-    e.text = text;
-    AppLog.entries.push(e);
-    AppLog.seq++;
-    if (AppLog.entries.length > AppLog.MAX) {
-      AppLog.entries.splice(0, AppLog.entries.length - AppLog.MAX);
-    }
-    if (level === LogLevel.ERROR) {
-      hilog.error(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{public}s/%{public}s', tag, text);
-    } else if (level === LogLevel.WARN) {
-      hilog.warn(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{public}s/%{public}s', tag, text);
-    } else if (level === LogLevel.DEBUG) {
-      hilog.debug(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{public}s/%{public}s', tag, text);
+    e.text = AppLog.sanitize(text);
+    if (AppLog.entries.length < AppLog.MAX) {
+      AppLog.entries.push(e);
     } else {
-      hilog.info(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{public}s/%{public}s', tag, text);
+      AppLog.entries[AppLog.head] = e;
+      AppLog.head = (AppLog.head + 1) % AppLog.MAX;
+    }
+    AppLog.seq++;
+    // 系统 hilog 全部按 private 输出（#67）：只允许读日志的调试方看到脱敏后的文本
+    if (level === LogLevel.ERROR) {
+      hilog.error(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{private}s/%{private}s', tag, e.text);
+    } else if (level === LogLevel.WARN) {
+      hilog.warn(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{private}s/%{private}s', tag, e.text);
+    } else if (level === LogLevel.DEBUG) {
+      hilog.debug(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{private}s/%{private}s', tag, e.text);
+    } else {
+      hilog.info(AppConst.LOG_DOMAIN, AppConst.LOG_TAG, '%{private}s/%{private}s', tag, e.text);
     }
     AppLog.notifyChange();
   }
 
-  /** 订阅日志变化（用于页面刷新，需自行节流） */
+  /** 订阅日志变化（100ms 窗口内自动合并；页面无需再自己防抖） */
   static subscribe(cb: () => void): void {
     AppLog.listeners.push(cb);
   }
@@ -123,19 +165,37 @@ export class AppLog {
     }
   }
 
+  /** #66：100ms 窗口内的多次变化合并为一次通知（尾沿触发） */
   private static notifyChange(): void {
-    for (let i = 0; i < AppLog.listeners.length; i++) {
+    if (AppLog.listeners.length === 0) {
+      return;
+    }
+    if (AppLog.notifyTimer !== -1) {
+      return;
+    }
+    AppLog.notifyTimer = setTimeout((): void => {
+      AppLog.notifyTimer = -1;
+      AppLog.dispatchChange();
+    }, AppLog.NOTIFY_INTERVAL_MS);
+  }
+
+  private static dispatchChange(): void {
+    const list: Array<() => void> = AppLog.listeners.slice();
+    for (let i = 0; i < list.length; i++) {
       try {
-        AppLog.listeners[i]();
+        list[i]();
       } catch (e) {
-        // 单个订阅者异常不影响其它订阅者
+        // 订阅者异常不影响其它订阅者；也不能反向重入 AppLog（会递归/日志风暴），故仅忽略
       }
     }
   }
 
   /** 快照（按时间正序） */
   static snapshot(): Array<LogEntry> {
-    return AppLog.entries.slice();
+    if (AppLog.entries.length < AppLog.MAX) {
+      return AppLog.entries.slice();
+    }
+    return AppLog.entries.slice(AppLog.head).concat(AppLog.entries.slice(0, AppLog.head));
   }
 
   static version(): number {
@@ -144,18 +204,46 @@ export class AppLog {
 
   static clear(): void {
     AppLog.entries = [];
+    AppLog.head = 0;
     AppLog.notifyChange();
   }
 
-  /** 导出为文本（诊断用） */
+  /**
+   * #67：统一脱敏（写入前/导出前都用）。
+   * - MAC（带 : 或 - 分隔）只留后 4 位（末 2 字节）；
+   * - 设备名/存档名（名称="…" / 「…」 / 「已连接：… 协议=」）折叠为占位符，不保留原文；
+   * - 长 hex（≥24 连续 / 8 字节以上空格分隔）折叠为 <hex>；≥14 位长数字折叠为 <num>。
+   */
+  static sanitize(text: string): string {
+    if (text.length === 0) {
+      return text;
+    }
+    let s: string = text;
+    // 设备名 / 存档名：不保留原文（长度或 hash 都不留，占位符最稳）
+    s = s.replace(/名称="[^"]*"/g, '名称="<已脱敏>"');
+    s = s.replace(/「[^」]*」/g, '「<已脱敏>」');
+    s = s.replace(/已连接：[^\n]*? 协议=/g, '已连接：<设备> 协议=');
+    // BLE MAC：只留后 4 位（末 2 字节，统一大写冒号形态）
+    s = s.replace(/(?:[0-9A-Fa-f]{2}[:-]){4}([0-9A-Fa-f]{2})[:-]([0-9A-Fa-f]{2})/g, '**:**:**:**:$1:$2');
+    // 长 hex / 原始按键流：折叠，不落原文
+    s = s.replace(/0[xX][0-9A-Fa-f]{8,}/g, '<hex>');
+    s = s.replace(new RegExp('[0-9A-Fa-f]{' + AppLog.LONG_HEX_MIN + ',}', 'g'), '<hex>');
+    s = s.replace(/(?:[0-9A-Fa-f]{2} ){7,}[0-9A-Fa-f]{2}/g, '<hex>');
+    // 设备序列号等长数字
+    s = s.replace(new RegExp('[0-9]{' + AppLog.LONG_NUM_MIN + ',}', 'g'), '<num>');
+    return s;
+  }
+
+  /** 导出为文本（诊断用）；导出前再做一次脱敏（#67 纵深防御） */
   static exportText(): string {
     const lines: Array<string> = [];
     lines.push(`# HandJoy 键鼠助手 v${AppConst.APP_VERSION} 诊断日志`);
     lines.push(`# 生成时间 ${new Date().toISOString()}`);
-    lines.push(`# 条目 ${AppLog.entries.length}`);
-    for (let i = 0; i < AppLog.entries.length; i++) {
-      lines.push(AppLog.entries[i].format());
+    lines.push(`# 条目 ${AppLog.entries.length}；原始帧日志：${AppLog.verbose ? '开启' : '关闭'}`);
+    const list: Array<LogEntry> = AppLog.snapshot();
+    for (let i = 0; i < list.length; i++) {
+      lines.push(list[i].format());
     }
-    return lines.join('\n');
+    return AppLog.sanitize(lines.join('\n'));
   }
 }

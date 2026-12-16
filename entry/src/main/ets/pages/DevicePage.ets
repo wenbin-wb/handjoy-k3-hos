@@ -27,6 +27,12 @@ export struct DevicePage {
   @State targetSlot: number = 1;
   @State capturing: boolean = false;
   @State capturedKeys: Array<number> = [];
+  /** #82-3：当前编辑/复制目标配置（0 起，对应 0x2011 的 4 组力度）；游戏内 Win/Ctrl+1..4 切换由设备固件处理 */
+  @State recoilEditIdx: number = 0;
+  /** 用户是否手动点选过配置：未点选前跟随 0x2010 读到的设备当前档 */
+  private recoilSlotTouched: boolean = false;
+  /** 压枪写入进行中：禁用编辑/复制入口防重复写 0x2011 */
+  @State recoilBusy: boolean = false;
 
   /** 压枪配置（0x2010 当前档 / 0x2011 四组力度）——当前编辑的组号与值 */
   /** 压枪力度取值范围（原版 dialog_gunconfig_setting 的 seekbar max=100） */
@@ -65,6 +71,10 @@ export struct DevicePage {
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.listener.onState = (s: ConnSnapshot): void => {
       this.snap = s;
+      // #82-3：首次读到 0x2010（设备当前档）时把编辑目标对齐过去；用户手动点选后不再覆盖
+      if (!this.recoilSlotTouched && s.xyRecoilCur >= 0 && s.xyRecoilCur < DevicePage.RECOIL_COUNT) {
+        this.recoilEditIdx = s.xyRecoilCur;
+      }
     };
     this.listener.onError = (msg: string): void => {
       showToast(this.getUIContext(), msg, AppConst.TOAST_DEFAULT_MS);
@@ -98,6 +108,10 @@ export struct DevicePage {
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
+    if (!this.recoilSlotTouched && this.snap.xyRecoilCur >= 0 &&
+      this.snap.xyRecoilCur < DevicePage.RECOIL_COUNT) {
+      this.recoilEditIdx = this.snap.xyRecoilCur;
+    }
     // 进页即读一次压枪配置（原版 DeviceInfoActivity:213-222 只对 adh/adl 策略显示 csConfig 并读 0x2010/0x2011）
     if (this.canSetRecoil()) {
       this.session.refreshXiaoyaoStatus();
@@ -139,6 +153,7 @@ export struct DevicePage {
       await this.session.writeKeymap(this.targetSlot, this.capturedKeys);
       this.keymapHint = `已下发写入槽位 ${this.targetSlot}，请点该槽位按钮回读核对`;
     } catch (e) {
+      AppLog.warn('ui', `写入键位槽失败：${(e as BusinessError).code}`, e);
       this.keymapHint = `写入失败：${(e as BusinessError).code}`;
     }
   }
@@ -283,7 +298,7 @@ export struct DevicePage {
         .layoutWeight(1)
         Text('?')
           .fontSize(16)
-          .fontColor($r('app.color.brand'))
+          .fontColor($r('app.color.brand_text'))
           .width($r('app.float.touch_min'))
           .height($r('app.float.touch_min'))
           .textAlign(TextAlign.Center)
@@ -291,6 +306,7 @@ export struct DevicePage {
             this.showXyHelp();
           })
           .accessibilityText('查看逍遥模式与 A/M 说明')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
       }
       .width('100%')
     }
@@ -423,35 +439,97 @@ export struct DevicePage {
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
         } else {
+          // #82-3：「配置 1–4」切换（复用原 4 组力度控件）——点选后作为当前编辑/复制目标
           Row({ space: 10 }) {
             ForEach(this.recoilValues(), (v: number, idx: number) => {
               Column({ space: 4 }) {
-                Text(`${idx + 1}`)
-                  .fontSize(11)
+                Text(`配置 ${idx + 1}`)
+                  .fontSize(10)
                   .fontColor($r('app.color.text_tertiary'))
                 Text(this.recoilReady() ? `${v}` : '--')
                   .fontSize(20)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand') : $r('app.color.text_primary'))
+                  .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_text') : $r('app.color.text_primary'))
+                if (this.snap.xyRecoilCur === idx) {
+                  Text('键盘当前档')
+                    .fontSize(9)
+                    .fontColor($r('app.color.brand_text'))
+                } else if (this.recoilEditIdx === idx) {
+                  Text('正在编辑')
+                    .fontSize(9)
+                    .fontColor($r('app.color.text_tertiary'))
+                }
               }
               .layoutWeight(1)
               .padding({ top: 8, bottom: 8 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
               .borderRadius($r('app.float.radius_card'))
-              .backgroundColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
+              .backgroundColor(this.recoilEditIdx === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
               .onClick(() => {
+                this.recoilEditIdx = idx;
+                this.recoilSlotTouched = true;
                 if (!this.canSetRecoil()) {
                   showToast(this.getUIContext(), `压枪配置不可用：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
                 if (!this.recoilReady()) {
-                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「重新读取」（避免把其它组清零）', AppConst.TOAST_DEFAULT_MS);
+                  showToast(this.getUIContext(), '还没读到键盘里的压枪配置，请先点「从外设读取 4 组」（避免把其它组清零）', AppConst.TOAST_DEFAULT_MS);
                   return;
                 }
                 // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
                 this.openRecoilDialog(idx + 1, v);
               })
-              .accessibilityText(`第 ${idx + 1} 组压枪力度 ${v}`)
+              .accessibilityText(`配置 ${idx + 1} 压枪力度 ${this.recoilReady() ? v : '未读取'}${this.recoilEditIdx === idx ? '，正在编辑' : ''}`)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
             }, (v: number, idx: number) => `recoil-${idx}-${v}`)
+          }
+          .width('100%')
+
+          // iOS HJKeyShootPressView 原文：提供4组不同的力度的配置，在游戏中可按【Win/Ctrl+1、2、3、4】分别切换
+          Text('提供 4 组不同力度的配置；游戏中可按 Win/Ctrl + 1/2/3/4 切换配置。')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+
+          Row({ space: 10 }) {
+            Text(`正在编辑：配置 ${this.recoilEditIdx + 1}`)
+              .fontSize(10)
+              .fontColor($r('app.color.text_secondary'))
+              .layoutWeight(1)
+            Button('从外设读取 4 组')
+              .height($r('app.float.touch_min'))
+              .fontSize(12)
+              .backgroundColor($r('app.color.btn_secondary_bg'))
+              .fontColor($r('app.color.text_primary'))
+              .enabled(this.snap.connected && !this.recoilBusy)
+              .onClick(() => {
+                this.recoilSlotTouched = false;
+                this.session.refreshXiaoyaoStatus();
+              })
+              .accessibilityText('从外设读取 4 组辅助射击存档')
+          }
+          .width('100%')
+
+          // 从外设 4 组存档复制一组到「当前编辑配置」：整包写回 0x2011（目标组=源组力度），需确认
+          Text(`复制外设存档到当前配置（配置 ${this.recoilEditIdx + 1}）：`)
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+          Row({ space: 6 }) {
+            ForEach(this.recoilValues(), (v: number, idx: number) => {
+              Button(`存档 ${idx + 1}`)
+                .layoutWeight(1)
+                .height($r('app.float.touch_min'))
+                .padding(0)
+                .fontSize(12)
+                .backgroundColor($r('app.color.btn_secondary_bg'))
+                .fontColor($r('app.color.text_primary'))
+                .enabled(this.canSetRecoil() && this.recoilReady() && idx !== this.recoilEditIdx && !this.recoilBusy)
+                .onClick(() => {
+                  this.confirmCopyRecoil(idx);
+                })
+                .accessibilityText(`复制外设存档 ${idx + 1} 到当前配置`)
+            }, (v: number, idx: number) => `copy-recoil-${idx}-${v}`)
           }
           .width('100%')
 
@@ -460,18 +538,15 @@ export struct DevicePage {
               .fontSize(10)
               .fontColor($r('app.color.text_tertiary'))
               .layoutWeight(1)
-            Button('重新读取')
-              .height($r('app.float.touch_min'))
-              .fontSize(12)
-              .backgroundColor($r('app.color.btn_secondary_bg'))
-              .fontColor($r('app.color.text_primary'))
-              .enabled(this.snap.connected)
-              .onClick(() => {
-                this.session.refreshXiaoyaoStatus();
-              })
-              .accessibilityText('重新读取压枪配置')
           }
           .width('100%')
+
+          if (this.recoilBusy) {
+            Text('正在写入压枪配置…')
+              .fontSize(10)
+              .fontColor($r('app.color.warning'))
+              .width('100%')
+          }
         }
       }
       .width('100%')
@@ -541,6 +616,9 @@ export struct DevicePage {
 
   /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
   private async saveRecoil(slot: number, value: number): Promise<void> {
+    if (this.recoilBusy) {
+      return;
+    }
     if (!this.canSetRecoil()) {
       showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
       return;
@@ -559,11 +637,108 @@ export struct DevicePage {
     for (let i = 0; i < DevicePage.RECOIL_COUNT; i++) {
       payload[i] = cur[i] & 0xFF;
     }
-    const rc: number = await this.session.writeRecoilConfig(payload);
-    if (rc === XyConst.ERR_OK) {
-      showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, AppConst.TOAST_DEFAULT_MS);
-    } else {
-      showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
+    this.recoilBusy = true;
+    try {
+      const rc: number = await this.session.writeRecoilConfig(payload);
+      if (rc === XyConst.ERR_OK) {
+        showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, AppConst.TOAST_DEFAULT_MS);
+      } else {
+        showToast(this.getUIContext(), `保存压枪配置失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
+      }
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('xy', `保存压枪配置异常：code=${err.code} message=${err.message}`, e);
+      showToast(this.getUIContext(), `保存压枪配置异常：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
+    } finally {
+      this.recoilBusy = false;
+    }
+  }
+
+  /**
+   * #82-3：从外设 4 组辅助射击存档里选一组，复制到「当前编辑配置」（recoilEditIdx）。
+   * 语义：读写同一条 0x2011（4 字节 = 4 组力度，DeviceInfoActivity.writeConfig 整包写回）。
+   * 0x2010（当前档）原版只读不写（g.java 只声明 UUID、DeviceInfoActivity 无写路径），
+   * 游戏内 Win/Ctrl+1..4 切档由设备固件处理，App 不改写 0x2010。
+   * 复制 = 目标组力度替换为源组力度，再整包写 0x2011 → writeRecoilConfig 会重新探读刷新快照。
+   */
+  private confirmCopyRecoil(sourceIdx: number): void {
+    if (this.recoilBusy) {
+      return;
+    }
+    if (!this.canSetRecoil()) {
+      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    if (!this.recoilReady()) {
+      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    const target: number = this.recoilEditIdx;
+    if (sourceIdx < 0 || sourceIdx >= DevicePage.RECOIL_COUNT || sourceIdx === target) {
+      return;
+    }
+    const vals: Array<number> = this.recoilValues();
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '复制外设存档到当前配置',
+        message: `将把外设存档 ${sourceIdx + 1} 的力度（${vals[sourceIdx]}）复制到配置 ${target + 1}` +
+          `（当前 ${vals[target]}），会覆盖配置 ${target + 1} 当前力度并写回外设。是否继续？`,
+        primaryButton: {
+          value: '复制并写入',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.doCopyRecoil(sourceIdx);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '复制压枪存档确认弹窗失败', e);
+    }
+  }
+
+  private async doCopyRecoil(sourceIdx: number): Promise<void> {
+    if (this.recoilBusy) {
+      return;
+    }
+    if (!this.canSetRecoil()) {
+      showToast(this.getUIContext(), `压枪配置不可写：${this.recoilUnavailableReason()}`, AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    if (!this.recoilReady()) {
+      showToast(this.getUIContext(), '未读到压枪基线，已取消（避免覆盖设备里的其它组）', AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    const target: number = this.recoilEditIdx;
+    if (sourceIdx < 0 || sourceIdx >= DevicePage.RECOIL_COUNT || target < 0 ||
+      target >= DevicePage.RECOIL_COUNT || sourceIdx === target) {
+      return;
+    }
+    const cur: Array<number> = this.recoilValues();
+    cur[target] = cur[sourceIdx] & 0xFF;
+    const payload: Uint8Array = new Uint8Array(4);
+    for (let i = 0; i < DevicePage.RECOIL_COUNT; i++) {
+      payload[i] = cur[i] & 0xFF;
+    }
+    this.recoilBusy = true;
+    try {
+      const rc: number = await this.session.writeRecoilConfig(payload);
+      if (rc === XyConst.ERR_OK) {
+        showToast(this.getUIContext(),
+          `已复制外设存档 ${sourceIdx + 1} 到当前配置（配置 ${target + 1}）`, AppConst.TOAST_DEFAULT_MS);
+      } else {
+        showToast(this.getUIContext(), `复制外设存档失败：${XyConst.describeError(rc)}`, AppConst.TOAST_DEFAULT_MS);
+      }
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('xy', `复制外设存档异常：code=${err.code} message=${err.message}`, e);
+      showToast(this.getUIContext(), `复制外设存档异常：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
+    } finally {
+      this.recoilBusy = false;
     }
   }
 
@@ -656,7 +831,7 @@ export struct DevicePage {
           if (this.snap.cjzcKeys.length > 0) {
             Text(`槽位 ${this.snap.cjzcSlot} 回包：${this.cjzcNames(this.snap.cjzcKeys)}`)
               .fontSize(10)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .width('100%')
               .padding(8)
               .backgroundColor($r('app.color.brand_soft'))
@@ -743,6 +918,7 @@ export struct DevicePage {
         this.showServices = !this.showServices;
       })
       .accessibilityText(this.showServices ? '收起 GATT 服务列表' : '展开 GATT 服务列表')
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
     }
   }
 

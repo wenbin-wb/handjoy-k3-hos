@@ -26,7 +26,7 @@
     },
     {
       "name": "text_tertiary",
-      "value": "#6C7688"
+      "value": "#8B95A8"
     },
     {
       "name": "brand",
@@ -35,6 +35,10 @@
     {
       "name": "brand_soft",
       "value": "#16233A"
+    },
+    {
+      "name": "brand_text",
+      "value": "#7FA8FF"
     },
     {
       "name": "success",
@@ -174,7 +178,7 @@
     },
     {
       "name": "editor_seg_on_bg",
-      "value": "#99FFFFFF"
+      "value": "#E6FFFFFF"
     },
     {
       "name": "editor_seg_off_bg",

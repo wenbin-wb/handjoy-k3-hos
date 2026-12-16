@@ -73,6 +73,8 @@ export struct InputPage {
   @State eventCount: number = 0;
   /** #16 信息分层：操作记录/事件流/原始帧默认收起，按需展开（专业模式自动展开） */
   @State eventOpen: boolean = false;
+  /** #74：CONFIG/HID 切换失败时的可见提示（正常为空） */
+  @State configHint: string = '';
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
@@ -85,6 +87,23 @@ export struct InputPage {
   private joyRightTrailAt: number = 0;
   /** 轨迹点自增 id（ForEach 稳定键） */
   private trailSeq: number = 0;
+  /**
+   * #65：高频事件的批处理暂存。输入回调只写普通字段，120ms 的 flush 才写 @State，
+   * 避免 100Hz+ 鼠标/摇杆每个事件都触发整页重算；50ms 轨迹采样保持不变。
+   */
+  private pendingMouseText: string = '';
+  private pendingWheelText: string = '';
+  private pendingJoyLeftText: string = '';
+  private pendingJoyRightText: string = '';
+  private pendingPadText: string = '';
+  private pendingEventCount: number = 0;
+  /** 实时光标坐标的普通字段（每事件累积；到 50ms 采样点才写 @State cursor） */
+  private mouseCurX: number = 0;
+  private mouseCurY: number = 0;
+  private joyLeftCurX: number = 0;
+  private joyLeftCurY: number = 0;
+  private joyRightCurX: number = 0;
+  private joyRightCurY: number = 0;
   /** 触摸板轨迹采样节流时间戳 */
   private padTrailAt: number = 0;
   /** 右摇杆事件是否已出现过（首次出现时写一条日志，便于从 hilog 确认右摇杆链路） */
@@ -112,21 +131,15 @@ export struct InputPage {
   private static readonly JOY_RANGE: number = 127;
   /**
    * 轨迹采样间隔（毫秒）。鼠标/摇杆事件可达 100Hz+，逐事件重建 ForEach 会明显掉帧；
-   * 按 50ms（20Hz）采样足够看清轨迹走向，又不卡。末点位置每次都更新，不受采样限制。
+   * 按 50ms（20Hz）采样足够看清轨迹走向，又不卡。#65：实时点（cursor）也并入同一采样帧
+   * （每事件仍累积普通字段坐标，只是不再逐事件写 @State），比逐事件写状态更省。
    */
   private static readonly TRAIL_SAMPLE_MS: number = 50;
 
-  aboutToAppear(): void {
+  async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.rows = this.session.recentInputs().slice(-200).reverse();
     this.eventCount = this.session.recentInputs().length;
-    // 设备测试也要切配置模式（HjDevTestActivity.onStart：f.a().a(f.a().f(), 1)）——
-    // 否则键盘停在 HID 模式，按键直接给系统，本页收不到（用户实测踩坑）
-    if (this.session.snapshot().connected) {
-      // #44：临时切换，persist=false，不覆盖用户持久化偏好
-      this.session.setConnectType(HjConnectType.CONFIG, false);
-      AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
-    }
     // #14：置「需要配置模式」标记（退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG）
     this.session.setConfigModeRequired(true);
     this.listener.onState = (s: ConnSnapshot): void => {
@@ -138,19 +151,29 @@ export struct InputPage {
     };
     this.listener.onInput = (row: InputRow): void => {
       this.pending.push(row);
-      this.eventCount++;
-      if (this.flushTimer === -1) {
-        this.flushTimer = setTimeout(() => {
-          this.flush();
-        }, 120);
-      }
+      this.pendingEventCount++;
+      this.scheduleFlush();
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
     this.applyDeveloperMode(this.snap);
+    // 设备测试也要切配置模式（HjDevTestActivity.onStart：f.a().a(f.a().f(), 1)）——
+    // 否则键盘停在 HID 模式，按键直接给系统，本页收不到（用户实测踩坑）。
+    // #74：先注册监听再 await 返回值，避免等待 BLE 回调期间漏收事件；失败给出可见提示而不打成功日志。
+    if (this.snap.connected) {
+      // #44：临时切换，persist=false，不覆盖用户持久化偏好
+      const ok: boolean = await this.session.setConnectType(HjConnectType.CONFIG, false);
+      if (ok) {
+        AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
+      } else {
+        this.configHint = '切换配置模式失败：键盘可能仍在 HID 模式，按键可能收不到；请回首页检查连接后重试';
+        AppLog.warn('xy', '进入设备测试：设备切换为配置模式失败（connectType=1）');
+        showToast(this.getUIContext(), this.configHint);
+      }
+    }
   }
 
-  aboutToDisappear(): void {
+  async aboutToDisappear(): Promise<void> {
     this.session.removeListener(this.listener);
     if (this.flushTimer !== -1) {
       clearTimeout(this.flushTimer);
@@ -160,8 +183,26 @@ export struct InputPage {
     this.session.setConfigModeRequired(false);
     if (this.session.snapshot().connected) {
       // #44：临时恢复 HID，persist=false，不覆盖用户持久化偏好
-      this.session.setConnectType(HjConnectType.HID, false);
-      AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
+      const ok: boolean = await this.session.setConnectType(HjConnectType.HID, false);
+      if (ok) {
+        AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
+      } else {
+        AppLog.warn('xy', '退出设备测试：设备恢复 HID(connectType=0) 失败');
+        try {
+          showToast(this.getUIContext(), '恢复 HID 模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应');
+        } catch (e) {
+          AppLog.warn('ui', '退出设备测试：HID 恢复失败提示无法显示', e);
+        }
+      }
+    }
+  }
+
+  /** #65：120ms 批处理统一入口（事件行 + 文本 + 计数），高频事件不直接写 @State */
+  private scheduleFlush(): void {
+    if (this.flushTimer === -1) {
+      this.flushTimer = setTimeout(() => {
+        this.flush();
+      }, 120);
     }
   }
 
@@ -183,50 +224,94 @@ export struct InputPage {
 
   private flush(): void {
     this.flushTimer = -1;
-    if (this.pending.length === 0) {
-      return;
+    if (this.pending.length > 0) {
+      const merged: Array<InputRow> = this.pending.slice().reverse().concat(this.rows);
+      this.rows = merged.length > 200 ? merged.slice(0, 200) : merged;
+      this.pending = [];
     }
-    const merged: Array<InputRow> = this.pending.slice().reverse().concat(this.rows);
-    this.rows = merged.length > 200 ? merged.slice(0, 200) : merged;
-    this.pending = [];
+    if (this.pendingEventCount > 0) {
+      this.eventCount += this.pendingEventCount;
+      this.pendingEventCount = 0;
+    }
+    // 只在值真的变化时才写 @State（连续相同数值不触发重算）
+    if (this.pendingMouseText.length > 0 && this.pendingMouseText !== this.mouseText) {
+      this.mouseText = this.pendingMouseText;
+      this.pendingMouseText = '';
+    }
+    if (this.pendingWheelText.length > 0 && this.pendingWheelText !== this.wheelText) {
+      this.wheelText = this.pendingWheelText;
+      this.pendingWheelText = '';
+    }
+    if (this.pendingJoyLeftText.length > 0 && this.pendingJoyLeftText !== this.joyLeftText) {
+      this.joyLeftText = this.pendingJoyLeftText;
+      this.pendingJoyLeftText = '';
+    }
+    if (this.pendingJoyRightText.length > 0 && this.pendingJoyRightText !== this.joyRightText) {
+      this.joyRightText = this.pendingJoyRightText;
+      this.pendingJoyRightText = '';
+    }
+    if (this.pendingPadText.length > 0 && this.pendingPadText !== this.padText) {
+      this.padText = this.pendingPadText;
+      this.pendingPadText = '';
+    }
   }
 
   /** 处理输入事件（用于按键高亮与数值展示） */
   private onInputEvent(ev: HjInputEvent): void {
+    // 数值/计数只暂存，120ms 后统一写 @State（#65）
+    this.scheduleFlush();
     if (ev.kind === HjEventKind.KEY) {
       if (ev.action === 1) {
         this.pressedCodes.add(ev.code);
         if (ev.code === K.KEY_M_LEFT || ev.code === K.KEY_M_RIGHT || ev.code === K.KEY_M_MIDDLE) {
-          this.mouseText = this.mouseSummary();
+          this.pendingMouseText = this.mouseSummary();
         }
       } else {
         this.pressedCodes.delete(ev.code);
       }
-      this.pressed = Array.from(this.pressedCodes);
+      // 按键高亮要即时反馈，但只在按下集合真的变化时写 @State（重复事件不触发整页重算）
+      this.setPressedChanged(Array.from(this.pressedCodes));
     } else if (ev.kind === HjEventKind.MOUSE_MOVE) {
-      this.mouseText = `dx=${ev.x} dy=${ev.y}`;
+      this.pendingMouseText = `dx=${ev.x} dy=${ev.y}`;
       this.pushMouseTrail(ev.x, ev.y);
     } else if (ev.kind === HjEventKind.MOUSE_WHEEL) {
-      this.wheelText = `${ev.wheel}`;
+      this.pendingWheelText = `${ev.wheel}`;
     } else if (ev.kind === HjEventKind.JOYSTICK) {
       // #6：新版固件 130 帧左右摇杆各发一路（motionId 1=左 2=右）；V2/HY 摇杆帧恒为左（motionId=1）。
       // 旧事件缺字段（motionId=0）按左处理，保持兼容。
       if (ev.motionId === 2) {
-        this.joyRightText = `R(${ev.x}, ${ev.y})`;
+        this.pendingJoyRightText = `R(${ev.x}, ${ev.y})`;
         this.pushJoyTrail(ev.x, ev.y, true);
         if (!this.rightJoySeen) {
           this.rightJoySeen = true;
           AppLog.info('input', `收到右摇杆事件（motionId=2）：R(${ev.x}, ${ev.y})`);
         }
       } else {
-        this.joyLeftText = `L(${ev.x}, ${ev.y})`;
+        this.pendingJoyLeftText = `L(${ev.x}, ${ev.y})`;
         this.pushJoyTrail(ev.x, ev.y, false);
       }
     } else if (ev.kind === HjEventKind.PAD_ABS) {
-      this.padText = `${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
+      this.pendingPadText = `${ev.x.toFixed(2)}, ${ev.y.toFixed(2)}`;
       // 触摸板是归一化坐标（约 -1..1），映射到与摇杆同样的圆内
       this.pushPadTrail(ev.x * InputPage.JOY_RANGE, ev.y * InputPage.JOY_RANGE);
     }
+  }
+
+  /** 仅按下集合变化时替换 @State 数组（避免每事件整页重算） */
+  private setPressedChanged(next: Array<number>): void {
+    if (next.length === this.pressed.length) {
+      let same: boolean = true;
+      for (let i = 0; i < next.length; i++) {
+        if (next[i] !== this.pressed[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        return;
+      }
+    }
+    this.pressed = next;
   }
 
   /** 触摸板轨迹（原版 RockerAndTouchTestFragment 第二个 StickTraceView，走 b()） */
@@ -270,16 +355,20 @@ export struct InputPage {
     // 收到「半宽 − 半径」以内：否则满量程时高亮点（8vp）会被 .clip 裁掉一半（复核 D11）
     const halfW: number = InputPage.MOUSE_W / 2 - 4;
     const halfH: number = InputPage.MOUSE_H / 2 - 4;
-    const nx: number = Math.max(-halfW, Math.min(halfW, this.mouseCursor.x + dx));
-    const ny: number = Math.max(-halfH, Math.min(halfH, this.mouseCursor.y + dy));
-    this.mouseCursor = new TrailPt(++this.trailSeq, nx, ny);
+    const nx: number = Math.max(-halfW, Math.min(halfW, this.mouseCurX + dx));
+    const ny: number = Math.max(-halfH, Math.min(halfH, this.mouseCurY + dy));
+    this.mouseCurX = nx;
+    this.mouseCurY = ny;
     const now: number = Date.now();
     if (now - this.mouseTrailAt < InputPage.TRAIL_SAMPLE_MS) {
       return;
     }
     this.mouseTrailAt = now;
+    // #65：实时点并入 50ms 采样帧，不再每个事件新建 TrailPt/写 @State
+    const pt: TrailPt = new TrailPt(++this.trailSeq, nx, ny);
+    this.mouseCursor = pt;
     const next: Array<TrailPt> = this.mouseTrail.slice();
-    next.push(new TrailPt(++this.trailSeq, nx, ny));
+    next.push(pt);
     while (next.length > InputPage.TRAIL_MAX) {
       next.shift();
     }
@@ -296,26 +385,32 @@ export struct InputPage {
     const ny: number = Math.max(-InputPage.JOY_R, Math.min(InputPage.JOY_R, y * scale));
     const now: number = Date.now();
     if (right) {
-      this.joyRightCursor = new TrailPt(++this.trailSeq, nx, ny);
+      this.joyRightCurX = nx;
+      this.joyRightCurY = ny;
       if (now - this.joyRightTrailAt < InputPage.TRAIL_SAMPLE_MS) {
         return;
       }
       this.joyRightTrailAt = now;
+      const ptR: TrailPt = new TrailPt(++this.trailSeq, nx, ny);
+      this.joyRightCursor = ptR;
       const nextRight: Array<TrailPt> = this.joyRightTrail.slice();
-      nextRight.push(new TrailPt(++this.trailSeq, nx, ny));
+      nextRight.push(ptR);
       while (nextRight.length > InputPage.TRAIL_MAX) {
         nextRight.shift();
       }
       this.joyRightTrail = nextRight;
       return;
     }
-    this.joyLeftCursor = new TrailPt(++this.trailSeq, nx, ny);
+    this.joyLeftCurX = nx;
+    this.joyLeftCurY = ny;
     if (now - this.joyLeftTrailAt < InputPage.TRAIL_SAMPLE_MS) {
       return;
     }
     this.joyLeftTrailAt = now;
+    const ptL: TrailPt = new TrailPt(++this.trailSeq, nx, ny);
+    this.joyLeftCursor = ptL;
     const nextLeft: Array<TrailPt> = this.joyLeftTrail.slice();
-    nextLeft.push(new TrailPt(++this.trailSeq, nx, ny));
+    nextLeft.push(ptL);
     while (nextLeft.length > InputPage.TRAIL_MAX) {
       nextLeft.shift();
     }
@@ -360,9 +455,11 @@ export struct InputPage {
   statusBar(): void {
     Row({ space: 8 }) {
       StatusChip({ text: this.snap.connected ? '已连接' : '未连接', kind: this.snap.connected ? 1 : 3 })
-      Text(this.snap.connected ? '按一下键盘或动一下鼠标，下面会亮' : '请先回首页连上键盘')
+      Text(this.configHint.length > 0
+        ? this.configHint
+        : (this.snap.connected ? '按一下键盘或动一下鼠标，下面会亮' : '请先回首页连上键盘'))
         .fontSize(11)
-        .fontColor($r('app.color.text_tertiary'))
+        .fontColor(this.configHint.length > 0 ? $r('app.color.warning') : $r('app.color.text_tertiary'))
         .layoutWeight(1)
       Text(`事件 ${this.eventCount}`)
         .fontSize(11)
@@ -445,16 +542,20 @@ export struct InputPage {
               .layoutWeight(1)
             Text('清除')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
                 this.mouseTrail = [];
                 this.mouseCursor = new TrailPt(++this.trailSeq, 0, 0);
                 this.mouseTrailAt = 0;
+                this.mouseCurX = 0;
+                this.mouseCurY = 0;
               })
               .accessibilityText('清除鼠标轨迹')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
 
@@ -471,8 +572,7 @@ export struct InputPage {
                   y: InputPage.MOUSE_H / 2 + pt.y - (this.isLastMouse(pt) ? 4 : 2)
                 })
             }, (pt: TrailPt) => `m-${pt.id}`)
-            // 跟手当前点：用 mouseCursor 实时渲染，不受 TRAIL_SAMPLE_MS 节流
-            //（提交说明承诺「末点不受节流影响」；原实现只渲染节流后的历史末点，最多滞后 50ms）
+            // 跟手当前点：mouseCursor 与轨迹末点同一对象（#65：并入 50ms 采样帧，最多滞后一帧）
             Circle()
               .width(10)
               .height(10)
@@ -510,16 +610,20 @@ export struct InputPage {
               .layoutWeight(1)
             Text('清除')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
                 this.joyLeftTrail = [];
                 this.joyLeftCursor = new TrailPt(++this.trailSeq, 0, 0);
                 this.joyLeftTrailAt = 0;
+                this.joyLeftCurX = 0;
+                this.joyLeftCurY = 0;
               })
               .accessibilityText('清除左摇杆轨迹')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
 
@@ -539,7 +643,7 @@ export struct InputPage {
               .height(1)
               .width(InputPage.JOY_R * 2)
               .backgroundColor($r('app.color.divider'))
-            // 跟手当前点（同上，不受节流）
+            // 跟手当前点（同上：#65 并入 50ms 采样帧）
             Circle()
               .width(12)
               .height(12)
@@ -578,16 +682,20 @@ export struct InputPage {
               .layoutWeight(1)
             Text('清除')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
                 this.joyRightTrail = [];
                 this.joyRightCursor = new TrailPt(++this.trailSeq, 0, 0);
                 this.joyRightTrailAt = 0;
+                this.joyRightCurX = 0;
+                this.joyRightCurY = 0;
               })
               .accessibilityText('清除右摇杆轨迹')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
 
@@ -643,8 +751,9 @@ export struct InputPage {
               .layoutWeight(1)
             Text('清除')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .constraintSize({ minHeight: $r('app.float.touch_min') })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
               .onClick(() => {
@@ -652,6 +761,7 @@ export struct InputPage {
                 this.padTrailAt = 0;
               })
               .accessibilityText('清除触摸板轨迹')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
 
@@ -711,10 +821,11 @@ export struct InputPage {
         Row({ space: 8 }) {
           Text(this.eventOpen ? '收起' : '展开')
             .fontSize(12)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .accessibilityText(this.eventOpen ? '收起操作记录与原始帧' : '展开操作记录与原始帧')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               this.eventOpen = !this.eventOpen;
             })
@@ -731,26 +842,28 @@ export struct InputPage {
           Row({ space: 10 }) {
             Text(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .accessibilityText(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
                 this.rawVisible = !this.rawVisible;
               })
             Blank()
             Text('复制')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .accessibilityText('复制事件流到剪贴板')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
                 this.copyEvents();
               })
             Text('演示数据')
               .fontSize(11)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .onClick(() => {
@@ -758,14 +871,18 @@ export struct InputPage {
                 showToast(this.getUIContext(), `已回放 ${n} 个演示帧（无需硬件）`);
               })
               .accessibilityText('回放演示数据')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
             Text('清空')
               .fontSize(11)
               .fontColor($r('app.color.text_secondary'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .accessibilityText('清空事件流')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
                 this.rows = [];
                 this.pending = [];
+                this.pendingEventCount = 0;
                 this.eventCount = 0;
                 this.session.clearInputs();
               })

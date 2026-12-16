@@ -82,10 +82,12 @@ export struct AboutPage {
           .fontSize(13)
           .fontColor($r('app.color.text_secondary'))
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .constraintSize({ minHeight: $r('app.float.touch_min') })
           .onClick(() => {
             this.onVersionTap();
           })
           .accessibilityText(`版本号 ${AppConst.APP_VERSION}`)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
@@ -111,7 +113,7 @@ export struct AboutPage {
 
           Text('打开')
             .fontSize(12)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .backgroundColor($r('app.color.brand_soft'))
             .borderRadius($r('app.float.radius_chip'))
@@ -120,6 +122,7 @@ export struct AboutPage {
               this.openUrl('http://www.handjoy.com');
             })
             .accessibilityText('打开官方网站')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
 
@@ -137,7 +140,7 @@ export struct AboutPage {
 
           Text('复制')
             .fontSize(12)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .backgroundColor($r('app.color.brand_soft'))
             .borderRadius($r('app.float.radius_chip'))
@@ -146,6 +149,7 @@ export struct AboutPage {
               this.copyText('handjoy66');
             })
             .accessibilityText('复制公众号')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
       }
@@ -213,7 +217,7 @@ export struct AboutPage {
     // 必须挂 catch，否则运行期失败会变成未处理的 promise rejection 且用户没有任何提示。
     try {
       ctx.openLink(url, { appLinkingOnly: false }).catch((e: BusinessError) => {
-        AppLog.warn('ui', `打开链接失败（${e.code}），改为复制`);
+        AppLog.warn('ui', `打开链接失败（${e.code}），改为复制`, e);
         this.copyText(url);
       });
     } catch (e) {

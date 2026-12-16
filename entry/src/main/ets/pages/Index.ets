@@ -13,6 +13,7 @@ import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, StatusChip, ActionTile } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
+import { AppLog } from '../common/AppLog';
 import { DevicePage } from './DevicePage';
 import { InputPage } from './InputPage';
 import { PresetPage } from './PresetPage';
@@ -43,24 +44,28 @@ struct Index {
     this.session.init();
     this.listener.onState = (s: ConnSnapshot): void => {
       this.snap = s;
+      // #75③：HjSession 在连接成功/手动断开/新一轮扫描时清空 state.errorText 并广播；
+      // 首页的持久错误卡片（lastError）随之清掉，避免旧错误残留。
+      if (s.connected || s.errorText.length === 0) {
+        this.lastError = '';
+      }
+      // #78：设置页重置后 HjSession.setDeveloperMode(false) 会广播状态；不依赖 Index.onPageShow
+      this.syncFromSettings();
     };
     this.listener.onScan = (items: Array<HjScanItem>): void => {
       this.scanItems = items;
     };
-    this.listener.onError = (msg: string): void => {
+    this.listener.onError = (msg: string, err?: Object): void => {
+      if (err !== undefined) {
+        AppLog.warn('ui', `会话错误：${msg}`, err);
+      }
       this.lastError = msg;
       showToast(this.getUIContext(), msg, AppConst.TOAST_LONG_MS);
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
-    // #25：冷启动读取上次设备，首页「自动重连」不再恒为「暂无上次设备」
-    if (!this.snap.connected && this.snap.deviceId.length === 0) {
-      const lastId: string = SettingsStore.getLastDeviceId();
-      if (lastId.length > 0) {
-        this.snap.deviceId = lastId;
-        this.snap.deviceName = SettingsStore.getLastDeviceName();
-      }
-    }
+    // #56：上次设备由 ConnSnapshot.lastDeviceId/lastDeviceName 提供（HjSession.init 从偏好灌入），
+    // 不再在首页就地改写 snap.deviceId 的冷启动补丁。
     this.scanItems = this.session.scanResult;
 
     // 首启隐私声明
@@ -94,18 +99,30 @@ struct Index {
     this.session.removeListener(this.listener);
   }
 
-  onPageShow(): void {
+  /**
+   * #78：同步首页依赖的偏好状态（隐私同意/版式/权限）。
+   * NavDestination 返回首页时 @Entry 的 onPageShow 可能不触发（SDK：onPageShow 是 router 页面生命周期），
+   * 因此 listener.onState 里也调用本方法（重置时 HjSession.setDeveloperMode(false) 会广播状态）。
+   * onPageShow 仍保留，兼容真机上会触发的场景（例如从系统设置返回）。
+   */
+  private syncFromSettings(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    // #28：设置页「重置本地设置」后回到首页要同步隐私同意状态（旧实现仍认为已同意）
     const agreed: boolean = SettingsStore.getPrivacyAgreed();
     if (agreed !== this.privacyAgreed) {
       this.privacyAgreed = agreed;
       this.privacyVisible = !agreed;
+      if (!agreed) {
+        // 重置后旧错误提示不应继续留在首页
+        this.lastError = '';
+      }
     }
-    // 从系统设置返回或权限刚授予时，刷新权限状态
     if (this.privacyAgreed) {
       this.refreshPermission();
     }
+  }
+
+  onPageShow(): void {
+    this.syncFromSettings();
   }
 
   @Builder
@@ -234,13 +251,14 @@ struct Index {
       Blank()
       Text($r('app.string.nav_settings'))
         .fontSize(13)
-        .fontColor($r('app.color.brand'))
+        .fontColor($r('app.color.brand_text'))
         .padding({ left: 12, right: 12, top: 8, bottom: 8 })
         .constraintSize({ minHeight: $r('app.float.touch_min') })
         .onClick(() => {
           this.pathStack.pushPath({ name: RouteName.SETTINGS });
         })
         .accessibilityText('打开设置')
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
     }
     .width('100%')
     .padding({
@@ -284,15 +302,21 @@ struct Index {
             .layoutWeight(1)
           ActionTile({
             title: '自动重连',
-            desc: this.snap.deviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
-            isEnabled: this.snap.deviceId.length > 0,
+            desc: this.snap.lastDeviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
+            isEnabled: this.snap.lastDeviceId.length > 0,
             onTap: (): void => {
-              this.session.connect(this.snap.deviceId, this.snap.deviceName);
+              this.session.connect(this.snap.lastDeviceId, this.snap.lastDeviceName);
             }
           })
             .layoutWeight(1)
         }
         .width('100%')
+
+        // #82-4：iOS 侧提示外设拨到苹果端；鸿蒙走安卓/通用 HID，反向提醒勿拨苹果端
+        Text('请确保 K3 开关在安卓/通用端，勿拨至苹果端。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
 
         if (this.lastError.length > 0) {
           Column({ space: 3 }) {
@@ -323,31 +347,34 @@ struct Index {
           // 设备测试不依赖连接（演示回放无需硬件），未连接时也要能进
           Text('设备测试')
             .fontSize(11)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               this.pathStack.pushPath({ name: RouteName.INPUT });
             })
             .accessibilityText('打开设备测试')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
           Text('官方预置')
             .fontSize(11)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               this.pathStack.pushPath({ name: RouteName.PRESET });
             })
             .accessibilityText('打开官方预置')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
           Text(this.permState === PermState.GRANTED ? '重新申请' : '申请权限')
             .fontSize(11)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               this.askPermission();
             })
             .accessibilityText('申请或重新申请蓝牙权限')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
       }
@@ -381,6 +408,7 @@ struct Index {
               this.session.disconnect();
             })
             .accessibilityText('断开连接')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
 
@@ -390,10 +418,29 @@ struct Index {
           .height(44)
           .fontSize(15)
           .backgroundColor($r('app.color.brand'))
-          .fontColor(Color.White)
+          .fontColor($r('app.color.text_on_brand'))
           .onClick(() => {
             this.pathStack.pushPath({ name: RouteName.EDITOR });
           })
+
+        // #59：已连接时也提供「官方预置」入口（此前只在未连接的 connectCard 里，连接后反而找不到）
+        Row() {
+          Text('官方预置')
+            .fontSize(12)
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.pathStack.pushPath({ name: RouteName.PRESET });
+            })
+            .accessibilityText('打开官方预置，选择后可载入到编辑器')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+          Blank()
+          Text('连接后载入预置会直接进入编辑器')
+            .fontSize(10)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .width('100%')
 
         Row({ space: 10 }) {
           ActionTile({
@@ -428,7 +475,7 @@ struct Index {
             Column({ space: 2 }) {
               Text(item.name.length > 0 ? item.name : '未命名设备')
                 .fontSize(14)
-                .fontColor(item.isHj ? $r('app.color.brand') : $r('app.color.text_primary'))
+                .fontColor(item.isHj ? $r('app.color.brand_text') : $r('app.color.text_primary'))
               Text(`${item.deviceId} · ${item.rssi} dBm${item.model.length > 0 ? ' · ' + item.model : ''}`)
                 .fontSize(10)
                 .fontColor($r('app.color.text_tertiary'))
@@ -438,7 +485,7 @@ struct Index {
 
             Text('连接')
               .fontSize(12)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
@@ -448,6 +495,7 @@ struct Index {
                 this.session.connect(item.deviceId, item.name);
               })
               .accessibilityText(`连接 ${item.name}`)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
           .padding({ top: 6, bottom: 6 })
@@ -468,6 +516,19 @@ struct Index {
               .fontSize(12)
               .fontColor($r('app.color.text_secondary'))
               .width('100%')
+            // #82-4：iOS BLESearchAndConnectView 的 3 步连接排查（原文），放在扫描空态最前
+            Text('先按这 3 步排查：')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .width('100%')
+              .margin({ top: 4 })
+            ForEach(Index.iosScanTips(), (tip: string) => {
+              Text(tip)
+                .fontSize(12)
+                .fontColor($r('app.color.text_secondary'))
+                .width('100%')
+            }, (tip: string) => `ios-${tip}`)
+            Divider().color($r('app.color.divider'))
             ForEach(Index.scanTips(), (tip: string) => {
               Text(tip)
                 .fontSize(12)
@@ -476,7 +537,7 @@ struct Index {
             }, (tip: string) => tip)
             Text('重新搜索')
               .fontSize(13)
-              .fontColor($r('app.color.brand'))
+              .fontColor($r('app.color.brand_text'))
               .padding({ left: 14, right: 14, top: 8, bottom: 8 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
@@ -485,6 +546,7 @@ struct Index {
                 this.session.scan();
               })
               .accessibilityText('重新搜索设备')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
@@ -503,6 +565,15 @@ struct Index {
       '3、尝试重启外设（关闭电源再开）',
       '4、重启手机蓝牙（关闭手机蓝牙后再打开）',
       '5、点击重新搜索，重连外设'
+    ];
+  }
+
+  /** #82-4：iOS BLESearchAndConnectView.strings 原文（1/2/3 步） */
+  private static iosScanTips(): Array<string> {
+    return [
+      '1. 确保外设在手机附近',
+      '2. 确保外设没有被其他手机连上',
+      '3. 尝试解绑外设，重新搜索'
     ];
   }
 
@@ -534,7 +605,7 @@ struct Index {
             .layoutWeight(1)
             .height($r('app.float.touch_min'))
             .backgroundColor($r('app.color.brand'))
-            .fontColor(Color.White)
+            .fontColor($r('app.color.text_on_brand'))
             .onClick(() => {
               SettingsStore.setPrivacyAgreed(true);
               this.privacyAgreed = true;

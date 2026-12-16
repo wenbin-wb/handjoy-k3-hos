@@ -19,11 +19,16 @@ export struct SegBtn {
   build() {
     Text(this.label)
       .fontSize(12)
-      .fontColor(this.on ? $r('app.color.editor_accent') : Color.White)
+      // #64：选中态改 accent 底 + 白字（对比度 5.46:1），不再用 60% 白底蓝字（2.16:1）
+      .fontColor(this.on ? $r('app.color.text_on_brand') : $r('app.color.editor_text_primary'))
       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-      .backgroundColor(this.on ? $r('app.color.editor_seg_on_bg') : $r('app.color.editor_seg_off_bg'))
+      .constraintSize({ minHeight: $r('app.float.touch_min') })
+      .backgroundColor(this.on ? $r('app.color.editor_accent') : $r('app.color.editor_seg_off_bg'))
       .borderRadius(8)
       .border({ width: 1, color: this.on ? $r('app.color.editor_accent') : $r('app.color.editor_button_border') })
+      .accessibilityText(this.label + (this.on ? '，已选中' : ''))
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilitySelected(this.on)
       .onClick(() => {
         this.onTap();
       })
@@ -34,18 +39,24 @@ export struct SegBtn {
 @Component
 export struct DirKeyCell {
   @Prop keyName: string = '';
+  /** #61：正在等待按键捕获（高亮并显示「等待按键…」） */
+  @Prop expecting: boolean = false;
   onTap: () => void = (): void => {};
 
   build() {
-    Text(this.keyName)
+    Text(this.expecting ? '等待按键…' : this.keyName)
       .fontSize(12)
-      .fontColor(Color.White)
+      .fontColor(this.expecting ? $r('app.color.text_on_brand') : $r('app.color.editor_text_primary'))
+      .fontWeight(this.expecting ? FontWeight.Bold : FontWeight.Normal)
       .textAlign(TextAlign.Center)
       .layoutWeight(1)
       .height(56)
-      .backgroundColor($r('app.color.editor_button_alt_bg'))
+      .backgroundColor(this.expecting ? $r('app.color.editor_accent') : $r('app.color.editor_button_alt_bg'))
       .borderRadius(8)
-      .border({ width: 1, color: $r('app.color.editor_button_border') })
+      .border({ width: 1, color: this.expecting ? $r('app.color.editor_accent') : $r('app.color.editor_button_border') })
+      .accessibilityText(this.expecting ? '等待按键' : ('方向键 ' + this.keyName))
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilitySelected(this.expecting)
       .onClick(() => {
         this.onTap();
       })

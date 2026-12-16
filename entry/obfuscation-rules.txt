@@ -14,7 +14,11 @@
 # -keep-property-name: specifies property names that you want to keep
 # -keep-global-name: specifies names that you want to keep in the global scope
 
--enable-property-obfuscation
--enable-toplevel-obfuscation
--enable-filename-obfuscation
--enable-export-obfuscation
+# NOTE (#71): entry/build-profile.json5 的 release 配置当前 `enable: false`，本文件规则暂不生效。
+# 若将来启用混淆：`-enable-property-obfuscation` 会改写 EditStore 落盘的 JSON DTO 字段名、
+# MappingTypes 原始 JSON 契约、Editor 动态键等，导致旧存档/预置读不出；启用前必须补 keep 规则
+# （-keep-property-name 列出 DTO/预设/事件字段）并做旧存档兼容回归。故先注释掉全部规则，避免误导。
+# -enable-property-obfuscation
+# -enable-toplevel-obfuscation
+# -enable-filename-obfuscation
+# -enable-export-obfuscation

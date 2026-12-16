@@ -80,7 +80,7 @@ const CFG_ITEMS_DIRECTION: Array<CfgItem> = [new CfgItem('502', '基本设置', 
  *   23 连续点击 → 7      （DragViewConfigKeyRepeatUtman setType(7)）
  *   24 分身模式 → 8      （DragViewConfigKeyDivideUtman:57 setType(8)）
  *   20 吃鸡视角 → 13     （DragViewConfigKeyLocalMUtman setType(13)）
- *   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)；本版被门禁拦截，不置 23）
+ *   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)；#82 起通过宏面板绑定后才置 23）
  * acd.java 的主循环直接用 next.getType() 判断（case 1/10/17/20/…），没有归一化步骤，
  * 所以写进设备的必须是右列那套值。
  */
