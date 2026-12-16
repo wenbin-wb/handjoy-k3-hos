@@ -123,8 +123,9 @@ export struct InputPage {
     // 设备测试也要切配置模式（HjDevTestActivity.onStart：f.a().a(f.a().f(), 1)）——
     // 否则键盘停在 HID 模式，按键直接给系统，本页收不到（用户实测踩坑）
     if (this.session.snapshot().connected) {
-      this.session.setConnectType(HjConnectType.CONFIG);
-      AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)');
+      // #44：临时切换，persist=false，不覆盖用户持久化偏好
+      this.session.setConnectType(HjConnectType.CONFIG, false);
+      AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
     }
     // #14：置「需要配置模式」标记（退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG）
     this.session.setConfigModeRequired(true);
@@ -158,8 +159,9 @@ export struct InputPage {
     // #14：清除配置模式标记并恢复 HID（HjDevTestActivity.onStop：f.a().a(f.a().f(), 0)）
     this.session.setConfigModeRequired(false);
     if (this.session.snapshot().connected) {
-      this.session.setConnectType(HjConnectType.HID);
-      AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)');
+      // #44：临时恢复 HID，persist=false，不覆盖用户持久化偏好
+      this.session.setConnectType(HjConnectType.HID, false);
+      AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
     }
   }
 

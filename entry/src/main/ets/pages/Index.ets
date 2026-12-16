@@ -1,6 +1,6 @@
 /**
  * 应用主框架：Navigation 路由宿主 + 首页。
- * 规范：Navigation + NavPathStack 多页路由（官方推荐），响应式断点适配手机/平板/2in1，
+ * 规范：Navigation + NavPathStack 多页路由（官方推荐），响应式断点适配手机/平板，
  * 首启隐私声明，全量资源化字符串/颜色。
  */
 import { common } from '@kit.AbilityKit';

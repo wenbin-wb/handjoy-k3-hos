@@ -10,9 +10,9 @@ import { AppLog } from './AppLog';
 export class ScreenTier {
   /** 手机竖屏（<600vp）：单列 */
   static readonly COMPACT: number = 0;
-  /** 平板竖屏 / 折叠展开 / 2in1 小窗（600~840vp）：双列 */
+  /** 平板竖屏 / 折叠展开 / 大屏小窗（600~840vp）：双列 */
   static readonly MEDIUM: number = 1;
-  /** 平板横屏 / 2in1 全屏（≥840vp）：双栏 + 三列 */
+  /** 平板横屏 / 大屏宽窗口（≥840vp）：双栏 + 三列 */
   static readonly EXPANDED: number = 2;
 }
 

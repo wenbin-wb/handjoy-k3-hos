@@ -1,10 +1,17 @@
-# 交付门禁：build + lint + arkts 检查（#34）
+# 交付门禁：build + lint +（可选）arkts 静态检查（#34；#45 兼容旧版 devecocli）
 # 用法：powershell -File tools/check.ps1
+# 说明：build 与 lint 是必过项；`devecocli check arkts` 仅在当前 CLI 支持时执行
+# （devecocli 1.3.1-stable 无该子命令，直接调用会 unknown command 并让门禁必败）。
 $ErrorActionPreference = 'Stop'
 Write-Host '== devecocli build =='
 devecocli build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host '== devecocli check lint =='
 devecocli check lint; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Host '== devecocli check arkts =='
-devecocli check arkts; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Host '全部通过（构建/lint/arkts）'
+& devecocli check arkts --help *> $null
+if ($LASTEXITCODE -eq 0) {
+  Write-Host '== devecocli check arkts =='
+  devecocli check arkts; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} else {
+  Write-Host '== devecocli check arkts：当前 devecocli 不支持该子命令，跳过 =='
+}
+Write-Host '全部通过（构建/lint；arkts 视 CLI 能力执行）'

@@ -332,20 +332,22 @@ export struct EditorPage {
     await this.loadBackground(this.bgPath);
   }
 
-  /** 进入键位编辑：设备切到配置模式（connectType=1），否则键盘停在 HID 模式、App 收不到按键 */
+  /** 进入键位编辑：设备切到配置模式（connectType=1），否则键盘停在 HID 模式、App 收不到按键。
+   * #44：进入页面属于临时切换（persist=false），不覆盖用户持久化偏好（偏好只由设备页显式操作设置）。 */
   private async enterConfigMode(): Promise<void> {
     if (this.snap.connected) {
-      await this.session.setConnectType(HjConnectType.CONFIG);
-      AppLog.info('xy', '进入编辑：设备切换为配置模式(connectType=1)');
+      await this.session.setConnectType(HjConnectType.CONFIG, false);
+      AppLog.info('xy', '进入编辑：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
     }
   }
 
   /** 退出键位编辑：设备恢复 HID（connectType=0），键盘继续作为系统键鼠使用。
-   * 依据 drag/DragViewActivity.java:173-179（onStop）与 app/a.java:84-89（退后台写 0） */
+   * 依据 drag/DragViewActivity.java:173-179（onStop）与 app/a.java:84-89（退后台写 0）
+   * #44：临时恢复 HID，persist=false，不覆盖用户偏好（否则偏好被改成 HID，重连初始化发 HID）。 */
   private async leaveConfigMode(): Promise<void> {
     if (this.snap.connected) {
-      await this.session.setConnectType(HjConnectType.HID);
-      AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)');
+      await this.session.setConnectType(HjConnectType.HID, false);
+      AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
     }
   }
 
@@ -2705,8 +2707,16 @@ export struct EditorPage {
   }
 
   /** 演示：模拟按下一个键（等价于键盘事件），用于无键盘环境验证按键生成与外观 */
+  /**
+   * 演示按键（无键盘时验证）：按顺序模拟 K3 常用键盘键的按下事件，用来新增/选中控件。
+   * #47：原来用的 30..33（侧键A/B/X/Y，非 K3 键盘键）与 44..46（未收录键码）既显示成「#44」，
+   * 也无法被 XiaoyaoCodec.keyToDevice() 编码进设备（返回 0）→ 改为 A/S/D/F/空格/Q/E，
+   * 均为 HjKeyCode.NAMES 已收录且 keyToDevice 有有效 usage 的键。
+   */
+  private static readonly DEMO_KEY_CODES: Array<number> = [107, 108, 109, 110, 134, 93, 95];
+
   private demoKeyPress(): void {
-    const codes: Array<number> = [30, 31, 32, 33, 44, 45, 46];
+    const codes: Array<number> = EditorPage.DEMO_KEY_CODES;
     const c: number = codes[this.mapping.controls.length % codes.length];
     const ev: HjInputEvent = new HjInputEvent();
     ev.kind = HjEventKind.KEY;

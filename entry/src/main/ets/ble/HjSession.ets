@@ -165,6 +165,11 @@ export class HjSession {
       this.pushInput(0, text);
       this.emitState();
     };
+    // #44：连接初始化时下发哪种连接方式——当前页面需要配置模式（编辑器/设备测试在栈顶）时用 CONFIG，
+    // 否则用用户持久化偏好。这样即使用户把偏好设为 HID，页面打开期间重连也不会丢按键。
+    hooks.resolveConnectType = (persisted: number): number => {
+      return this.configModeRequired ? HjConnectType.CONFIG : persisted;
+    };
     hooks.onConnected = (gen: HjProtoGen): void => {
       this.state.connected = true;
       this.state.connecting = false;
@@ -461,18 +466,26 @@ export class HjSession {
 
   /**
    * 切换设备连接方式（0=HID 普通键鼠，1=CONFIG 配置模式）。
-   * 写入成功后才持久化（原版 f.java:134-145 是先保存再下发；本实现按任务约定以实际写入成功为准），
-   * 并同步快照里的 connectType（V2 0xFFF6 无回包，只能由写入结果更新；Android 侧 d.java:513-515 同样在写回调记录）。
+   * 写入成功后更新快照里的 connectType（V2 0xFFF6 无回包，只能由写入结果更新；Android 侧 d.java:513-515 同样在写回调记录）。
+   *
+   * #44：`persist` 控制是否把该值写入 SettingsStore 的持久化偏好：
+   * - true（默认）：用户主动在设备页切换模式（「当普通蓝牙键盘用」→ HID），写入偏好；
+   * - false：页面进入/离开、退后台/回前台等**临时**切换（编辑器/设备测试需要 CONFIG、离开/退后台恢复 HID），
+   *   只改运行时设备状态与快照，不覆盖用户偏好。否则退一次后台或离开一次编辑器，偏好就被改成 HID，
+   *   重连时初始化会按偏好发 HID，编辑器/设备测试就收不到按键了。
    */
-  async setConnectType(type: number): Promise<boolean> {
+  async setConnectType(type: number, persist: boolean = true): Promise<boolean> {
     const ok: boolean = await this.ble.setConnectType(type);
     if (ok) {
-      SettingsStore.setConnectType(type);
+      if (persist) {
+        SettingsStore.setConnectType(type);
+      }
       this.state.connectType = type;
       this.emitState();
-      AppLog.info('conn', `设备连接方式已切换为 ${type === HjConnectType.CONFIG ? '配置模式(1)' : 'HID/普通键鼠(0)'}，已保存`);
+      const modeText: string = type === HjConnectType.CONFIG ? '配置模式(1)' : 'HID/普通键鼠(0)';
+      AppLog.info('conn', `设备连接方式已切换为 ${modeText}${persist ? '，已保存为偏好' : '（临时切换，不覆盖偏好）'}`);
     } else {
-      AppLog.warn('conn', `设备连接方式切换失败（type=${type}），未保存设置`);
+      AppLog.warn('conn', `设备连接方式切换失败（type=${type}），${persist ? '未保存设置' : '偏好未变'}`);
     }
     return ok;
   }
@@ -595,8 +608,9 @@ export class HjSession {
 
   /**
    * 应用退后台：已连接则下发 HID(0)，并暂停 RSSI 轮询。
-   * 依据 Android app/a.java:84-89（App 退后台时 `f.a().a(device, 0)`；该调用经 hjdevice/f.java:134-145
-   * 同时持久化连接方式 0）。这里复用 setConnectType → 成功后持久化并更新快照。
+   * 依据 Android app/a.java:84-89（App 退后台时 `f.a().a(device, 0)`）。
+   * #44：这是临时切 HID，**不持久化**（persist=false）——Android 的 HjAppDataBean 只是内存态，
+   * 本端持久化偏好只代表用户的显式选择（设备页「当普通蓝牙键盘用」），不能被退后台覆盖。
    * **不修改 configModeRequired**：回前台时还要按它恢复 CONFIG（EditorPage/InputPage 仍在栈顶）。
    */
   async onAppBackground(): Promise<void> {
@@ -604,8 +618,8 @@ export class HjSession {
     if (!this.state.connected) {
       return;
     }
-    AppLog.info('conn', '应用退后台：下发 HID(0)');
-    const ok: boolean = await this.setConnectType(HjConnectType.HID);
+    AppLog.info('conn', '应用退后台：下发 HID(0)（临时，不覆盖偏好）');
+    const ok: boolean = await this.setConnectType(HjConnectType.HID, false);
     if (!ok) {
       AppLog.warn('conn', '应用退后台切换 HID 失败，设备可能仍处配置模式');
     }
@@ -620,8 +634,8 @@ export class HjSession {
     if (!this.state.connected || !this.configModeRequired) {
       return;
     }
-    AppLog.info('conn', '应用回前台：恢复 CONFIG(1)');
-    const ok: boolean = await this.setConnectType(HjConnectType.CONFIG);
+    AppLog.info('conn', '应用回前台：恢复 CONFIG(1)（临时，不覆盖偏好）');
+    const ok: boolean = await this.setConnectType(HjConnectType.CONFIG, false);
     if (!ok) {
       AppLog.warn('conn', '应用回前台恢复配置模式失败');
     }
