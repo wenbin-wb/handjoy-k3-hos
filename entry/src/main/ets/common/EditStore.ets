@@ -471,8 +471,25 @@ export class EditStore {
 
   /** 写自动存档（异常退出/隐藏时；Issue #20）。不进入 list()，只供 EditorPage 恢复。 */
   static saveAuto(m: EditMapping): boolean {
-    // 内部保留名，绕过用户名的保留前缀校验（仍走同一套写入/updatedAt 事务）
-    return EditStore.saveVia(EditStoreConst.AUTO_NAME, m, EditStore.writeAtomic);
+    // #72 回归：自动存档名 __auto__ 本身是保留名，不能走 saveVia()（会先被 nameError 拒绝）。
+    // 走内部写事务：跳过用户名的保留名校验，仍共用同一套 ensureDir / 写入 / updatedAt 提交逻辑。
+    if (m === undefined || m === null) {
+      AppLog.warn(EditStoreConst.TAG, '映射为空，拒绝保存');
+      return false;
+    }
+    if (!EditStore.ensureDir()) {
+      return false;
+    }
+    return EditStore.saveAutoTransaction(m, Date.now(), EditStore.writeAtomic);
+  }
+
+  /**
+   * 自动存档的保存事务（纯核心，自检可直接传假 writer，不碰文件系统）。
+   * 与用户保存共用 saveTransaction，唯一区别是**不经过** nameError 的保留名校验。
+   */
+  static saveAutoTransaction(m: EditMapping, stamp: number,
+    writer: (target: string, text: string) => boolean): boolean {
+    return EditStore.saveTransaction(EditStoreConst.AUTO_NAME, m, stamp, writer);
   }
 
   /** 读取自动存档；没有/损坏返回 null（不抛异常） */

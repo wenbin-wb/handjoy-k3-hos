@@ -18,7 +18,7 @@
 ## 2. #84 GitHub 静态游戏库 + 离线兜底 + 在线同步 + 预置扩容
 
 **Phase 1 离线扩容（零网络）**
-- 来源：本地 `re/apk/assets/touchdata/*/default.d`（实际 28 个包目录、28 个 default.d，Issue 写 29 有误），全部解析成功（111 行）。
+- 来源：本地 `re/android/apk/assets/touchdata/*/default.d`（实际 28 个包目录、28 个 default.d，Issue 写 29 有误），全部解析成功（111 行）。
 - 去重：组内渠道包 `.d` 字节相同；device 3/6 同 JSON → 每组仅留 16:9 + 18:9 各一份 → **8 组 = 16 份预置**（原 5 份 keys/meta 未变，仅加 schemaVersion/id/gameId/author/description/tags；新增 11 份：pubgmhd、mrzh、chicken + 8 份 *_18x9）。
 - `rawfile/games.json`：8 游戏 / 28 安卓包名 / aliases / category / defaultPresetId / presetIds；**中文名/别名/分类均为推断**（Android 源码无包名→中文名映射），每款 `nameInferred:true`，PresetPage 注明“按包名推断，仅供参考”。lx12→量子特攻、com.tencent.tmgp.pubgm→绝地求生：全军出击 为推断需核实；com.netease.rs/chiji 归入 hyxd/zjz 待核实；hosBundles/launchLinks 留空（不虚构成功）。
 - `PresetLibrary`：PresetMeta 扩展（gameId/gameName/ratio/device/source/description/author/tags）；`loadGames/grouped/filterByQuery/annotate`；旧 `listBuiltin/loadBuiltin` 兼容。
@@ -66,6 +66,6 @@ EditorSafeArea mock 单测 → PASS（三类全 0→12vp；cutout/system/nav 换
 
 ## 5. 已知边界 / 待办
 
-- `re/android` 本地目录尚未建（当前本地 `re/jadx`、`re/apk`）；本轮引用的来源以本地实际路径为准。
+- `re/` 已整理为 `re/android/{apk,jadx,apktool,extra,jadx_extra}` + `re/ios/{payload,dump}`（均 gitignore）；`tools/dump-ios.sh` 可重建 iOS 产物，iOS 对照审查见 `docs/24-ios-parity-audit.md`。
 - 游戏中文名/别名/分类为推断（`nameInferred`）需后续核实；catalog 在线源的 Pages 未启用；#84 的 `canOpenLink` 一键开游戏未做。
 - 无真机 → #83 验收的“真机横屏截图验证避让效果”未完成。

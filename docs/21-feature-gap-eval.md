@@ -3,7 +3,7 @@
 - 日期：2026-12-16（Asia/Singapore）
 - 基线：`dsh-round4` 工作树（HEAD `a3439e7` + 本轮未提交改动）。**本文只做评估，未改代码。**
 - 证据：
-  - **Android 一手**：`re/jadx/sources/**`（本地反编译源码；下文 `z1/…`、`com/handjoy/utman/…` 均指 `re/jadx/sources/` 下路径，行号为本地这份反编译产物行号）。**路径说明**：写作时 `re/` 不入库、位于主仓库根 `/Users/wenbin/DevecostudioProjects/handjoy-k3-hos/re/jadx/sources/`；主仓库的新版 AGENTS 已改称 `re/android/jadx/sources/`，若目录后续迁移，同一份源码按新路径阅读即可。
+  - **Android 一手**：`re/android/jadx/sources/**`（本地反编译源码；下文 `z1/…`、`com/handjoy/utman/…` 均指 `re/android/jadx/sources/` 下路径，行号为本地这份反编译产物行号）。**路径说明**：写作时 `re/` 不入库、位于主仓库根 `/Users/wenbin/DevecostudioProjects/handjoy-k3-hos/re/android/jadx/sources/`；主仓库的新版 AGENTS 已改称 `re/android/jadx/sources/`，若目录后续迁移，同一份源码按新路径阅读即可。
   - **鸿蒙现状**：`entry/src/main/ets/**`（写作时工作树）。行号会随本轮并行编辑漂移，阅读时以「符号名 + 原文」为准。
 - 重要时点说明：**截至 2026-12-16 约 15:00 的工作树快照**，**#80 主线（M 空间写入）已在 `EditorToolbar`/`EditorPage` 等文件中改好**（未提交、我未验证构建/真机）。因此本文把 M 写入记为「已有改动、待真机验证」，而不是「未实现」；相关旧文档/旧注释的收口另列。
 - 与既有资料的关系：`docs/14-android-parity-audit.md` 把宏面板列为「暂缓（用户当时明确暂不做）」；`docs/15` 指出的 #4「宏链路零接通」与 #80 的结论一致。**本文把宏拆成「触摸采集录制（不可做）」与「可视化编辑/绑定/下发（纯协议，可做）」两件事，后者不应再被前者连坐。**
@@ -284,6 +284,6 @@
 
 ## 6. 主要参考（仓库内）
 
-- Android：`re/jadx/sources/z1/{acv,abw,acc,abx,aby,adl,acd,acj,aej}.java`、`com/handjoy/utman/drag/DragViewContainer.java`、`.../views/container/KeysMapToolBar.java`、`.../views/config/DragViewConfigKeyRecordMacroUtman2.java`、`.../widget/macro/MacroManagerUtman.java`、`.../touchservice/entity/{MacroUtmanBean,MacroKeyBean,KeyBean}.java`、`.../hjdevice/{g,a,i}.java`、`.../mvp/presenter/f.java`、`z1/abt.java`、`z1/zs.java`。
+- Android：`re/android/jadx/sources/z1/{acv,abw,acc,abx,aby,adl,acd,acj,aej}.java`、`com/handjoy/utman/drag/DragViewContainer.java`、`.../views/container/KeysMapToolBar.java`、`.../views/config/DragViewConfigKeyRecordMacroUtman2.java`、`.../widget/macro/MacroManagerUtman.java`、`.../touchservice/entity/{MacroUtmanBean,MacroKeyBean,KeyBean}.java`、`.../hjdevice/{g,a,i}.java`、`.../mvp/presenter/f.java`、`z1/abt.java`、`z1/zs.java`。
 - HOS：`entry/src/main/ets/protocol/{MacroModel,MacroCodec,MacroSelfTest,XiaoyaoCodec,XiaoyaoModel,EditModel,EditCodec,XyPresetBridge}.ets`、`ble/{HjBleCentral,HjSession}.ets`、`pages/EditorPage.ets`、`view/{EditorToolbar,EditorConfigPanel,EditorOverlays}.ets`、`editor/EditorConfigTable.ets`、`common/XyUuids.ets`、`AGENTS.md` §2.3。
 - 既有文档：`docs/14` §1.3/§4、`docs/15`、`docs/11` §16-17、`docs/12` §7.3、`docs/19`（自检结果）。

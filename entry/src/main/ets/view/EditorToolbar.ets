@@ -53,6 +53,8 @@ export struct EditorToolbar {
   @Prop showBg: boolean = false;
   @Prop bgVisible: boolean = true;
   @Prop bgOpacity: number = 1;
+  /** 专业模式：无障碍文本里才出现 0x2100 等技术词（默认玩家语言） */
+  @Prop developerMode: boolean = false;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
 
   build() {
@@ -153,7 +155,9 @@ export struct EditorToolbar {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .backgroundColor($r('app.color.editor_button_bg'))
             .borderRadius(8)
-            .accessibilityText('按键宏：打开宏库与按键绑定，保存到键盘时写入 0x2100')
+            .accessibilityText(this.developerMode
+              ? '按键宏：打开宏库与按键绑定，保存到键盘时写入 0x2100'
+              : '按键宏：打开宏库与按键绑定，保存到键盘时一起写入')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
               this.callbacks.onMacro();

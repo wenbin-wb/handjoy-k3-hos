@@ -190,7 +190,9 @@ export class HjSession {
       this.state.connecting = false;
       this.state.gen = gen;
       this.state.errorText = ''; // #75③：连接成功清掉上一轮错误卡片
-      this.reconnectAttempts = 0;
+      // 注意：这里**不能**清 reconnectAttempts。onConnected 只表示服务发现完成/协议代际已确定，
+      // 后面的初始化仍可能超时/卡死并走 onConnectFailed→scheduleReconnect。
+      // 若在此清零，「最多 3 次」永远不成立 → 无限重连。清零放到初始化真正完成的 onInitDone。
       const model: HjModelInfo = HjDeviceName.toModel(this.state.deviceName, SettingsStore.getDeviceTypeOverride());
       this.state.capability = DeviceCapabilities.of(model);
       AppLog.info('conn', `已连接：${this.state.deviceName} 协议=${gen === HjProtoGen.V2 ? 'V2' : 'V1'} 型号=${this.state.capability.label}`);
@@ -198,6 +200,13 @@ export class HjSession {
       KeepAlive.setConnected(true);
       KeepAlive.start();
       this.emitState();
+    };
+    // 连接初始化真正完成（runInitSequence + probeXiaoyao 成功）后才清零自动重连计数
+    hooks.onInitDone = (seq: number): void => {
+      if (seq !== this.ble.connectionSeq || !this.state.connected) {
+        return; // 旧代际/已断开的迟到回调不得清零
+      }
+      this.reconnectAttempts = 0;
     };
     hooks.onDisconnected = (): void => {
       this.state.connected = false;
@@ -445,6 +454,10 @@ export class HjSession {
     if (this.scanning) {
       return;
     }
+    // 用户主动重新扫描 = 中断待执行的自动重连：否则 2s 后的 reconnectTimer 会走 connect()
+    // → stopScanForConnect() 把刚开始的扫描静默停掉（用户既没结果也没提示）。
+    // 只取消定时器；自动重连的计数与上限语义不变。
+    this.cancelReconnect();
     // 先启动、成功后再置标志：BLE 层在「蓝牙未开启」等分支会提前返回（不抛异常、
     // 也不会走 onScanFinished），若先置 scanning 会让 UI 永远停在「扫描中」。
     this.state.scanHit = -1; // 新一轮扫描：清掉上一轮结果，避免空态残留

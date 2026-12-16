@@ -179,6 +179,8 @@ export class EditorConfigPanelParams {
   pointCount: number = 2;
   /** 该型号是否显示「鼠标保护」开关（deviceType != 4/8） */
   supportsMouseProtect: boolean = true;
+  /** 专业模式：技术词（0x2100 等）只在专业模式显示，默认玩家语言 */
+  developerMode: boolean = false;
 }
 
 /**
@@ -456,8 +458,11 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               }})
             }
             .width('100%')
-            // drag_config_normal_avoid_eye_not_work_desc（strings.xml:392-395 原文，K3 上可见）
-            Text('防失灵设置建议： 禁止开启：开火、跳跃、卧倒、跳跃、小眼睛、人物移动 需要开启：物品拾取等 仅在遇到因为点击某个按键导致视角无法转动时，启用防失灵')
+            // iOS Localizable 的完整版建议（去掉 Android 原文里重复的「跳跃」并补全清单）；K3 上可见
+            Text('如果遇到因为某个按键导致视角无法转动、鼠标失灵，启用防失灵\n' +
+              '防失灵设置建议：\n' +
+              '禁止开启：开火、跳跃、卧倒、小眼睛、人物移动\n' +
+              '需要开启：开门、拾取、开镜、驾驶、下车、武器1/2/3/4、自动/半自动、手雷、医疗道具')
               .fontSize(10)
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
@@ -590,7 +595,9 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           // 按键宏（type23）：#82 起可在工具栏「按键宏」宏面板里编辑动作、重新绑定/解绑；
           // 保存到外设时映射写入成功后逐个写 0x2100（回读的槽位索引也能原样写回）
           else if (params.currentType === XyOp.TYPE_MACRO_UTMAN) {
-            Text('按键宏：点工具栏「按键宏」打开宏面板，编辑点击/滑动动作并绑定/解绑按键；保存到键盘时随映射写入 0x2100。')
+            Text(params.developerMode
+              ? '按键宏：点工具栏「按键宏」打开宏面板，编辑点击/滑动动作并绑定/解绑按键；保存到键盘时随映射写入 0x2100。'
+              : '按键宏：点工具栏「按键宏」打开宏面板，编辑点击/滑动动作并绑定/解绑按键；保存到键盘时一起写入。')
               .fontSize(10)
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')

@@ -189,11 +189,11 @@
 
 ```powershell
 # 1) 列出安卓全部界面类
-Get-ChildItem re\jadx\sources\com\handjoy\utman\ui\activity -Filter *.java
-Get-ChildItem re\jadx\sources\com\handjoy\utman\ui\fragment -Filter *.java
+Get-ChildItem re\android\jadx\sources\com\handjoy\utman\ui\activity -Filter *.java
+Get-ChildItem re\android\jadx\sources\com\handjoy\utman\ui\fragment -Filter *.java
 
 # 2) 判断某个 Container/View 是否真的被使用（死代码判定）
-Get-ChildItem re\jadx\sources -Recurse -Filter *.java |
+Get-ChildItem re\android\jadx\sources -Recurse -Filter *.java |
   Select-String -Pattern "new DragViewSimpleContainer"
 
 # 3) 面板控件真实可见性（XML 初始 + 代码 setVisibility）

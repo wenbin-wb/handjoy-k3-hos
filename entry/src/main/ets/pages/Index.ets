@@ -222,6 +222,13 @@ struct Index {
     if (this.privacyAgreed) {
       this.refreshPermission();
     }
+    // #86 重置：SettingsPage.doReset 会把 homeGuideDismissed 清回 false；这里重新读一次，
+    // 让本进程内（不重启 App）也能重新出现首次连接引导。
+    const guideSeen: boolean | undefined = AppStorage.get<boolean>(HOME_GUIDE_KEY);
+    if (guideSeen !== undefined && guideSeen !== this.guideDismissed) {
+      this.guideDismissed = guideSeen;
+      this.syncGuide();
+    }
   }
 
   onPageShow(): void {
@@ -414,7 +421,9 @@ struct Index {
         if (!this.btOn) {
           Text('蓝牙已关闭：请到 系统设置 → 蓝牙 打开后回到本页重试。')
             .fontSize(11)
-            .fontColor($r('app.color.warning'))
+            // 浅色下 warning(#B26A00) on bg_card_alt(#F0F2F5) 仅 3.78:1（<4.5）。
+            // 这里改用 danger 令牌：浅 4.83:1 / 深 6.51:1，均满足 AA 正文。
+            .fontColor($r('app.color.danger'))
             .width('100%')
             .padding(8)
             .backgroundColor($r('app.color.bg_card_alt'))
@@ -444,6 +453,15 @@ struct Index {
               if (this.permState !== PermState.GRANTED) {
                 this.askPermission();
                 return;
+              }
+              if (!this.btOn) {
+                // ux 低-5：蓝牙关闭时不要发起无效扫描；提示并把开关状态刷新为最新
+                this.refreshBluetoothState();
+                if (!this.btOn) {
+                  showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
+                    AppConst.TOAST_DEFAULT_MS);
+                  return;
+                }
               }
               this.session.scan();
             }
@@ -487,7 +505,7 @@ struct Index {
         }
         // 未连接时的次级入口：设备测试不依赖连接（演示回放无需硬件）；预置可先浏览
         Row({ space: 4 }) {
-          Text('设备测试')
+          Text('按键测试')
             .fontSize(12)
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
@@ -495,9 +513,9 @@ struct Index {
             .onClick(() => {
               this.pathStack.pushPath({ name: RouteName.INPUT });
             })
-            .accessibilityText('打开设备测试')
+            .accessibilityText('打开按键测试')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-          Text('官方预置')
+          Text('推荐配置')
             .fontSize(12)
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
@@ -505,7 +523,7 @@ struct Index {
             .onClick(() => {
               this.pathStack.pushPath({ name: RouteName.PRESET });
             })
-            .accessibilityText('打开官方预置')
+            .accessibilityText('打开推荐配置')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
@@ -787,6 +805,14 @@ struct Index {
               .borderRadius($r('app.float.radius_chip'))
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .onClick(() => {
+                if (!this.btOn) {
+                  this.refreshBluetoothState();
+                  if (!this.btOn) {
+                    showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
+                      AppConst.TOAST_DEFAULT_MS);
+                    return;
+                  }
+                }
                 this.session.scan();
               })
               .accessibilityText('重新搜索设备')

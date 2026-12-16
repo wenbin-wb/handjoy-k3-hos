@@ -18,6 +18,11 @@ import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 
+/** AppStorage 键：须与 Index/EditorPage 的 @StorageLink 字面量一致（装饰器不能引用常量） */
+const HOME_GUIDE_KEY: string = 'homeGuideDismissed';
+const EDITOR_GUIDE_KEY: string = 'editorGuideDismissed';
+const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
+
 @Component
 export struct SettingsPage {
   @State tier: number = ScreenTier.COMPACT;
@@ -614,7 +619,11 @@ export struct SettingsPage {
     // #57：本地映射存档/自动存档也删除 —— 确认弹窗已写明会删除的存档数量（不可恢复）。
     SettingsStore.clearAll();
     // #86：清掉首页「当前生效方案」的进程内缓存，重置后不再显示旧方案
-    AppStorage.setOrCreate<string>('last_applied_preset', '');
+    AppStorage.setOrCreate<string>(LAST_APPLIED_PRESET_KEY, '');
+    // ux 中-8：重置本地设置也要清引导标记，让两个首次引导在本进程内重新出现
+    // （这两个键只存在 AppStorage、未调用 PersistentStorage.persistProp，无需清持久层）
+    AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
+    AppStorage.setOrCreate<boolean>(EDITOR_GUIDE_KEY, false);
     let removedCount: number = 0;
     try {
       const metas: Array<EditedMappingMeta> = EditStore.list();

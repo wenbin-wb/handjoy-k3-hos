@@ -145,11 +145,11 @@ export struct GameNameDialog {
 }
 
 /**
- * 「保存到外设成功」引导弹窗（#4 / #16）：
+ * 「保存到键盘成功」引导弹窗（#4 / #16）：
  * 对应安卓 DragViewContainer.java:624-640 的 SimpleDialogFragment（标题 + 原版说明 + 关闭 + checkbox「不再提醒」），
  * 并补充两处鸿蒙侧引导：
  * - 「确认系统蓝牙已配对键盘 HID」提示（脱离本应用时键盘走系统 HID）；
- * - 「去设备测试」入口（RouteName.INPUT，返回后由 EditorPage.onShown 恢复配置模式）。
+ * - 「去按键测试」入口（RouteName.INPUT，返回后由 EditorPage.onShown 恢复配置模式）。
  * 勾选「不再提醒」立即写 key_show_save_guide=false（原版 onChecked 语义，与关窗方式无关）。
  */
 @CustomDialog
@@ -161,11 +161,11 @@ export struct SaveGuideDialog {
 
   build() {
     Column({ space: 12 }) {
-      Text('保存到外设成功')
+      Text('保存到键盘成功')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.editor_text_primary'))
-      Text('映射配置已成功保存到外设中，下次使用外设玩该游戏时，可以脱离大厅使用' +
+      Text('映射配置已成功保存到键盘中，下次使用键盘玩该游戏时，可以脱离本 App 使用' +
         '（打开外设电源，等待系统蓝牙自动连接，桌面启动游戏）。')
         .fontSize(13)
         .fontColor($r('app.color.editor_text_soft'))
@@ -197,7 +197,7 @@ export struct SaveGuideDialog {
           .onClick(() => {
             this.controller?.close();
           })
-        Button('去设备测试')
+        Button('去按键测试')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
           .fontSize(13)

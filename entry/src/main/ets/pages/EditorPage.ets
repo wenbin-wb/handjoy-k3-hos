@@ -113,7 +113,6 @@ export struct EditorPage {
   @State savedList: Array<EditedMappingMeta> = [];
   @State presetNames: Array<string> = [];
   @State presetIndex: number = -1;
-  @State gameId: number = 0;
   @State renderTick: number = 0;
   /**
    * 画布普通按键的视图状态数组（#33/#39）：ForEach 数据源，稳定 key = ctrl.uid。
@@ -201,10 +200,12 @@ export struct EditorPage {
   private gameNameDialog: CustomDialogController | undefined = undefined;
 
   private openGameNameDialog(): void {
-    this.gameNameDraft = SettingsStore.getGameName(this.gameId);
+    // gameId 的唯一可靠来源是当前映射（设备回读/本地存档都会带回来）；旧版恒 0 的 @State 已移除
+    const gid: number = this.mapping.gameId;
+    this.gameNameDraft = SettingsStore.getGameName(gid);
     this.gameNameDialog = new CustomDialogController({
       builder: GameNameDialog({
-        gameId: this.gameId,
+        gameId: gid,
         name: this.gameNameDraft,
         onSave: (id: number, name: string): void => {
           SettingsStore.setGameName(id, name);
@@ -426,6 +427,18 @@ export struct EditorPage {
   private guideCardVisible(): boolean {
     const hasBg: boolean = this.bgPixelMap !== undefined || this.bgPath.length > 0;
     return !hasBg && !this.guideDismissed;
+  }
+
+  /**
+   * #86 修复（中-4）：引导卡**实际**显示的条件（与 build 里的 if 完全一致）。
+   * 用它同时冻结画布子树：卡片正文是纯 Text、没有事件消费者，外层 Column 的
+   * HitTestMode.Transparent 会把触摸继续透给下层画布/按键/摇杆。
+   * ArkUI 的 enabled(false) 对整棵子树生效（子节点不响应点击/拖拽/手势），
+   * 而工具栏不在 canvasArea 内、渲染在引导卡之前，仍可点「导入游戏截图」。
+   */
+  private guideCardShowing(): boolean {
+    return this.guideCardVisible() && !this.busy && this.panelTab === 0 && !this.macroPanelOpen &&
+      !this.helpVisible;
   }
 
   async aboutToAppear(): Promise<void> {
@@ -856,6 +869,7 @@ export struct EditorPage {
             showBg: this.bgPixelMap !== undefined,
             bgVisible: this.bgVisible,
             bgOpacity: this.bgOpacity,
+            developerMode: this.snap.developerMode,
             callbacks: this.toolbarCb
           })
         }
@@ -867,8 +881,7 @@ export struct EditorPage {
         .margin({ top: Math.max(EditorPage.TOOLBAR_MIN_TOP, this.insetTop + EditorPage.TOOLBAR_SAFE_GAP) })
         // #86：首次未导入截图时的 3 步对齐卡片（放在面板/浮层之前 → 打开面板时自动被盖住）。
         // 卡片只占中间区域，外层用 HitTestMode.Transparent 让卡片外的点击继续落到画布。
-        if (this.guideCardVisible() && !this.busy && this.panelTab === 0 && !this.macroPanelOpen &&
-          !this.helpVisible) {
+        if (this.guideCardShowing()) {
           Column() {
             EditorGuideCard({
               onPick: (): void => {
@@ -909,6 +922,7 @@ export struct EditorPage {
             insetTop: this.insetTop,
             insetRight: this.insetRight,
             insetBottom: this.insetBottom,
+            developerMode: this.snap.developerMode,
             callbacks: this.macroCb
           })
             .width('100%')
@@ -1513,7 +1527,8 @@ export struct EditorPage {
           repeatCapture: this.repeatCapture,
           repeatSwitchLabel: this.cfgRepeatSwitchText(),
           pointCount: this.currentPointCount(),
-          supportsMouseProtect: this.supportsMouseProtect()
+          supportsMouseProtect: this.supportsMouseProtect(),
+          developerMode: this.snap.developerMode
         })
       }
       .width('100%')
@@ -1555,7 +1570,9 @@ export struct EditorPage {
       this.loadedFrom = name;
       this.markClean();
       EditStore.clearAuto();
-      this.status = '已保存到本地：' + name + (desc.length > 0 ? '（' + desc + '）' : '');
+      // iOS 原文提醒：保存到本地 ≠ 写入键盘，还要「保存到键盘」才会生效
+      this.status = '已保存到本地：' + name + (desc.length > 0 ? '（' + desc + '）' : '') +
+        '。修改完成后，记得应用到键盘哦';
     } else {
       this.status = '保存失败';
     }
@@ -1737,6 +1754,8 @@ export struct EditorPage {
     }
     .width('100%')
     .height('100%')
+    // #86 修复（中-4）：引导卡打开时冻结画布子树交互，点/拖卡片正文不会再落到下层画布/按键
+    .enabled(!this.guideCardShowing())
     .onAreaChange((oldArea: Area, newArea: Area) => {
       this.canvasW = Number(newArea.width);
       this.canvasH = Number(newArea.height);
@@ -2199,8 +2218,8 @@ export struct EditorPage {
       m.actions.push(MacroStore.newAction(type));
       MacroStore.syncBindings(this.mapping);
       this.macroNotice = type === MACRO_TYPE_SLIDE
-        ? '已添加滑动动作：滑动总时长默认 90ms（MacroKeyBean.java:19），可按需修改'
-        : '已添加点击动作：持续时间默认 15ms（MacroKeyBean.java:18）';
+        ? '已添加滑动动作：滑动总时长默认 90 毫秒，可按需修改'
+        : '已添加点击动作：持续时间默认 15 毫秒';
       this.touch();
     };
     cb.onDeleteAction = (macroId: number, index: number): void => {
@@ -2211,7 +2230,8 @@ export struct EditorPage {
       m.actions.splice(index, 1);
       MacroStore.syncBindings(this.mapping);
       this.macroNotice = m.actions.length === 0
-        ? '该宏已无动作：按 acv.java:259 不占槽、不下发'
+        ? (this.snap.developerMode ? '该宏已无动作：按 acv.java:259 不占槽、不下发'
+          : '该宏已无动作，暂时不会写入键盘')
         : '已删除动作';
       this.touch();
     };
@@ -2288,14 +2308,16 @@ export struct EditorPage {
     }
     if (XiaoyaoCodec.isMouseKey(code)) {
       // iOS HJKeyMacroView：「除幽眼以外的外设，按键宏不支持设置成鼠标按键」
-      this.macroNotice = '绑定失败：普通外设不支持将鼠标键绑定为按键宏（iOS HJKeyMacroView）';
+      this.macroNotice = '绑定失败：普通外设不支持将鼠标键绑定为按键宏';
       this.touch();
       return;
     }
     const existing: EditControl | null = this.findByKey(code);
     if ((existing === null || existing.type !== XyOp.TYPE_MACRO_UTMAN) &&
       this.countMacroControls() >= EditorPage.MACRO_KEY_LIMIT) {
-      this.macroNotice = '绑定失败：宏按键数量已达上限（最多 5 个，acv.java:262）';
+      this.macroNotice = this.snap.developerMode
+        ? '绑定失败：宏按键数量已达上限（最多 5 个，acv.java:262）'
+        : '绑定失败：按键宏数量已达上限（最多 5 个）';
       this.touch();
       return;
     }
@@ -2373,15 +2395,19 @@ export struct EditorPage {
     for (let i = 0; i < plans.length; i++) {
       const p: MacroWritePlan = plans[i];
       if (p.bytes.length === 0 || p.bytes.length > MacroCodec.MAX_BYTES) {
-        const bad: string = `按键宏「${p.macro.name}」编码长度异常（${p.bytes.length} 字节），已停止写 0x2100`;
+        const bad: string = this.snap.developerMode
+          ? `按键宏「${p.macro.name}」编码长度异常（${p.bytes.length} 字节），已停止写 0x2100`
+          : `按键宏「${p.macro.name}」的数据异常，已停止写入`;
         AppLog.warn('xy', bad);
         showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
         return bad;
       }
       const rc: number = await this.session.writeXiaoyaoMacro(p.bytes, p.slot);
       if (rc !== 0) {
-        const bad: string = `映射已写入，但按键宏「${p.macro.name}」写入失败` +
-          `（槽位 ${p.slot}，返回码 ${rc}：${XyConst.describeError(rc)}）`;
+        const bad: string = this.snap.developerMode
+          ? `映射已写入，但按键宏「${p.macro.name}」写入失败` +
+            `（槽位 ${p.slot}，返回码 ${rc}：${XyConst.describeError(rc)}）`
+          : `映射已写入，但按键宏「${p.macro.name}」没有写成功，请再试一次`;
         AppLog.warn('xy', bad);
         showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
         fail = bad; // 循环外再写 @State（lint: 循环内避免状态写入）
@@ -3376,7 +3402,7 @@ export struct EditorPage {
 
   /** 真正载入暂存预置（#9：传当前设备类型与屏幕比例选行；#15：成功后刷新 dirty 基线；失败不替换当前内容） */
   private applyPendingPreset(pending: string): void {
-    const loaded: EditMapping = EditCodec.fromPresetText(pending, this.gameId, XyConst.SLOT_A,
+    const loaded: EditMapping = EditCodec.fromPresetText(pending, this.mapping.gameId, XyConst.SLOT_A,
       this.currentDeviceType(), this.currentRatio());
     if (EditCodec.lastPresetError.length > 0) {
       this.status = '预置载入失败：' + EditCodec.lastPresetError;
@@ -3413,6 +3439,12 @@ export struct EditorPage {
       }
       // 按下态影响按键节点 opacity（@Observed 字段），同步给视图状态
       this.syncKeyStates();
+    }
+    // #86：使用帮助是模态浮层，物理键事件不经过 UI 命中测试，必须在这里显式挡住：
+    // 否则帮助打开期间按未占用的键会在画布新增控件，捕获中还会改写 keyRaw。
+    // 放在按下态跟踪之后：浮层关闭后按键高亮状态仍然正确。
+    if (this.helpVisible) {
+      return;
     }
     // #82：宏面板打开时只处理「等物理按键绑定宏」的捕获（只认按下帧）；其它输入一律隔离
     if (this.macroBindId > 0) {
@@ -3690,7 +3722,7 @@ export struct EditorPage {
       const bytes: Uint8Array = rm.getRawFileContentSync(`presets_raw/${name}.d`);
       const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
       // #9：传当前设备类型与屏幕比例，走 XyPresetBridge.fromDotTextAt 多行选行
-      const loaded: EditMapping = EditCodec.fromPresetText(text, this.gameId, XyConst.SLOT_A,
+      const loaded: EditMapping = EditCodec.fromPresetText(text, this.mapping.gameId, XyConst.SLOT_A,
         this.currentDeviceType(), this.currentRatio());
       if (EditCodec.lastPresetError.length > 0) {
         this.status = `导入预置失败：${EditCodec.lastPresetError}`;
@@ -3717,7 +3749,7 @@ export struct EditorPage {
    */
   private async readToEditor(slot: number): Promise<void> {
     if (!this.snap.connected || !this.snap.xyAvailable) {
-      this.status = '未连接或设备不支持逍遥模式';
+      this.status = '未连接或键盘未就绪，无法读取';
       return;
     }
     if (this.busy) {
@@ -3763,7 +3795,9 @@ export struct EditorPage {
       if (cfg.decodeError.length > 0 || cfg.unknownOps.length > 0) {
         const reasons: Array<string> = [];
         if (cfg.unknownOps.length > 0) {
-          reasons.push(`含 ${cfg.unknownOps.length} 个未识别 opcode`);
+          reasons.push(this.snap.developerMode
+            ? `含 ${cfg.unknownOps.length} 个未识别 opcode`
+            : `含 ${cfg.unknownOps.length} 段无法识别的按键数据`);
         }
         if (cfg.decodeError.length > 0) {
           reasons.push(cfg.decodeError);
@@ -3843,7 +3877,9 @@ export struct EditorPage {
       return '未连接键盘，请先回首页连接';
     }
     if (!this.snap.xyAvailable) {
-      return '该设备未就绪或未探测到逍遥模式通道，无法写入键盘';
+      return this.snap.developerMode
+        ? '该设备未就绪或未探测到逍遥模式通道，无法写入键盘'
+        : '键盘还没准备好，暂时无法写入；请靠近键盘后重试';
     }
     return '';
   }
@@ -3939,7 +3975,8 @@ export struct EditorPage {
       const cfg: XyConfig = EditCodec.toXy(profiled, this.screenMin());
       // #80：对齐 acv.java:276-281——A/M 写通道恒 0x2102，只有 slot 写进包头第 4 字节
       cfg.slot = target;
-      cfg.gameId = this.gameId;
+      // gameId 由 mapping 携带（设备回读/本地存档），不再用恒 0 的旧 @State 覆盖
+      cfg.gameId = profiled.gameId;
       const blob: Uint8Array = XiaoyaoCodec.encode(cfg, this.screenMin());
       if (XiaoyaoCodec.lastEncodeTruncated) {
         this.status = '内容太长，已停止（避免写坏键盘）';
@@ -3991,7 +4028,7 @@ export struct EditorPage {
       const rcText: string = XyConst.describeError(rc);
       if (rc !== 0) {
         // 失败提示用 XyConst.describeError(rc)（#10/#15），保留返回码方便排障
-        this.status = `写入失败（返回码 ${rc}）：${rcText}`;
+        this.status = this.snap.developerMode ? `写入失败（返回码 ${rc}）：${rcText}` : `写入失败：${rcText}`;
         this.busy = false;
         return;
       }
@@ -4003,8 +4040,9 @@ export struct EditorPage {
         const rbErr: number = this.session.getLastMapReadError();
         if (rbErr !== 0 && target === XyConst.SLOT_M) {
           // #80：M 空间写后回读同样可能 2900099；写返回 0 但无法校验 → 如实告知，不刷新 clean 基线
-          this.status = `已向「${slotName}」下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效` +
-            backupNote + fwNote;
+          this.status = (this.snap.developerMode
+            ? `已向「${slotName}」下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效`
+            : `已向「${slotName}」写入，但回读失败，暂时无法确认是否生效`) + backupNote + fwNote;
           AppLog.warn('xy', `编辑器 M 空间写后回读失败（${rbErr}），无法校验`);
           this.busy = false;
           return;
@@ -4022,10 +4060,13 @@ export struct EditorPage {
           }
         }
         diff += Math.abs(after.length - blob.length);
+        const dev: boolean = this.snap.developerMode;
         this.status = (diff === 0
-          ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅` +
+          ? (dev ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅`
+            : `写入「${slotName}」并校验一致 ✅`) +
             `；游戏内按 ${shortcut} 使用，直接切回桌面打开游戏即可`
-          : `写入「${slotName}」完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`) +
+          : (dev ? `写入「${slotName}」完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`
+            : `写入「${slotName}」完成，但校验不一致，请再试一次`)) +
           backupNote + fwNote;
         if (diff === 0) {
           // #82：映射写成功并校验一致后，按 acv.java:255-272 的收集顺序逐个写 0x2100。
@@ -4039,10 +4080,13 @@ export struct EditorPage {
           }
           const macroCount: number = MacroStore.collectDeviceMacros(profiled).length;
           if (macroCount > 0) {
-            this.status = `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅` +
-              `；按键宏 ${macroCount} 个已写入 0x2100` +
+            this.status = (dev ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅`
+              : `写入「${slotName}」并校验一致 ✅`) +
+              (dev ? `；按键宏 ${macroCount} 个已写入 0x2100` : `；按键宏 ${macroCount} 个已写入键盘`) +
               `；游戏内按 ${shortcut} 使用，直接切回桌面打开游戏即可` + backupNote + fwNote;
           }
+          // #86：成功写入（映射一致 + 宏写完）后同步首页「当前生效方案」，不再显示上一次预置名
+          this.rememberAppliedPlan(target);
           // 写入校验一致：用**写入前捕获的指纹**刷新干净基线（#15），而非当前 mapping；
           // 若写入期间仍有编辑，当前 mapping 与 writeFp 不同，仍保持 dirty。
           this.cleanFingerprint = writeFp;
@@ -4073,6 +4117,22 @@ export struct EditorPage {
       }
     }
     this.busy = false;
+  }
+
+  /**
+   * #86：保存到键盘成功后同步首页「当前生效方案」。
+   * 与 PresetPage.rememberApplied 相同双写：AppStorage 供首页即时刷新，SettingsStore 供重启兜底。
+   * label 用「映射标题 · 配置 1（常用 / 自动）/ 配置 2（备用 / 手动）」，与首页兜底文案同一口径。
+   */
+  private rememberAppliedPlan(slot: number): void {
+    const title: string = this.mapping.title.length > 0 ? this.mapping.title : '自定义键位';
+    const label: string = `${title} · ${this.slotLabel(slot)}`;
+    try {
+      SettingsStore.setLastAppliedPresetName(label);
+      AppStorage.setOrCreate<string>('last_applied_preset', label);
+    } catch (e) {
+      AppLog.warn('ui', '记录当前生效方案失败', e);
+    }
   }
 
   /**
@@ -4238,7 +4298,7 @@ export struct EditorPage {
         const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
         const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(`presets_raw/${name}.d`);
         const text: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
-        const m: EditMapping = EditCodec.fromPresetText(text, this.gameId, XyConst.SLOT_A,
+        const m: EditMapping = EditCodec.fromPresetText(text, this.mapping.gameId, XyConst.SLOT_A,
           this.currentDeviceType(), this.currentRatio());
         if (EditCodec.lastPresetError.length === 0 && m.controls.length > 0) {
           loaded = m;

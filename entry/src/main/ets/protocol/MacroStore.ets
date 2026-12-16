@@ -1,7 +1,7 @@
 /**
  * 按键宏库（应用侧，`MacroUtmanBean[]`，对齐 `macro_touch.d`）的纯逻辑 + 0x2100 写包计划。
  *
- * 依据（`re/jadx/sources/`，均为真行号）：
+ * 依据（`re/android/jadx/sources/`，均为真行号）：
  * - `acv.java:246-272`：写映射前从宏库按 **映射里 type23 按键顺序** 收集宏（`getKeys()`），
  *   `macroId → 槽位` 写进 `acd.a`（HashMap，后写覆盖 → 同 macroId 取最后槽位），
  *   累计 <5 才追加，然后 `abyVar.a(i)` 的 **i（0 起）** 就是 0x2100 头包第 4 字节的宏索引。
