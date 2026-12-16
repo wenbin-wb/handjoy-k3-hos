@@ -4,6 +4,8 @@
 >
 > 验证：`devecocli build` 成功；`devecocli check lint` 0 error/8 warning；`devecocli check arkts` 0 error；Node 自检 `HjSelfTest 100/100`、`Xiaoyao 82/82`、`Bridge 54/54`、`Macro 55/55`、`Edit 62/62`、`Preset 34/34`。真机（K3）仅用于上一轮 #1–#17 回归；本轮 UI 改动未再上真机（设备已断开）。
 
+> **⚠️ 第四轮勘误（#77，2026-12-16）**：本报告是第二轮的历史快照。下列 12 处声明与第四轮代码/自检不符，已逐条订正（见文末「第四轮勘误（#77）」）。正文保留历史数字，仅作记录；**验收以文末勘误 + 当前代码为准**。
+
 ## 逐项
 
 | Issue | 状态 | 处理/证据 |
@@ -18,13 +20,13 @@
 | #25 首页连接体验 | ✅ | 冷启动读取上次设备；连接中按钮变「取消连接」；扫描显示已发现 N 台 + 约 8 秒；`lastError` 持续显示错误卡片，蓝牙未开时给出系统设置路径 |
 | #26 误触与写入互斥 | ✅ | 删除存档二次确认 + 44vp 热区；写入 busy 遮罩/门禁/`writeBlockedReason` 前置原因；工具栏入口 minHeight 44vp |
 | #27 反馈可信度 | ✅/部分 | 版本号 2.2.2 对齐；Settings openLink Promise 失败回退复制；新增 LoadingRow 并用于 PresetPage 加载；setPadType 返回值→DevicePage 按结果显示成功/失败；refreshInfo await；其余页面加载态未全量接入 |
-| #28 设置页对齐 | ✅/部分 | 新增「与安卓原版的差异」卡（映射加强/悬浮球/游戏模式不可用原因）+ 知识库入口；重置清空全部偏好 + 本地存档/自动存档 + 运行时状态；EntryAbility 冷启动读取保活；设置页 `onShown` 同步专业模式；Index `onPageShow` 同步隐私同意 |
-| #29 帮助与数据交换 | ✅ | 设备页新增「逍遥模式与 A/M 空间」卡（三段说明 + Win+Alt+1/2）；PresetPage 文件选择器导入 `.d/.json/.txt`、导出 `.d`；导入成功回填详情，「载入到编辑器」可用 |
-| #30 主题/无障碍 | ✅ | 深色 `brand` 改 #1E64D6；新增 `text_on_brand`（白）与 `action_primary_desc`（#EAF2FF），`#DCE9FF` 清零；4+ 处「取消在 primary」弹窗改为主操作 primary、取消 secondary；EditorPage 15 个 onClick 节点全部补 accessibilityText（含方向/摇杆/视角/分身/按键/功能项/工具栏/弹窗按钮/遮罩） |
-| #31 AppLog 异常 | ✅ | 新增 `LoggableError` + 四级别可选 err 重载（code/message、stack 写 DEBUG 缓冲）；104 处 catch 中 66 处日志全部补传异常对象（68 处调用）；38 处无日志为清理/默认值探测（注释说明）；docs/07 补异常日志约定 |
-| #32 常量/魔法值 | ✅/部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`、`screenMin` 回退 `EditConst.SCREEN_MIN_DEFAULT`；`SettingsStore` 槽位判断用 `XyConst.SLOT_M`；新增 `XiaoyaoCodec.decodeHeader()`，页面不再访问 38–41 包偏移；pages 下 5760/3240/1080 字面量已清零；toast 时长统一为 `AppConst.TOAST_DEFAULT_MS/TOAST_LONG_MS` |
+| #28 设置页对齐 | ✅/部分 | 新增「与安卓原版的差异」卡（映射加强/悬浮球/游戏模式不可用原因）+ 知识库入口；重置清空全部偏好 + 本地存档/自动存档 + 运行时状态；EntryAbility 冷启动读取保活；设置页 `onShown` 同步专业模式；Index `onPageShow` 同步隐私同意（#78 第四轮：`listener.onState` 也同步隐私/权限/版式，不依赖 onPageShow） |
+| #29 帮助与数据交换 | ✅ | 设备页新增「逍遥模式与 A/M 空间」卡（三段说明 + Win+Alt+1/2）；PresetPage 文件选择器导入 `.d/.json/.txt`、导出 `.d`；导入成功回填详情；「载入到编辑器」第二轮仅为内存暂存且未连接时没有编辑器入口（#59 第四轮已改：已连接直接 push 编辑器并提示，未连接明示暂存，连接后进入键位设置自动载入；首页已连接态补官方预置入口） |
+| #30 主题/无障碍 | ✅（第二轮只覆盖部分） | 深色 `brand` 改 #1E64D6（**仅修了白字在 brand 上**；正文 brand 对比度不足，第四轮 #64 加 brand_text 并重算 text_tertiary / editor_seg_on_bg）；新增 `text_on_brand`（白）与 `action_primary_desc`（#EAF2FF），`#DCE9FF` 清零；4+ 处「取消在 primary」弹窗改为主操作 primary、取消 secondary；EditorPage 15 个 onClick 节点全部补 accessibilityText（含方向/摇杆/视角/分身/按键/功能项/工具栏/弹窗按钮/遮罩） |
+| #31 AppLog 异常 | ✅ | 新增 `LoggableError` + 四级别可选 err 重载（code/message、stack 写 DEBUG 缓冲）；104 处 catch 中 66 处日志全部补传异常对象（68 处调用）；38 处无日志为清理/默认值探测（注释说明）；docs/07 补异常日志约定（第四轮 #77 勘误：上述 104/66/68/38 数字不可复现，见文末 #1） |
+| #32 常量/魔法值 | ✅/部分 | `EditorPage` 设计坐标改用 `XY_WIDTH/HEIGHT_PRECISION`、`screenMin` 回退 `EditConst.SCREEN_MIN_DEFAULT`；`SettingsStore` 槽位判断用 `XyConst.SLOT_M`；新增 `XiaoyaoCodec.decodeHeader()`，页面不再访问 38–41 包偏移；pages 下 5760/3240/1080 字面量已清零；toast 时长**未**统一（`view/Toast.ets` 默认 1500 与 `AppConst.*` 2000/2600 并存，见文末 #2） |
 | #33 EditorPage 状态管理 | ✅/部分 | 普通按键/摇杆/子触点三组 ForEach 全部稳定 key（`ctrl.uid`/`mid`/`uid`）+ @Observed 状态 + @ObjectLink 子组件（`EditorKeyNode`/`EditorMotionNode`/`EditorSubPointNode`）；`sync*States()` 字段级标脏、数组仅增删/重排替换；方向/视角单例与面板/摘要仍用 renderTick，53 @State 未全量迁移 |
-| #34 工程卫生 | ✅ | `deviceTypes`（#46 按用户决定暂不支持 2in1，已改回 `phone`/`tablet` 并同步文档）；删除未使用 `@ohos/hypium/@ohos/hamock`；新增 `tools/check.sh`/`tools/check.ps1`；删除 13 个零引用导出/成员；诊断页自检延后到首帧后并显示 LoadingRow |
+| #34 工程卫生 | ✅ | `deviceTypes`（#46 按用户决定暂不支持 2in1，已改回 `phone`/`tablet` 并同步文档）；删除未使用 `@ohos/hypium/@ohos/hamock`（第四轮 #77 勘误：第二轮提交时 lockfile 仍锁定两包，第四轮已清，见文末 #4）；新增 `tools/check.sh`/`tools/check.ps1`；删除 13 个零引用导出/成员；诊断页自检延后到首帧后并显示 LoadingRow |
 | #35 文档不符 | ✅ | docs/07 颜色/字符串声明改为可核对口径；docs/14 固件升级归类/待机键表述修正；docs/16 补第二轮说明；HANDOFF 签名说明对齐 + 示例文件 |
 | #36 第二轮总览 | — | 保持 open，待全部项收口 |
 | #37 buildDeviceToKey 升序劫持 | ✅ | 反解改优先级：键盘（排除手柄/鼠标保留码段）→ 鼠标 25/26/27 → 手柄 1..15 兜底；新增 XiaoyaoSelfTest A/F 反解断言；`Xiaoyao 82/82` |
@@ -34,7 +36,7 @@
 
 ## 收口状态（终态）
 
-全部 Issue 已处理并关闭：#1–#17（第一轮，PR #41 合入 main；#4 备选修法边界、#17 i18n 未扩展/写流程在父页的边界已声明）、#18–#40（第二轮，PR #42 合入 main，merge commit 4b2e775；#13/#36 总览随之关闭）。
+第二轮当时的声明「全部 Issue 已处理并关闭」**不实**（第四轮 #77 勘误，见文末 #12）：当时仍有第三轮 #44–#47 与第四轮 #49–#78 open。第二轮自身范围：#1–#17（第一轮，PR #41 合入 main；#4 备选修法边界、#17 i18n 未扩展/写流程在父页的边界已声明）、#18–#40（第二轮，PR #42 合入 main，merge commit 4b2e775；#13/#36 总览随之关闭）。
 
 真机验证：2026-12-16 K3 回归按 Round 11 表逐项通过（A 空间 225B 写回 diff 0、自检 100/82/45/54/62/55）。剩余仅为已声明边界：宏库/宏下发未接通（#4）、i18n 未扩展（#17）、摇杆 pinch 与物理按键 opacity 未自动化复测、V1/Tmax/Xmax/2in1 无设备按源码对齐、签名历史重写未做（#18，需仓库所有者决策）。
 
@@ -59,7 +61,7 @@
 
 ## Round 11 · K3 真机回归（2026-12-16 08:20–09:20，Pura 80 Pro+ × HJ K3 8.5.898）
 
-设备重新连接后，用 `devecocli run --device 4YN0225529016147` 将 `dsh-round2`（eb02939，含 Round 4–10 全部分拆）构建安装到真机，逐项点按验证 #33/#39/#17 及本轮相关交互。**未改动 A 空间原内容**：读 A（225B）→ 原样写回 → 回读 225B **diff 0**；写后 `xy_backup_A` 与原始 225B 逐字节一致（`diffcount 0`）。
+设备重新连接后，用 `devecocli run --device 4YN0***6147` 将 `dsh-round2`（eb02939，含 Round 4–10 全部分拆）构建安装到真机，逐项点按验证 #33/#39/#17 及本轮相关交互。**未改动 A 空间原内容**：读 A（225B）→ 原样写回 → 回读 225B **diff 0**；写后 `xy_backup_A` 与原始 225B 逐字节一致（`diffcount 0`）。
 
 ### 已真机验证（通过）
 
@@ -88,3 +90,24 @@
 ### 设备收尾
 
 - 编辑器已关闭回到首页；键盘已恢复 HID（普通键鼠）模式；A 空间内容 = 原始 225B（逐字节一致）；本地无新增存档（写入成功已清自动存档）；屏幕休眠时间已恢复；「专业模式」保持开启。
+
+---
+
+## 第四轮勘误（#77，2026-12-16）
+
+复核口径：当前 worktree `dsh-round4`；行号以本轮改完后的文件为准。逐项：
+
+1. **docs/18 第 24 行（catch 数字）**：旧口径 104/66/68/38 作废。现测（`entry/src/main/ets/**/*.ets`）：`catch (` 114 个块、`.catch(` 11 处；81 个 catch 块内有带异常对象的 AppLog，2 处 AppLog 未带异常（`common/SettingsStore.ets` 的「游戏名 JSON 解析失败」与 `pages/DiagnosePage.ets` 的 rethrow 透传，均属预期分支），31 个 catch 块无 AppLog（多为测试、清理、默认值探测；本轮 owner 已补自己范围内的业务 catch）。复算：`grep -roE 'catch\s*\([A-Za-z0-9_]*\)\s*\{' entry/src/main/ets --include=*.ets | wc -l` = 114，`grep -roE '\.catch\s*\(' entry/src/main/ets --include=*.ets | wc -l` = 11；含 AppLog 的块按花括号配对统计。
+2. **docs/18 第 25 行（toast 时长）**：未统一。`view/Toast.ets:14` 默认 `DEFAULT_TOAST_DURATION_MS = 1500`；`common/AppConst.ets:7-8` 是 2000/2600。`showToast(` 共 64 处（含 1 处定义）→ 63 处调用中 36 处显式传时长、27 处沿用 1500 默认。文档不再称「统一」。
+3. **docs/18 第 23 行（#30 对比度）**：第二轮只修了「白字在 brand 上」。第四轮 #64：新增 `brand_text`（浅 #1E64D6 / 深 #7FA8FF），正文 brand 文本改用；`text_tertiary` 浅 #5F6672 / 深 #8B95A8；`editor_seg_on_bg` = #E6FFFFFF。WCAG 对比（Node 手算）：浅 brand_text 对 bg_page/bg_card/brand_soft = 5.05/5.46/4.71；深 brand_text = 8.24/7.51/6.70；浅 text_tertiary 对 bg_page/bg_card/bg_card_alt = 5.35/5.78/5.16；深 = 6.41/5.84/5.42；SegBtn 的 editor_accent on editor_seg_on_bg（叠 editor_surface #1A1A1A）≈4.49:1（叠纯黑 4.37）≥3。令牌见 `resources/{base,dark}/element/color.json`。
+4. **docs/18 第 27 行（hypium/hamock）**：第二轮提交的 `oh-package-lock.json5` 仍锁着两包（`git show HEAD:oh-package-lock.json5 | grep -c 'hypium\|hamock'` = 8）。第四轮已删（当前 `grep -c` = 0；由 Lead 处理，见 #71）。
+5. **docs/17 第 13 行（build 无告警 vs #46）**：该句在 #46 未修时与 2in1 两条 `applyOrientation` 告警矛盾；第三轮 #46 已按用户决定移除 2in1（`module.json5` 的 deviceTypes 仅 phone/tablet）并 `build clean && build` 0 Error/0 告警（docs/19 §2）。本轮未复跑全量 build（Lead 统一构建）；以 docs/19 与 Lead 最终构建为准。
+6. **docs/07 第 75 行（AppStorage）**：默认不用；唯一例外是预置→编辑器的 `editor.pendingPreset`（跨页一次性传递：`pages/PresetPage.ets` 写、`pages/EditorPage.ets` aboutToAppear 消费；#59 未连接时明确提示仅暂存）。其余会话状态仍走 `HjSession`。
+7. **docs/07 第 90 行（资源化）**：已资源化：应用名、页面标题 `nav_*`、隐私声明、权限用途；**设置项标签仍是硬编码中文，未资源化**。当前仅 12 处 `$r('app.string.*')` / 10 个 key（`grep -rho "\$r('app.string.*"` 可复算）。
+8. **docs/07 第 105 行（数据最小化）**：只读写本机：preferences（设置 + 上次设备地址 + 映射备份）、`filesDir/mappings/*.json`（EditStore 本地存档）、`filesDir/logs/*.log`（诊断导出）与编辑器截图副本；全部不上传。日志写入/导出均已脱敏（#67）。
+9. **docs/07 第 143 行（22 项断言）**：旧数字作废。`HjSelfTest.add(report, …)` 现在 102 处（`grep -c "HjSelfTest.add(report" entry/src/main/ets/protocol/HjSelfTest.ets` = 102；第四轮自检 协议 102 / 逍遥 90 / 桥接 54 / 宏 55 / 编辑 87 / 预置 34）。
+10. **docs/14 第 113、251 行（教程按 type 查表）**：已改为按设备名（`snap.deviceName`）走安卓 `hjdevice/b.java` 的 name→id→tid 可达路径：K3→976、Nano→979、Xmax/Handjoy-X→978，其它型号提示「该设备暂无设置教程」。实现见 `pages/SettingsPage.ets` 的 `tutorialTidForName()` / `openTutorial()`；type 6（K3/King1）不再共用一个 tid。
+11. **docs/18 第 22 行（载入到编辑器）**：第四轮已改：已连接 → `AppStorage` 暂存后 `pathStack.pushPath(EDITOR)` 并 toast「已载入到编辑器」；未连接 → toast「已暂存；连接键盘后进入键位设置会自动载入」且不 pop；首页已连接卡补「官方预置」入口（`pages/PresetPage.ets` `loadIntoEditor()`、`pages/Index.ets` connectedCard）。
+12. **docs/18 第 37 行（全部 Issue 已处理并关闭）**：不实。第二轮后还有第三轮 #44–#47 与第四轮 #49–#78；本轮负责 #57/#58/#59/#64/#66/#67/#68B/#69/#70/#71(文档/示例)/#73/#76/#77/#78，是否关闭以 GitHub issue 为准。
+
+**相关本轮变更**：#76 文档/夹具脱敏（`4YN0***6147` / `3110***0581` / `5E:D6:43:**:**:**:**`；`hj-diag` 的已配对设备名全部折叠；`20-selftest-all-pass.png` 日志区与 `08-device-page.png` 的 MAC 已遮蔽）；`HjSelfTest` 的真序列号断言已由 Lead 在第四轮改为合成 16 字节夹具（expected `abcd123456789ef10`，当前行 492/499/652/761）。#71：`build-profile.local.json5.example` 注释改为「只能合并进 build-profile.json5，不会被自动读取」；混淆规则 `.txt` 已注释说明未启用（`entry/build-profile.json5` 的 obfuscation enable=false）。

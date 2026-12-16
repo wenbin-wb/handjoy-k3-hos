@@ -7,9 +7,9 @@
  */
 import { resourceManager } from '@kit.LocalizationKit';
 import { util } from '@kit.ArkTS';
-import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MappingPreset, PresetParseResult } from './MappingTypes';
 import { PresetCodec } from './PresetCodec';
+import { AppLog } from '../common/AppLog';
 
 /** 内置预设的摘要信息（列表页用，不必加载全部键位） */
 export class PresetMeta {
@@ -26,8 +26,6 @@ export class PresetLibrary {
   /** rawfile 下的子目录 */
   static readonly DIR: string = 'presets';
   private static readonly SUFFIX: string = '.json';
-  private static readonly DOMAIN: number = 0x0001;
-  private static readonly TAG: string = 'PresetLibrary';
   /** getRawFileListSync 不可用/为空时的兜底清单（与本工程交付的 rawfile 保持一致） */
   private static readonly FALLBACK: Array<string> = ['pubgm', 'hyxd', 'cf', 'zjz', 'lx12'];
 
@@ -35,7 +33,7 @@ export class PresetLibrary {
   static async listBuiltin(rm: resourceManager.ResourceManager): Promise<Array<PresetMeta>> {
     const out: Array<PresetMeta> = [];
     if (rm === undefined || rm === null) {
-      hilog.error(PresetLibrary.DOMAIN, PresetLibrary.TAG, 'listBuiltin: resourceManager 为空');
+      AppLog.error('biz', '内置预置：resourceManager 为空');
       return out;
     }
     const names: Array<string> = PresetLibrary.listNames(rm);
@@ -92,8 +90,7 @@ export class PresetLibrary {
       out.sort();
     } catch (e) {
       // 目录不存在 / 空目录会抛异常（@ohos.resourceManager 文档：目录内无文件时抛错）
-      hilog.warn(PresetLibrary.DOMAIN, PresetLibrary.TAG,
-        `getRawFileListSync(${PresetLibrary.DIR}) 失败，改用兜底清单：${PresetLibrary.errText(e)}`);
+      AppLog.warn('biz', `读取内置预置目录失败（${PresetLibrary.DIR}），改用兜底清单`, e);
     }
     if (out.length === 0) {
       for (let i = 0; i < PresetLibrary.FALLBACK.length; i++) {
@@ -106,12 +103,12 @@ export class PresetLibrary {
   private static readMeta(rm: resourceManager.ResourceManager, name: string): PresetMeta | null {
     const text: string | null = PresetLibrary.readText(rm, `${PresetLibrary.DIR}/${name}${PresetLibrary.SUFFIX}`);
     if (text === null) {
-      hilog.warn(PresetLibrary.DOMAIN, PresetLibrary.TAG, `跳过不可读的内置预设：${name}`);
+      AppLog.warn('biz', `跳过不可读的内置预设（名称长度 ${name.length}）`);
       return null;
     }
     const parsed: PresetParseResult = PresetCodec.parseJsonString('', text);
     if (!parsed.ok) {
-      hilog.warn(PresetLibrary.DOMAIN, PresetLibrary.TAG, `跳过解析失败的内置预设 ${name}：${parsed.error}`);
+      AppLog.warn('biz', `跳过解析失败的内置预设（名称长度 ${name.length}）：${parsed.error}`);
       return null;
     }
     const preset: MappingPreset = parsed.preset;
@@ -131,16 +128,9 @@ export class PresetLibrary {
       // 去掉 UTF-8 BOM，避免 JSON.parse 因首字符 \uFEFF 失败
       return text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
     } catch (e) {
-      hilog.error(PresetLibrary.DOMAIN, PresetLibrary.TAG, `读取 rawfile 失败 ${path}：${PresetLibrary.errText(e)}`);
+      AppLog.error('biz', '读取内置预置 rawfile 失败', e);
       return null;
     }
   }
 
-  private static errText(e: Object): string {
-    if (e === null || e === undefined) {
-      return '未知错误';
-    }
-    const err: Error = e as Error;
-    return err.message === undefined ? `${e}` : err.message;
-  }
 }

@@ -10,10 +10,10 @@
 
 | 项 | 结果 |
 |---|---|
-| `devecocli build` | **成功**（exit 0，无 error/告警输出；产物 `entry/build/default/outputs/default/entry-default-signed.hap`） |
-| `devecocli check lint` | **0 error / 8 warning**（全部为 `@performance/avoid-overusing-custom-component-check`：`Widgets` 5、`EditorWidgets` 2、`PageContainer` 1，均为 `@Component + @Prop` 刷新/插槽必需，代码注释已说明） |
-| `devecocli check arkts` | **0 error**（47 个文件；21 条 warning 是既有的 `ACCESS_BLUETOOTH`/`KEEP_BACKGROUND_RUNNING` 权限声明提示） |
-| 纯模块自检（Node 24 转译源码运行） | `HjSelfTest 100/100`（deviceType 2/3/4/6/8 均 100/100）、`Xiaoyao 80/80`、`XyPresetBridgeTest 54/54`、`Macro 55/55`、`Edit 62/62`、`Preset 33/33` |
+| `devecocli build` | **成功**（exit 0，无 error/告警输出；产物 `entry/build/default/outputs/default/entry-default-signed.hap`）。**第四轮 #77 勘误**：此句曾与 #46 的 2in1 告警矛盾；第三轮 #46 已移除 2in1 并 clean build 0 Error/0 告警（docs/19 §2）；第四轮未复跑全量 build（Lead 统一构建） |
+| `devecocli check lint` | 第一轮 **0 error / 8 warning**；**第四轮现测 0 error / 10 warning**（+ EditorMacroPanel 1 条）（新增 `EditorToolbar` 1 条同类型；`Widgets` 5、`EditorWidgets` 2、`PageContainer` 1，均为 `@Component + @Prop` 刷新/插槽必需） |
+| `devecocli check arkts` | **0 error**（58 个文件；21 条 warning 是既有的 `ACCESS_BLUETOOTH`/`KEEP_BACKGROUND_RUNNING` 权限声明提示） |
+| 纯模块自检（Node 24 转译源码运行） | 第一轮：`HjSelfTest 100/100`、`Xiaoyao 80/80`、`XyPresetBridgeTest 54/54`、`Macro 55/55`、`Edit 62/62`、`Preset 33/33`；**第四轮现测**：`HjSelfTest 102/102`、`Xiaoyao 90/90`、`XyPresetBridgeTest 54/54`、`Macro 79/79`、`Edit 87/87`、`Preset 34/34` |
 | 真机回读夹具 | `docs/shots/realdevice/slot-A-readback-225B.txt`：`decode → encode` 逐字节相等；经 `EditCodec.fromXy → toXy → encode` 在 screenMin=1080/1276/1440 下也逐字节相等 |
 | 文档引用门禁 | `python tools/collect-audit-refs.py` → 163 个引用全部命中（需本地 `re/`） |
 | 独立验收 | 两位独立上下文验收人（协议/编解码/传输；编辑器/UI/重构）：前者 0 阻断/0 严重/2 中/6 低，后者初判 1 阻断/1 严重/2 中/若干低；发现项均已修复或记录，逐项见 §3.6 |
@@ -207,7 +207,7 @@ Preset: 33/33 passed
 
 ### 3.7 真机回归（2026-12-15 18:00–18:15）
 
-环境：HUAWEI Pura 80 Pro+（API 26，序列号 4YN0225529016147）× HJ K3（固件 **8.5.898**、IC 17、序列号 3110106900220581、连接参数 12/3/100、镜像 B）。真机 HAP 由 `devecocli run` 构建安装（18:07 产物），非静态推断。
+环境：HUAWEI Pura 80 Pro+（API 26，序列号 4YN0***6147）× HJ K3（固件 **8.5.898**、IC 17、序列号 3110***0581、连接参数 12/3/100、镜像 B）。真机 HAP 由 `devecocli run` 构建安装（18:07 产物），非静态推断。
 
 | 项目 | 实测结果 |
 |---|---|

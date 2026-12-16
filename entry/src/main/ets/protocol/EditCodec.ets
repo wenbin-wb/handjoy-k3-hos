@@ -42,6 +42,7 @@ import {
 import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
 import { XyBridgeResult, XyPresetBridge } from './XyPresetBridge';
 import { EditControl, EditMapping } from './EditModel';
+import { MacroStore } from './MacroStore';
 
 /** 本层用到的取值域常量（禁止在业务代码里散落裸数字） */
 export class EditConst {
@@ -92,6 +93,29 @@ export class EditConst {
     XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE, XyOp.TYPE_CLICK, XyOp.TYPE_FIREKEY_SUPPORT,
     XyOp.TYPE_MACRO_UTMAN
   ];
+  /**
+   * 坐标历史容差：与预置层 `MappingConst.COORD_TOLERANCE_RATIO` 同一个 5%。
+   * 出厂 18:9 样本里存在 `x=5952`（相对 5760 溢出 3.3%）这类历史数据，原版按 u16 原值编码、不拒绝。
+   * `validate` 对超出 `max*(1+容差)` 的才计阻塞问题；落在 `[max, max*(1+容差)]` 的只由 `notes()` 提示。
+   */
+  static readonly COORD_TOLERANCE_RATIO: number = MappingConst.COORD_TOLERANCE_RATIO;
+  /**
+   * `acd.java:73-154` 鼠标键分支（`b(int) != 0`）真正会写字节的 type：
+   * 1（普通点击）、10（双击）、17（点击）、20（辅助射击）、7（连续点击）、8（分身）。
+   * 其余 type（3/13/23）在该分支落入 else 的 switch(7/8) 之外，不写任何字节（记录数仍 +1）。
+   */
+  static readonly MOUSE_BRANCH_TYPES: Array<number> = [
+    XyOp.TYPE_NORMAL, XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_CLICK, XyOp.TYPE_FIREKEY_SUPPORT,
+    XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT
+  ];
+  /**
+   * `acd.java:155-224` 键盘分支真正会写字节的 type：1/3/10/13/17/23/7/8
+   * （23 还要有宏槽，见既有「缺 macroId」规则；type20 在该分支不写任何字节）。
+   */
+  static readonly KEYBOARD_BRANCH_TYPES: Array<number> = [
+    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE,
+    XyOp.TYPE_CLICK, XyOp.TYPE_MACRO_UTMAN, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT
+  ];
 }
 
 /** 编辑器模型与设备模型/预设之间的双向转换 + 控件操作 + 校验 */
@@ -123,6 +147,7 @@ export class EditCodec {
     m.motions = [];
     m.controls = [];
     m.repeatSwitch = 0;
+    m.repeatSwitchDevice = -1;
     m.support = new Uint8Array(EditConst.SUPPORT_LEN);
     m.updatedAt = 0;
     return m;
@@ -144,6 +169,7 @@ export class EditCodec {
     out.slot = m.slot;
     out.screenMin = m.screenMin;
     out.repeatSwitch = m.repeatSwitch;
+    out.repeatSwitchDevice = m.repeatSwitchDevice;
     out.support = EditCodec.supportCopy(m.support);
     out.updatedAt = m.updatedAt;
     if (m.direction !== null) {
@@ -158,6 +184,8 @@ export class EditCodec {
     for (let i = 0; i < m.controls.length; i++) {
       out.controls.push(EditCodec.controlCopy(m.controls[i]));
     }
+    // #82：按键宏库随 map 深拷贝（否则 syncDeviceProfile 的 clone 会丢宏；宏不参与设备映射字节）
+    out.macros = MacroStore.cloneMacros(m.macros);
     return out;
   }
 
@@ -175,6 +203,7 @@ export class EditCodec {
     m.slot = cfg.slot;
     m.gameId = cfg.gameId;
     m.repeatSwitch = cfg.repeatSwitch;
+    m.repeatSwitchDevice = cfg.repeatSwitchDevice;
     m.support = EditCodec.supportCopy(cfg.support);
     m.deviceType = cfg.device.deviceType;
     // #5：设备画像（型号/固件/策略）从 cfg.device 回填，供 toXy 原样还原（编辑期间不丢真实设备档位）
@@ -224,6 +253,7 @@ export class EditCodec {
     cfg.slot = m.slot;
     cfg.gameId = m.gameId;
     cfg.repeatSwitch = m.repeatSwitch;
+    cfg.repeatSwitchDevice = m.repeatSwitchDevice;
     const profile: XyDeviceProfile = XyPresetBridge.defaultProfile();
     profile.deviceType = m.deviceType;
     profile.versionMajor = m.firmwareMajor;
@@ -389,12 +419,18 @@ export class EditCodec {
 
   /**
    * 返回人类可读的问题列表（空数组 = 没有发现问题）。
-   * 覆盖：坐标越界（0..5760 / 0..3240）、r<0、type 非法、freq 越界、type8 无 points、
-   *       type23 空壳（macroId<=0 且无宏数据、无回读 macroIndex）、type 不产生字节、未绑定按键、
-   *       uid 缺失/重复、槽位/gameId/设备型号/screenMin/support 非法、type13 缺 mouse、空映射。
-   * 不阻塞但值得提示的（无宏库的 preset type23、非首个 type20 的 support）见 `EditCodec.notes`。
+   * 覆盖：坐标越界（0..5760 / 0..3240，**≤5% 历史容差**：`MappingConst.COORD_TOLERANCE_RATIO`，
+   *       例如 18:9 出厂预置 x=5952 不阻塞、由 `notes()` 提示）、r<0、type 非法、freq 越界、
+   *       type8 无 points、type23 空壳（macroId<=0 且无宏数据、无回读 macroIndex）、type 不产生字节、
+   *       未绑定按键、**acd 分支不兼容**（鼠标键分支只吃 1/10/17/20/7/8，键盘分支只吃 1/3/10/13/17/23/7/8）、
+   *       **键盘分支 keyToDevice=0**（会写 usage 0，如手柄 L3=10）、uid 缺失/重复、
+   *       槽位/gameId/设备型号/screenMin/support 非法、type13 缺 mouse、空映射。
+   * 不阻塞但值得提示的（无宏库的 preset type23、非首个 type20 的 support、≤5% 容差坐标见 notes）。
    * 说明：出厂预设（type 1/10/13 + direction + mouse）过校验是**零问题**的 —— 比如单点控件的
    *       `endX=-101` 哨兵不会被误报（`endX/endY` 只对拖拽类 type10/type2 校验）。
+   * 分支依据：`acd.java:27-49` 的 b(int)（25/26/34..38 → 鼠标分支；27 不在内 → 键盘分支）、
+   *       `acd.java:73-154` 鼠标分支各 type、`acd.java:155-224` 键盘分支各 type、
+   *       `k.java#a(int)`（未收录返回 SparseIntArray 默认 0）。
    */
   static validate(m: EditMapping): Array<string> {
     const issues: Array<string> = [];
@@ -471,6 +507,29 @@ export class EditCodec {
             '（编码器只处理 1/3/7/8/10/13/17/20/23）');
         }
       }
+      // #51：按 `acd.java` 的两条实际分支校验「该 type 是否写字节」与「设备 usage 是否有效」。
+      //  - 鼠标键分支 = `acd.b(int) != 0`（25/26/34..38，见 acd.java:27-49）：只处理 1/10/17/20/7/8；
+      //    写入的是 b（1/2/4..8），**不是** `k.a()`；34..38 的 keyToDevice()=0 但原版照写，不能误拒。
+      //  - 键盘分支（b()==0，含 27）：只处理 1/3/10/13/17/23/7/8；写入 `k.a(keycode)`，未收录(0)
+      //    会把设备 usage 0 写进包（例如手柄 L3=10：`type1+key10` → `80 00 C0 08 E8 03`）。
+      // 不满足时编码器会在「记录数 +1」后静默不写字节（或写 usage 0），故必须阻塞。
+      if (EditConst.SERIALIZED_TYPES.indexOf(c.type) >= 0) {
+        if (XiaoyaoCodec.isMouseBranchKey(c.keyRaw)) {
+          if (EditConst.MOUSE_BRANCH_TYPES.indexOf(c.type) < 0) {
+            issues.push(`${who}：鼠标键 keyRaw=${c.keyRaw} 走 acd 鼠标键分支，` +
+              `type=${c.type}（${EditCodec.typeName(c.type)}）在该分支不写任何字节（记录数仍 +1）`);
+          }
+        } else {
+          if (EditConst.KEYBOARD_BRANCH_TYPES.indexOf(c.type) < 0) {
+            issues.push(`${who}：键盘键 keyRaw=${c.keyRaw} 走 acd 键盘分支，` +
+              `type=${c.type}（${EditCodec.typeName(c.type)}）在该分支不写任何字节（记录数仍 +1）`);
+          } else if (c.keyRaw !== MappingConst.KEY_RAW_UNBOUND &&
+            Number.isFinite(c.keyRaw) && XiaoyaoCodec.keyToDevice(c.keyRaw) === 0) {
+            issues.push(`${who}：keyRaw=${c.keyRaw} 未被 k.java 收录（keyToDevice=0），` +
+              '键盘分支会把设备 usage 0 写进包');
+          }
+        }
+      }
       EditCodec.checkPoint(issues, who, c.x, c.y, w, h);
       if (c.type === XyOp.TYPE_DOUBLE_POINT || c.type === EditConst.TYPE_MOVE) {
         EditCodec.checkPoint(issues, `${who}.end`, c.endX, c.endY, w, h);
@@ -528,6 +587,8 @@ export class EditCodec {
    */
   static notes(m: EditMapping): Array<string> {
     const out: Array<string> = [];
+    // #51：坐标超出 0..5760/0..3240 但 ≤5% 历史容差的值（如出厂 18:9 的 x=5952）不阻塞，只在这里提示
+    EditCodec.coordToleranceNotes(out, m);
     let firstType20: number = -1;
     for (let i = 0; i < m.controls.length; i++) {
       if (m.controls[i].type === XyOp.TYPE_FIREKEY_SUPPORT) {
@@ -540,7 +601,7 @@ export class EditCodec {
       const who: string = c.uid.length > 0 ? c.uid : `controls[${i}]`;
       if (c.type === XyOp.TYPE_MACRO_UTMAN && c.macroIndex < 0 && !c.macroValid &&
         Number.isFinite(c.macroId) && c.macroId > 0) {
-        out.push(`${who}：type23 按键宏（macroId=${c.macroId}）本仓无宏库，不写 136 记录（记录数仍 +1），保存后宏绑定不会下发`);
+        out.push(`${who}：type23 按键宏（macroId=${c.macroId}）的宏在宏库中不存在或没有动作（macroValid=false），不写 136 记录（记录数仍 +1），保存后宏绑定不会下发`);
       }
       if (c.type === XyOp.TYPE_FIREKEY_SUPPORT && firstType20 >= 0 && i !== firstType20 &&
         (c.support1 !== 0 || c.support2 !== 0 || c.support3 !== 0 || c.support4 !== 0)) {
@@ -603,7 +664,7 @@ export class EditCodec {
       case 13: return '吃鸡视角';
       case 14: return '重置映射';
       case 15: return '鼠标开关';
-      case 16: return '手势模拟';
+      case 16: return '按键宏'; // #73：acj.java 走 menu 15 → :425 统一文案「按键宏」（不是「手势模拟」）
       case 17: return '按下点击';
       case 18: return '模式切换';
       case 19: return '分身连续连击';
@@ -832,11 +893,58 @@ export class EditCodec {
   /** 单点坐标校验（设计坐标域） */
   private static checkPoint(issues: Array<string>, who: string, x: number, y: number,
     maxX: number, maxY: number): void {
-    if (!Number.isFinite(x) || x < 0 || x > maxX) {
-      issues.push(`${who}：x=${x} 超出 0..${maxX}`);
+    const tolX: number = EditCodec.toleranceMax(maxX);
+    const tolY: number = EditCodec.toleranceMax(maxY);
+    if (!Number.isFinite(x) || x < 0 || x > tolX) {
+      issues.push(`${who}：x=${x} 超出 0..${maxX}（历史容差上限 ${tolX}）`);
     }
-    if (!Number.isFinite(y) || y < 0 || y > maxY) {
-      issues.push(`${who}：y=${y} 超出 0..${maxY}`);
+    if (!Number.isFinite(y) || y < 0 || y > tolY) {
+      issues.push(`${who}：y=${y} 超出 0..${maxY}（历史容差上限 ${tolY}）`);
+    }
+  }
+
+  /** 坐标容差上限：与预置层 `PresetCodec` 同一个 5%（`MappingConst.COORD_TOLERANCE_RATIO`） */
+  private static toleranceMax(max: number): number {
+    return Math.floor(max * (1 + EditConst.COORD_TOLERANCE_RATIO));
+  }
+
+  /** #51：超界但 ≤5% 容差的历史值逐条提示（不阻塞保存；`validate` 不再把这些算问题） */
+  private static coordToleranceNotes(out: Array<string>, m: EditMapping): void {
+    const w: number = XY_WIDTH_PRECISION;
+    const h: number = XY_HEIGHT_PRECISION;
+    if (m.direction !== null) {
+      EditCodec.pushPointTolerance(out, 'direction', m.direction.centerX, m.direction.centerY, w, h);
+    }
+    if (m.mouse !== null) {
+      EditCodec.pushPointTolerance(out, 'mouse', m.mouse.centerX, m.mouse.centerY, w, h);
+    }
+    for (let i = 0; i < m.motions.length; i++) {
+      EditCodec.pushPointTolerance(out, `motions[${i}]`, m.motions[i].centerX, m.motions[i].centerY, w, h);
+    }
+    for (let i = 0; i < m.controls.length; i++) {
+      const c: EditControl = m.controls[i];
+      const who: string = c.uid.length > 0 ? c.uid : `controls[${i}]`;
+      EditCodec.pushPointTolerance(out, who, c.x, c.y, w, h);
+      if (c.type === XyOp.TYPE_DOUBLE_POINT || c.type === EditConst.TYPE_MOVE) {
+        EditCodec.pushPointTolerance(out, `${who}.end`, c.endX, c.endY, w, h);
+      }
+      if (c.type === XyOp.TYPE_MUTIPOINT) {
+        for (let j = 0; j < c.points.length; j++) {
+          EditCodec.pushPointTolerance(out, `${who}.points[${j}]`, c.points[j].x, c.points[j].y, w, h);
+        }
+      }
+    }
+  }
+
+  private static pushPointTolerance(out: Array<string>, who: string, x: number, y: number,
+    maxX: number, maxY: number): void {
+    const tolX: number = EditCodec.toleranceMax(maxX);
+    const tolY: number = EditCodec.toleranceMax(maxY);
+    if (Number.isFinite(x) && x > maxX && x <= tolX) {
+      out.push(`${who}：x=${x} 超出 0..${maxX}（≤5% 历史容差，按原值保留）`);
+    }
+    if (Number.isFinite(y) && y > maxY && y <= tolY) {
+      out.push(`${who}：y=${y} 超出 0..${maxY}（≤5% 历史容差，按原值保留）`);
     }
   }
 }

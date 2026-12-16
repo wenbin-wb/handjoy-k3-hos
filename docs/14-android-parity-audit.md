@@ -106,11 +106,11 @@
 |---|---|---|---|
 | 官方预置浏览 | 云端布局库（`DragViewLoadContainer` 列表） | `PresetPage`（内置 rawfile 方案） | ✅ |
 | 预置导入（.d 文本/JSON） | `z1/abw` 解析 | `PresetCodec` + `PresetPage.doImport` | ✅ |
-| 预置载入编辑器 | 「切换数据」选文件 | 预置页「载入到编辑器」+ 编辑器 `onShown` 消费 | ✅ |
+| 预置载入编辑器 | 「切换数据」选文件 | 预置页「载入到编辑器」+ 编辑器 `onShown` 消费；已连接直接进编辑器，未连接明示仅暂存（#59） | ✅ |
 | 关于：图标/版本/官网/公众号/版权 | `AboutActivity` + `AboutFragment` | `AboutPage` | ✅ |
 | 版本号 5 连击隐藏开关 | `AboutActivity:73-97`（600ms） | `AboutPage.onVersionTap`（翻转专业模式） | ✅ |
 | 设备型号手动指定 | `DeviceSelectActivity`（9 型号） | `SettingsPage.modelCard` + `HjDeviceName.candidates()` | ✅ |
-| 设置教程链接 | `ConnectQuestionFragment:139-147`（K3 → tid 976） | `SettingsPage.helpCard` | ✅ |
+| 设置教程链接 | `ConnectQuestionFragment:139-147` + `hjdevice/b.java`（按设备名，仅 K3→976 / Xmax→978 / Nano→979） | `SettingsPage.openTutorial` 按 `snap.deviceName`；其它型号提示「暂无设置教程」（#58） | ✅ |
 | K3 激活说明 | `GuideActOrConnFragment:164-165` 原文 | `SettingsPage.showK3ActiveDialog`（原文 + 鸿蒙适配说明） | ✅ |
 | 外观/连接行为/数据与隐私 | `SettingActivity` | `SettingsPage` | ✅ |
 | 诊断（协议自检 42 条） | 原版无 | `DiagnosePage`（专业模式入口） | ✅（鸿蒙补充） |
@@ -248,7 +248,7 @@ python tools/audit-panel.py visible   # 面板控件真实可见性（XML + 代�
 | 低 | 鼠标保护开关在安卓是有条件可见（`!acj.k() \|\| !a.b()`），对 type 4/8 设备不显示 | 新增 `supportsMouseProtect()` |
 | 低 | 触摸板只有数值无轨迹（安卓有第二个 `StickTraceView`） | 新增触摸板独立轨迹圈 |
 | 低 | KMAX2 的 `type=3` 无源码依据 | 标注「按 Kmax 同族推定、未核实」 |
-| 低 | 设置教程硬编码 K3 的 tid=976（安卓按型号查表） | 按 type 查表，未命中提示「暂无教程」 |
+| 低 | 设置教程硬编码 K3 的 tid=976（安卓按型号查表） | 已改为按设备名查 `hjdevice/b.java` 的 name→id→tid 可达路径（K3 976 / Xmax 978 / Nano 979，其余提示暂无教程），不再按 type 近似（#58） |
 | 低 | 手动型号覆盖后 `label` 仍按真名推断，用户无从核对 | 设备页型号显示「自动识别（手动指定：X）」 |
 | 低 | `yaqiang/downupDelay/resetMotion` 三个新字段从未读写 | 删除（`b5c226e`） |
 

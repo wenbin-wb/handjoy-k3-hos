@@ -1,4 +1,5 @@
-// 本机签名示例（复制到 build-profile.local.json5 或合并进 build-profile.json5，勿提交）
+// 本机签名示例：**只能**把下面 app.signingConfigs 合并进 build-profile.json5（勿提交本机真实签名）。
+// 仓库/hvigor 不会自动读取 build-profile.local.json5 —— 单独复制一份这个文件不会生效，.gitignore 只是为了防误提交。
 // 首次使用：devecocli auth login && devecocli signature generate --product default
 // 然后把生成的 signingConfigs 合并到 build-profile.json5 的 app.signingConfigs，并在 products[0] 加回 signingConfig: 'default'。
 {

@@ -10,6 +10,21 @@ import { HjConnectType } from './HjConst';
 import { AppLog } from './AppLog';
 import { XyConst } from './XyUuids';
 
+/** 游戏名长度上限（`GAME_NAMES` 的输入校验，#72） */
+const GAME_NAME_MAX_LENGTH: number = 32;
+
+/** 游戏编号 → 游戏名 的一条登记（#72：`GAME_NAMES` 改为 JSON 数组存储） */
+export class GameNameEntry {
+  gameId: number = 0;
+  name: string = '';
+}
+
+/** `GAME_NAMES` 里 JSON 数组元素的读取形状（缺省/类型不对一律跳过） */
+interface GameNameJson {
+  gameId?: number | null;
+  name?: string | null;
+}
+
 export class SettingsStore {
   private static store: preferences.Preferences | undefined = undefined;
 
@@ -155,41 +170,171 @@ export class SettingsStore {
   }
 
   /**
-   * gameId → 游戏名（对应安卓「A/M 配置名」：原版用本地游戏库 getGameNameById 反查，
-   * 空则显示 game_other「其他」；鸿蒙端无游戏库，改为用户自行登记）。
-   * 存储格式 `id:name|id:name`，读取时解析。
+   * 游戏名输入校验（`GameNameDialog` 与 `setGameName` 共用；#72）。
+   * 返回空串 = 合法；否则返回可直接展示给用户的原因。空串表示「清除名称」，合法。
+   * 允许 `:` `|` 等任意可见字符（JSON 存储不再需要分隔符转义）。
    */
-  static getGameName(gameId: number): string {
-    const raw: string = SettingsStore.getStr(StoreKey.GAME_NAMES, '');
-    if (raw.length === 0) {
-      return '';
+  static validateGameName(name: string): string {
+    if (name === undefined || name === null) {
+      return '游戏名不能为空';
     }
-    const parts: Array<string> = raw.split('|');
+    if (name.length > GAME_NAME_MAX_LENGTH) {
+      return `游戏名最长 ${GAME_NAME_MAX_LENGTH} 个字符`;
+    }
+    if (/[\u0000-\u001F\u007F]/.test(name)) {
+      return '游戏名不能包含换行或其他控制字符';
+    }
+    return '';
+  }
+
+  /**
+   * `GAME_NAMES` 原始串 → 登记表（#72）。
+   * 新格式：JSON 数组 `[{"gameId":5,"name":"PUBG:和平精英"}]`（名字里 `:` `|` 都安全）；
+   * 兼容旧格式：`id:name|id:name`（按 `|` 分段、按**首个** `:` 切 id/name —— 旧数据若名字含 `:` 也尽量救回）。
+   * 损坏/类型不对的条目跳过，永不返回 null。
+   */
+  static parseGameNames(raw: string): Array<GameNameEntry> {
+    const out: Array<GameNameEntry> = [];
+    if (raw === undefined || raw === null) {
+      return out;
+    }
+    const text: string = raw.trim();
+    if (text.length === 0) {
+      return out;
+    }
+    if (text.charAt(0) === '[') {
+      let parsed: Object | null = null;
+      try {
+        parsed = JSON.parse(text) as Object;
+      } catch (e) {
+        AppLog.warn('biz', '游戏名 JSON 解析失败，按空表处理');
+        return out;
+      }
+      if (parsed === null || parsed === undefined || !Array.isArray(parsed)) {
+        return out;
+      }
+      const arr: Array<Object> = parsed as Array<Object>;
+      for (let i = 0; i < arr.length; i++) {
+        const one: Object = arr[i];
+        if (one === null || one === undefined || typeof one !== 'object' || Array.isArray(one)) {
+          continue;
+        }
+        const gj: GameNameJson = one as GameNameJson;
+        const id: number = typeof gj.gameId === 'number' ? gj.gameId : -1;
+        const nm: string = typeof gj.name === 'string' ? gj.name : '';
+        if (!Number.isFinite(id) || id < 0 || nm.length === 0) {
+          continue;
+        }
+        out.push(SettingsStore.makeGameNameEntry(id, nm));
+      }
+      return out;
+    }
+    // 旧格式 `id:name|id:name`：只接受纯数字 id 前缀
+    const parts: Array<string> = text.split('|');
     for (let i = 0; i < parts.length; i++) {
-      const kv: Array<string> = parts[i].split(':');
-      if (kv.length === 2 && parseInt(kv[0], 10) === gameId) {
-        return kv[1];
+      const part: string = parts[i];
+      const sep: number = part.indexOf(':');
+      if (sep <= 0) {
+        continue;
+      }
+      const idText: string = part.substring(0, sep);
+      if (!/^\d+$/.test(idText)) {
+        continue;
+      }
+      const id: number = Number.parseInt(idText, 10);
+      if (!Number.isFinite(id)) {
+        continue;
+      }
+      const nm: string = part.substring(sep + 1);
+      if (nm.length === 0) {
+        continue;
+      }
+      out.push(SettingsStore.makeGameNameEntry(id, nm));
+    }
+    return out;
+  }
+
+  /** 登记表 → JSON 文本（过滤掉空名/非法 id；单条也落成数组） */
+  static stringifyGameNames(entries: Array<GameNameEntry>): string {
+    const arr: Array<GameNameEntry> = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e: GameNameEntry = entries[i];
+      if (e === null || e === undefined) {
+        continue;
+      }
+      if (!Number.isFinite(e.gameId) || e.gameId < 0 || e.name.length === 0) {
+        continue;
+      }
+      arr.push(SettingsStore.makeGameNameEntry(e.gameId, e.name));
+    }
+    return JSON.stringify(arr);
+  }
+
+  /** 纯解析查询：从原始串取某个 gameId 的名字（第一条匹配；没有返回 ''） */
+  static getGameNameFromRaw(raw: string, gameId: number): string {
+    const entries: Array<GameNameEntry> = SettingsStore.parseGameNames(raw);
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].gameId === gameId) {
+        return entries[i].name;
       }
     }
     return '';
   }
 
-  static setGameName(gameId: number, name: string): void {
-    const raw: string = SettingsStore.getStr(StoreKey.GAME_NAMES, '');
-    const kept: Array<string> = [];
-    if (raw.length > 0) {
-      const parts: Array<string> = raw.split('|');
-      for (let i = 0; i < parts.length; i++) {
-        const kv: Array<string> = parts[i].split(':');
-        if (kv.length === 2 && parseInt(kv[0], 10) !== gameId) {
-          kept.push(parts[i]);
-        }
+  /**
+   * 纯更新：在原始串上登记/清除 `gameId` 的名字，返回**新的原始串**（JSON 数组；空表返回 ''）。
+   * 无论旧串是旧格式还是 JSON，写出都统一成 JSON（顺带清理旧格式）。
+   */
+  static updateGameNamesRaw(raw: string, gameId: number, name: string): string {
+    const trimmed: string = name === undefined || name === null ? '' : name.trim();
+    const entries: Array<GameNameEntry> = SettingsStore.parseGameNames(raw);
+    const kept: Array<GameNameEntry> = [];
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].gameId !== gameId) {
+        kept.push(entries[i]);
       }
     }
-    if (name.length > 0) {
-      kept.push(gameId + ':' + name);
+    if (trimmed.length > 0) {
+      kept.push(SettingsStore.makeGameNameEntry(gameId, trimmed));
     }
-    SettingsStore.put(StoreKey.GAME_NAMES, kept.join('|'));
+    if (kept.length === 0) {
+      return '';
+    }
+    return SettingsStore.stringifyGameNames(kept);
+  }
+
+  private static makeGameNameEntry(gameId: number, name: string): GameNameEntry {
+    const e: GameNameEntry = new GameNameEntry();
+    e.gameId = gameId;
+    e.name = name;
+    return e;
+  }
+
+  /**
+   * gameId → 游戏名（对应安卓「A/M 配置名」：原版用本地游戏库 getGameNameById 反查，
+   * 空则显示 game_other「其他」；鸿蒙端无游戏库，改为用户自行登记）。
+   * 新存储格式为 JSON 数组（#72），同时兼容旧 `id:name|id:name`；读取统一走 `parseGameNames`。
+   */
+  static getGameName(gameId: number): string {
+    const raw: string = SettingsStore.getStr(StoreKey.GAME_NAMES, '');
+    return SettingsStore.getGameNameFromRaw(raw, gameId);
+  }
+
+  /**
+   * 登记游戏名（空串 = 清除）。先 trim 再校验；非法时记日志、返回 false 且不动原存储。
+   * @returns true = 已写入偏好；false = 名称非法/写入异常
+   */
+  static setGameName(gameId: number, name: string): boolean {
+    const trimmed: string = name === undefined || name === null ? '' : name.trim();
+    const err: string = SettingsStore.validateGameName(trimmed);
+    if (err.length > 0) {
+      AppLog.warn('biz', `游戏名非法，已拒绝：${err}`);
+      return false;
+    }
+    const raw: string = SettingsStore.getStr(StoreKey.GAME_NAMES, '');
+    SettingsStore.put(StoreKey.GAME_NAMES,
+      SettingsStore.updateGameNamesRaw(raw, gameId, trimmed));
+    return true;
   }
 
   /** 保存到外设成功后是否显示使用指南（对应安卓 key_show_save_guide，默认 true） */

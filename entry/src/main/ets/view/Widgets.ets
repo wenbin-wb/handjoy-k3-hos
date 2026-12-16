@@ -107,7 +107,7 @@ function statusChipColor(kind: number): ResourceColor {
     return $r('app.color.danger');
   }
   if (kind === 4) {
-    return $r('app.color.brand');
+    return $r('app.color.brand_text');
   }
   return $r('app.color.text_secondary');
 }
@@ -145,7 +145,7 @@ export struct AxisItem {
 export function KeyCap(label: string, pressed: boolean, wide: boolean) {
   Text(label)
     .fontSize(11)
-    .fontColor(pressed ? Color.White : $r('app.color.text_primary'))
+    .fontColor(pressed ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
     .textAlign(TextAlign.Center)
     .width(wide ? 44 : 34)
     .height(30)
@@ -195,8 +195,11 @@ export struct ActionTile {
         this.onTap();
       }
     })
-    .accessibilityText(this.title + (this.desc.length > 0 ? '，' + this.desc : ''))
+    .accessibilityText(this.title + (this.desc.length > 0 ? '，' + this.desc : '') + (this.isEnabled ? '' : '，不可用'))
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .accessibilityLevel('yes')
+    .focusable(true)
+    .tabIndex(0)
   }
 }
 
@@ -207,7 +210,7 @@ export function LoadingRow(text: string) {
     LoadingProgress()
       .width(18)
       .height(18)
-      .color($r('app.color.brand'))
+      .color($r('app.color.brand_text'))
     Text(text)
       .fontSize(11)
       .fontColor($r('app.color.text_tertiary'))

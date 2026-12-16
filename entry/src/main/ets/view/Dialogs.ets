@@ -80,6 +80,8 @@ export struct GameNameDialog {
   controller?: CustomDialogController;
   gameId: number = 0;
   @Prop name: string = '';
+  /** 输入校验失败的原因（#72；空串 = 无错误）。允许 `:` `|`，仅拦超长/控制字符 */
+  @State errorText: string = '';
   onSave: (gameId: number, name: string) => void = (id: number, n: string): void => {
   };
 
@@ -95,7 +97,14 @@ export struct GameNameDialog {
         .fontSize(14)
         .onChange((v: string) => {
           this.name = v;
+          this.errorText = '';
         })
+      if (this.errorText.length > 0) {
+        Text(this.errorText)
+          .fontSize(11)
+          .fontColor($r('app.color.danger'))
+          .width('100%')
+      }
       Text('留空并保存 = 清除名称（读取时显示「其他」）')
         .fontSize(10)
         .fontColor($r('app.color.text_tertiary'))
@@ -115,7 +124,14 @@ export struct GameNameDialog {
           .backgroundColor($r('app.color.brand'))
           .fontColor(Color.White)
           .onClick(() => {
-            this.onSave(this.gameId, this.name.trim());
+            const trimmed: string = this.name.trim();
+            const err: string = SettingsStore.validateGameName(trimmed);
+            if (err.length > 0) {
+              this.errorText = err;
+              return; // 校验失败不关闭弹窗，用户可继续改
+            }
+            this.errorText = '';
+            this.onSave(this.gameId, trimmed);
             this.controller?.close();
           })
       }

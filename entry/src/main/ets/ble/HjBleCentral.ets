@@ -28,6 +28,12 @@ export class HjBleError {
   static readonly INVALID_PARAMETER: number = 401;
   /** 201：Permission denied（未授予 ohos.permission.ACCESS_BLUETOOTH） */
   static readonly PERMISSION_DENIED: number = 201;
+  /**
+   * 2900011：The operation is busy. The last operation is not complete.（SDK since 20）
+   * 上一次 GATT 读/写/订阅的原生请求还没结束（#50）。串行队列等待原生 settle 后应不再出现，
+   * 若仍出现则短延迟重试而不是折叠成 -96。
+   */
+  static readonly OPERATION_BUSY: number = 2900011;
 }
 
 /** 连接协议代际 */
@@ -82,6 +88,13 @@ export class HjBleHooks {
   };
   onError: (msg: string) => void = () => {
   };
+  /**
+   * 连接/初始化失败（连接超时、gatt.connect 抛错、服务发现失败、初始化超时、GATT 原生操作卡死）：
+   * 与普通「已连接后的单次读写错误」区分开（#55/#75②），会话层据此结束 connecting 并排程自动重连。
+   * seq = 失败时（cleanup 之后）的连接代际，用于丢弃旧 attempt 的迟到回调。
+   */
+  onConnectFailed: (msg: string, seq: number) => void = () => {
+  };
   /** 扫描自动停止后回调（hit = 本次发现的设备数；0 表示「没有搜索到设备」） */
   onScanFinished: (hit: number) => void = () => {
   };
@@ -109,6 +122,15 @@ export class HjBleCentral {
   static readonly INIT_TIMEOUT_MS: number = 25000;
   /** 单次 GATT 读/写/订阅超时（5s，对应 adl.java:191/222 的 poll(5000ms) 与 XyConst.ACK_TIMEOUT_MS） */
   static readonly GATT_TIMEOUT_MS: number = XyConst.ACK_TIMEOUT_MS;
+  /**
+   * GATT 超时后等原生 Promise 真正 settle 的宽限期（#50）。
+   * 超时只让上层先拿到 -2；队列槽位必须等原生请求结束才放行（否则重试会撞 2900011 busy）。
+   * 宽限期后仍未 settle：认为链路卡死，cleanup(true) 断开并让本次操作按失败处理，避免队列永久阻塞。
+   */
+  static readonly GATT_SETTLE_GRACE_MS: number = 5000;
+  /** 2900011（operation busy）短延迟重试：间隔与次数（#50） */
+  static readonly GATT_BUSY_RETRY_DELAY_MS: number = 200;
+  static readonly GATT_BUSY_MAX_RETRIES: number = 2;
   /** V1 开通知顺序间隔：先 FF01，400ms 后开 FF04（z1/ade.java:84-94 的 postDelayed(400L)） */
   static readonly V1_NOTIFY_GAP_MS: number = 400;
   /** RSSI 轮询间隔（原版无该轮询；保持 5s，按应用可见性启停，见 setRssiPollingEnabled） */
@@ -184,6 +206,20 @@ export class HjBleCentral {
   private cmdDecoder: HjFrameDecoder = new HjFrameDecoder();
   /** GATT 操作串行队列尾部（Promise 链，单次失败不断链） */
   private gattQueue: Promise<void> = Promise.resolve();
+  /**
+   * 最近一次 GATT 原生操作的 settle 信号（成功/失败都 resolve）。
+   * 队列槽位放行必须等它（#50）：5s 超时只影响给上层的返回值/UI，不代表原生请求已结束。
+   */
+  private nativeSettled: Promise<void> = Promise.resolve();
+  /**
+   * cleanup 时 resolve 的「队列代际重置」信号（#54）：让旧代际里还在等 settle 的队列立即退出。
+   * 每次 cleanup 会换成新的 pending Promise 给新代际用。
+   */
+  private queueReset: Promise<void> = new Promise<void>(() => {
+  });
+  private queueResetResolve: (() => void) | undefined = undefined;
+  /** 最近一次成功读到的 RSSI（只在其变化时才回调上层，避免每 5s 全量快照，#65B） */
+  private lastRssi: number = 0;
   /** RSSI 轮询是否允许（应用前后台可见性；HjSession.onAppBackground/onAppForeground 设置） */
   private rssiPollingEnabled: boolean = true;
   readonly parser: HjProtocolParser = new HjProtocolParser();
@@ -224,6 +260,13 @@ export class HjBleCentral {
 
   get connectionGen(): HjProtoGen {
     return this.gen;
+  }
+
+  /**
+   * 连接代际（每次 cleanup/connect 递增）：会话层据此丢弃旧 attempt 的迟到失败回调（#55）。
+   */
+  get connectionSeq(): number {
+    return this.connSeq;
   }
 
   get isConnected(): boolean {
@@ -535,13 +578,20 @@ export class HjBleCentral {
     const model: HjModelInfo = HjDeviceName.toModel(name, SettingsStore.getDeviceTypeOverride());
     this.deviceType = model.type;
     this.parser.setDeviceType(model.type);
+    const seq: number = this.connSeq;
     try {
       const gatt: ble.GattClientDevice = ble.createGattClientDevice(deviceId);
       this.gatt = gatt;
       this.connStateCb = (state: ble.BLEConnectionChangeState): void => {
+        if (seq !== this.connSeq) {
+          return;
+        }
         this.handleConnState(state);
       };
       this.charChangeCb = (char: ble.BLECharacteristic): void => {
+        if (seq !== this.connSeq) {
+          return;
+        }
         this.handleCharacteristicChange(char);
       };
       gatt.on('BLEConnectionStateChange', this.connStateCb);
@@ -552,6 +602,9 @@ export class HjBleCentral {
       this.clearConnectTimer();
       this.connectTimer = setTimeout(() => {
         this.connectTimer = -1;
+        if (seq !== this.connSeq) {
+          return; // 旧连接的超时不得清理新连接
+        }
         // 只有「服务已发现」才算真正就绪；单纯 STATE_CONNECTED 不足以放行——
         // 否则 getServices() 挂起时会永久停在「已连接，正在发现服务…」（复核指出的超时缺口）
         if (this.servicesReady) {
@@ -559,8 +612,7 @@ export class HjBleCentral {
         }
         AppLog.warn('ble', this.connected ? '服务发现超时，自动放弃' : '连接超时，自动放弃');
         const wasConnected: boolean = this.connected;
-        this.cleanup(true);
-        this.emitError(wasConnected
+        this.failConnect(wasConnected
           ? `已连上设备但服务发现超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒）：` +
             '请断开后重试，或重启外设电源'
           : `连接超时（${HjBleCentral.CONNECT_TIMEOUT_MS / 1000} 秒未连上）：` +
@@ -568,9 +620,18 @@ export class HjBleCentral {
             '若系统提示配对失效（GATT 19），请在 系统设置 → 蓝牙 中忽略该键盘后重新连接');
       }, HjBleCentral.CONNECT_TIMEOUT_MS);
     } catch (e) {
-      this.cleanup(true);
-      this.emitError(HjBleCentral.describeBleError(e as Object, '连接'));
+      this.failConnect(HjBleCentral.describeBleError(e as Object, '连接'));
     }
+  }
+
+  /**
+   * 统一「连接失败」出口（#55）：清理半开连接 → 报错 → 通知会话层结束 connecting 并排程自动重连。
+   * 与单次 GATT 读写错误（仅 emitError）区分开（#75②）。
+   */
+  private failConnect(msg: string): void {
+    this.cleanup(true);
+    this.emitError(msg);
+    this.hooks.onConnectFailed(msg, this.connSeq);
   }
 
   /** 用户主动断开 */
@@ -588,6 +649,17 @@ export class HjBleCentral {
     // 清掉全部超时定时器（连接/初始化/扫描），避免上一轮的幽灵超时打断新一轮
     this.clearAllTimers();
     this.servicesReady = false;
+    // #54：丢弃旧代际的 GATT 队列并唤醒仍等在原生 settle 上的旧任务（代际已变 → 各入口返回失败）。
+    // 旧队列里已排队但未执行的 job 会在代际校验处直接返回，不再碰新连接的 gatt。
+    this.gattQueue = Promise.resolve();
+    this.nativeSettled = Promise.resolve();
+    const oldQueueReset: (() => void) | undefined = this.queueResetResolve;
+    this.queueReset = new Promise<void>((resolve: () => void) => {
+      this.queueResetResolve = resolve;
+    });
+    if (oldQueueReset !== undefined) {
+      oldQueueReset();
+    }
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt !== undefined) {
       try {
@@ -644,6 +716,13 @@ export class HjBleCentral {
     this.xyMap2Char = undefined;
     this.xyStatus = new XyStatus();
     this.deviceType = -1;
+    // #75④：断线后不留旧代际/旧错误码/旧设备画像（否则 setConnectType 会按旧 gen 走进 V2 分支）
+    this.gen = HjProtoGen.UNKNOWN;
+    this.lastReadErrorCode = XyConst.ERR_OK;
+    this.lastMapReadError = XyConst.ERR_OK;
+    this.lastRssi = 0;
+    this.parser.info = new HjDeviceInfo();
+    this.parser.reset();
     this.decoder.reset();
     this.cmdDecoder.reset();
   }
@@ -694,16 +773,19 @@ export class HjBleCentral {
       this.clearInitTimer();
       this.initTimer = setTimeout(() => {
         this.initTimer = -1;
+        if (seq !== this.connSeq) {
+          return; // 旧连接/已清理：不得打断新连接
+        }
         AppLog.warn('ble', '初始化超时');
-        this.emitError(`设备初始化超时（${HjBleCentral.INIT_TIMEOUT_MS / 1000} 秒）：` +
-          '已连接但设备未就绪，请断开后重试，或重启外设电源');
+        this.failConnect(`设备初始化超时（${HjBleCentral.INIT_TIMEOUT_MS / 1000} 秒）：` +
+          '已连接但设备未就绪，已断开连接，请重试或重启外设电源');
       }, HjBleCentral.INIT_TIMEOUT_MS);
       // 与原版时序对齐（z1/adi.java:41-46、60-75）：先等设备就绪，再开通知，再等一段才开始读。
       await this.delay(XyConst.CONNECT_SETTLE_MS);
       if (seq !== this.connSeq) {
         return;
       }
-      await this.enableNotifications();
+      await this.enableNotifications(seq);
       if (seq !== this.connSeq) {
         return;
       }
@@ -711,19 +793,22 @@ export class HjBleCentral {
       if (seq !== this.connSeq) {
         return;
       }
-      await this.runInitSequence();
+      await this.runInitSequence(seq);
       if (seq !== this.connSeq) {
         return;
       }
-      await this.probeXiaoyao();
+      await this.probeXiaoyao(seq);
       if (seq !== this.connSeq) {
         return;
       }
       this.clearInitTimer();
     } catch (e) {
-      this.clearConnectTimer();
-      this.clearInitTimer();
-      this.emitError(HjBleCentral.describeBleError(e as Object, '服务发现'));
+      if (seq !== this.connSeq) {
+        return; // 旧代际（或已 cleanup）的失败不得清理/打断新连接
+      }
+      AppLog.warn('ble', `服务发现/初始化异常：${(e as BusinessError).code}`, e);
+      // #54：发现失败必须清理半开连接（否则 gatt 仍占着、UI 却是未连接），并走统一失败出口（#55）
+      this.failConnect(HjBleCentral.describeBleError(e as Object, '服务发现'));
     }
   }
 
@@ -788,8 +873,8 @@ export class HjBleCentral {
    * 注：Issue 摘要里「V2 只通知 0xFFF3」对 K3/D3 成立；Tmax/Xmax V2 的 0xFFF2 订阅是 adn.java:48-51 的一手依据，
    * 若一刀切去掉会丢失 Tmax/Xmax 的键鼠/摇杆输入，故按型号区分。
    */
-  private async enableNotifications(): Promise<void> {
-    if (this.gatt === undefined) {
+  private async enableNotifications(seq: number): Promise<void> {
+    if (this.gatt === undefined || seq !== this.connSeq) {
       return;
     }
     if (this.v2DataChar !== undefined || this.v2KeyMotionChar !== undefined) {
@@ -808,8 +893,14 @@ export class HjBleCentral {
     }
     if (this.v1DataChar !== undefined) {
       await this.setNotify(this.v1DataChar, 'V1 0xFF01');
+      if (seq !== this.connSeq) {
+        return; // 订阅期间断开/重连：不得再用（可能已属于新连接的）特征值继续订阅（#54）
+      }
     }
     await this.delay(HjBleCentral.V1_NOTIFY_GAP_MS);
+    if (seq !== this.connSeq) {
+      return;
+    }
     if (this.v1SpeedChar !== undefined) {
       await this.setNotify(this.v1SpeedChar, 'V1 0xFF04');
     }
@@ -831,7 +922,13 @@ export class HjBleCentral {
     if (gatt === undefined) {
       return false;
     }
-    return await this.enqueueGatt((): Promise<boolean> => this.doSetNotify(gatt, char, label));
+    const epoch: number = this.connSeq;
+    return await this.enqueueGatt((): Promise<boolean> => {
+      if (epoch !== this.connSeq) {
+        return Promise.resolve(false); // 旧代际不得再订阅新连接的通道（#54）
+      }
+      return this.doSetNotify(gatt, char, label);
+    });
   }
 
   private async doSetNotify(gatt: ble.GattClientDevice, char: ble.BLECharacteristic, label: string): Promise<boolean> {
@@ -851,13 +948,19 @@ export class HjBleCentral {
     }
   }
 
-  /** 按 APK 的初始化序列下发查询命令 */
-  private async runInitSequence(): Promise<void> {
+  /** 按 APK 的初始化序列下发查询命令（seq = 连接代际；每个 await 后校验，#54） */
+  private async runInitSequence(seq: number): Promise<void> {
+    if (seq !== this.connSeq) {
+      return;
+    }
     const hasV2: boolean = this.v2KeyMotionChar !== undefined || this.v2DataChar !== undefined;
     const hasV1: boolean = this.v1WriteChar !== undefined || this.v1DataChar !== undefined;
     const gen: HjProtoGen = hasV2 ? HjProtoGen.V2 : (hasV1 ? HjProtoGen.V1 : HjProtoGen.UNKNOWN);
     this.gen = gen;
     this.hooks.onConnected(gen);
+    if (seq !== this.connSeq) {
+      return;
+    }
     // 状态文案面向普通玩家，不出现协议代号；协议细节在「专业模式」与日志里
     this.hooks.onStateChange(gen === HjProtoGen.V2 ? '已连接' : '已连接');
 
@@ -870,11 +973,29 @@ export class HjBleCentral {
       AppLog.info('ble', `V1 初始化：下发持久化连接方式 ${connectType}`);
       // 严格对齐 z1/ade.java#a()：e()->c()->b()->a(connectType)->d()->f()
       await this.writeFrame(HjFrameBuilder.requestConnParams());
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(120);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.writeFrame(HjFrameBuilder.requireSerial());
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(120);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(0));
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(120);
+      if (seq !== this.connSeq) {
+        return;
+      }
       if (await this.writeFrame(HjFrameBuilder.setConnectType(connectType))) {
         // 初始化写入成功：记录到设备画像，供快照显示（对应 Android 侧写后记录当前连接方式）
         this.parser.info.connectType = connectType & 0xFF;
@@ -882,22 +1003,61 @@ export class HjBleCentral {
       } else {
         AppLog.warn('ble', 'V1 初始化写 cmd221（连接方式）失败');
       }
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(120);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(2));
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(120);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.writeFrame(HjFrameBuilder.requireFirmwareInfo(4));
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(120);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.writeFrame(HjFrameBuilder.closeMouse0());
+      if (seq !== this.connSeq) {
+        return;
+      }
     } else if (gen === HjProtoGen.V2) {
       AppLog.info('ble', `V2 初始化：下发持久化连接方式 ${connectType}`);
       // 对齐 z1/adi.java 继承的 ade.a()：FFF9 写 -> FFFC 读 -> FFF5 读 -> FFF6 写
       const prm: Uint8Array = new Uint8Array([12, 0, 12, 0, 3, 0, 100, 0]);
       await this.writeRaw(this.v2ConnPrmChar, prm);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(150);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.readChar(this.v2SerialChar);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(150);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.readChar(this.v2FwInfoChar);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.delay(150);
+      if (seq !== this.connSeq) {
+        return;
+      }
       const ct: Uint8Array = new Uint8Array(16);
       ct[0] = connectType & 0xFF;
       if (await this.writeRaw(this.v2ConnTypeChar, ct)) {
@@ -907,18 +1067,39 @@ export class HjBleCentral {
       } else {
         AppLog.warn('ble', 'V2 初始化写 0xFFF6（连接方式）失败');
       }
+      if (seq !== this.connSeq) {
+        return;
+      }
       // Kmax/Tmax V2 策略还会读一次 FFF9 与 FFF7（手机类型）
       await this.delay(150);
+      if (seq !== this.connSeq) {
+        return;
+      }
       await this.readChar(this.v2ConnPrmChar);
+      if (seq !== this.connSeq) {
+        return;
+      }
       if (this.v2PhoneTypeChar !== undefined) {
         await this.delay(100);
+        if (seq !== this.connSeq) {
+          return;
+        }
         await this.readChar(this.v2PhoneTypeChar);
+        if (seq !== this.connSeq) {
+          return;
+        }
       }
     }
     if (this.batteryChar !== undefined) {
       await this.readChar(this.batteryChar);
+      if (seq !== this.connSeq) {
+        return;
+      }
     }
-    this.startRssiPolling();
+    if (seq !== this.connSeq) {
+      return;
+    }
+    this.startRssiPolling(seq);
   }
 
   // ---------------- 逍遥模式（映射写入外设） ----------------
@@ -936,22 +1117,83 @@ export class HjBleCentral {
 
   /**
    * 把所有 GATT 读/写/通知订阅排成一条串行链（Issue #10）：
-   * - 任一操作失败或超时后队列仍继续推进（不因单次失败断链，否则后续操作永久挂起）；
-   * - 对应原版 hjdevice/d.java:88/734-760 的 GATT 请求队列，避免并发触发 2900xxx / 2900011（operation busy）。
+   * - 任一操作失败后队列仍继续推进（不因单次失败断链，否则后续操作永久挂起）；
+   * - **放行必须等原生 settle**（#50）：job 的 5s 超时只让上层先拿到 -2/UI 失败，
+   *   槽位要等这次 gatt.* Promise 真正结束（成功/失败）才交给下一条，
+   *   避免「超时后重试」与在途请求并发 → 2900011 operation busy → -96 打断重试链；
+   * - 入队时快照连接代际：cleanup/重连后（代际已变）job 立即返回失败，不再碰旧 gatt（#54）。
+   * - 对应原版 hjdevice/d.java:88/734-760 的 GATT 请求队列（只在 GATT 回调里出队）。
    */
   private enqueueGatt<T>(job: () => Promise<T>): Promise<T> {
-    const next: Promise<T> = this.gattQueue.then((): Promise<T> => job());
-    this.gattQueue = next.then((): void => {
+    const epoch: number = this.connSeq;
+    const logical: Promise<T> = this.gattQueue.then((): Promise<T> => job());
+    const tail: Promise<void> = logical.then((): Promise<void> => this.waitGattSettled(epoch),
+      (): Promise<void> => this.waitGattSettled(epoch));
+    this.gattQueue = tail.then((): void => {
     }, (): void => {
     });
-    return next;
+    return logical;
+  }
+
+  /**
+   * 等本次 GATT 原生 Promise 真正 settle（成功/失败都算）：
+   * - 原生 settle → 立即放行（nativeSettled 由 withTimeout 记录）；
+   * - cleanup/重连 → queueReset 被 resolve，立即放行（旧 job 的代际校验会直接返回失败，#54）；
+   * - 超过宽限期仍未 settle → 认为链路卡死：cleanup(true)+emitError+onConnectFailed（#54/#55），
+   *   然后按失败放行，避免队列永久阻塞。
+   */
+  private waitGattSettled(epoch: number): Promise<void> {
+    if (epoch !== this.connSeq) {
+      return Promise.resolve();
+    }
+    const settled: Promise<void> = this.nativeSettled;
+    const queueReset: Promise<void> = this.queueReset;
+    return new Promise<void>((resolve: () => void) => {
+      let done: boolean = false;
+      let watchdog: number = -1;
+      const finish = (): void => {
+        if (done) {
+          return;
+        }
+        done = true;
+        if (watchdog !== -1) {
+          clearTimeout(watchdog);
+          watchdog = -1;
+        }
+        resolve();
+      };
+      watchdog = setTimeout((): void => {
+        watchdog = -1;
+        if (!done && epoch === this.connSeq) {
+          const msg: string = 'GATT 操作超时后设备无响应，已断开连接，请检查设备后重试';
+          AppLog.warn('ble', `GATT 原生操作超时后 ${HjBleCentral.GATT_SETTLE_GRACE_MS}ms 仍未结束，断开连接并让本次失败`);
+          this.cleanup(true);
+          this.emitError(msg);
+          this.hooks.onConnectFailed(msg, this.connSeq);
+        }
+        finish();
+      }, HjBleCentral.GATT_SETTLE_GRACE_MS);
+      settled.then((): void => {
+        finish();
+      }, (): void => {
+        finish();
+      });
+      queueReset.then((): void => {
+        finish();
+      });
+    });
   }
 
   /**
    * 给单次 GATT 操作加超时（Promise.race + finally 清理定时器；超时返回 fallback）。
+   * #50：超时只影响给上层的返回值；底层 work 的 settle 信号写入 nativeSettled，
+   * 队列槽位由 waitGattSettled 等它真正结束才放行（不再「超时即放行」）。
    * work 若在超时后才 reject：Promise.race 已挂载拒绝处理，不会产生未处理的拒绝。
    */
   private async withTimeout<T>(work: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+    this.nativeSettled = work.then((): void => {
+    }, (): void => {
+    });
     let timer: number = -1;
     const timeout: Promise<T> = new Promise<T>((resolve: (value: T) => void) => {
       timer = setTimeout((): void => {
@@ -970,7 +1212,9 @@ export class HjBleCentral {
   }
 
   /**
-   * 写特征值（带响应）并返回结果码：0 成功 / -2 超时 / -4 无通道 / -96 GATT 异常。
+   * 写特征值（带响应）并返回结果码：0 成功 / -2 超时 / -4 无通道 /
+   * 其它失败 = BusinessError.code 原值（如 2900099；2900011 已先短延迟重试，仍失败才返回原值），
+   * 缺 code/0 → -96（#50 不再一律折叠成 -96）。
    * 对应 adl.java:142-163/182-205 每块写后等待写响应 poll(5000ms)，超时返回 -2。
    */
   private async writeStrict(char: ble.BLECharacteristic | undefined, bytes: Uint8Array): Promise<number> {
@@ -978,39 +1222,66 @@ export class HjBleCentral {
     if (gatt === undefined || char === undefined) {
       return XyConst.ERR_NO_CHANNEL;
     }
-    return await this.enqueueGatt((): Promise<number> => this.doWriteStrict(gatt, char, bytes));
+    const epoch: number = this.connSeq;
+    return await this.enqueueGatt((): Promise<number> => {
+      if (epoch !== this.connSeq) {
+        return Promise.resolve(XyConst.ERR_NO_CHANNEL);
+      }
+      return this.doWriteStrict(gatt, char, bytes);
+    });
   }
 
   private async doWriteStrict(gatt: ble.GattClientDevice, char: ble.BLECharacteristic,
     bytes: Uint8Array): Promise<number> {
-    try {
-      const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      const target: ble.BLECharacteristic = {
-        serviceUuid: char.serviceUuid,
-        characteristicUuid: char.characteristicUuid,
-        characteristicValue: buffer,
-        descriptors: char.descriptors
-      };
-      const written: Promise<number> =
-        gatt.writeCharacteristicValue(target, ble.GattWriteType.WRITE).then((): number => XyConst.ERR_OK);
-      const rc: number = await this.withTimeout<number>(written, HjBleCentral.GATT_TIMEOUT_MS, XyConst.ERR_TIMEOUT);
-      if (rc === XyConst.ERR_TIMEOUT) {
-        AppLog.warn('xy', `写 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）`);
+    const buffer: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const target: ble.BLECharacteristic = {
+      serviceUuid: char.serviceUuid,
+      characteristicUuid: char.characteristicUuid,
+      characteristicValue: buffer,
+      descriptors: char.descriptors
+    };
+    for (let attempt = 0; attempt <= HjBleCentral.GATT_BUSY_MAX_RETRIES; attempt++) {
+      try {
+        const written: Promise<number> =
+          gatt.writeCharacteristicValue(target, ble.GattWriteType.WRITE).then((): number => XyConst.ERR_OK);
+        const rc: number = await this.withTimeout<number>(written, HjBleCentral.GATT_TIMEOUT_MS, XyConst.ERR_TIMEOUT);
+        if (rc === XyConst.ERR_TIMEOUT) {
+          AppLog.warn('xy', `写 ${char.characteristicUuid} 超时（${HjBleCentral.GATT_TIMEOUT_MS}ms）；` +
+            '队列会等原生请求结束再放行，重试不会与其并发');
+        }
+        return rc;
+      } catch (e) {
+        // #50：保留 BusinessError.code 原值（不再一律 -96）；2900011=operation busy → 短延迟重试
+        const code: number = HjBleCentral.errorCodeOf(e);
+        if (code === HjBleError.OPERATION_BUSY && attempt < HjBleCentral.GATT_BUSY_MAX_RETRIES) {
+          AppLog.warn('xy', `写 ${char.characteristicUuid} 忙（${code}），` +
+            `${HjBleCentral.GATT_BUSY_RETRY_DELAY_MS}ms 后重试（第 ${attempt + 1} 次）`);
+          await this.delay(HjBleCentral.GATT_BUSY_RETRY_DELAY_MS);
+          continue;
+        }
+        AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${code}`, e);
+        return code;
       }
-      return rc;
-    } catch (e) {
-      AppLog.warn('xy', `写 ${char.characteristicUuid} 异常：${(e as BusinessError).code}`, e);
-      return XyConst.ERR_EXCEPTION;
     }
+    return XyConst.ERR_EXCEPTION;
   }
 
   /** 读特征值（串行队列 + 5s 超时；失败/超时返回空数组，调用方按原语义判定） */
   private async readBytes(char: ble.BLECharacteristic | undefined): Promise<Uint8Array> {
     const gatt: ble.GattClientDevice | undefined = this.gatt;
     if (gatt === undefined || char === undefined) {
+      // #53/#75④：早退也必须给错误码，否则会沿用上一次的 -2/-96（或 0 被误当成功空）
+      this.lastReadErrorCode = XyConst.ERR_NO_CHANNEL;
       return new Uint8Array(0);
     }
-    return await this.enqueueGatt((): Promise<Uint8Array> => this.doReadBytes(gatt, char));
+    const epoch: number = this.connSeq;
+    return await this.enqueueGatt((): Promise<Uint8Array> => {
+      if (epoch !== this.connSeq) {
+        this.lastReadErrorCode = XyConst.ERR_NO_CHANNEL;
+        return Promise.resolve(new Uint8Array(0));
+      }
+      return this.doReadBytes(gatt, char);
+    });
   }
 
   private async doReadBytes(gatt: ble.GattClientDevice, char: ble.BLECharacteristic): Promise<Uint8Array> {
@@ -1025,28 +1296,54 @@ export class HjBleCentral {
       this.lastReadErrorCode = XyConst.ERR_OK;
       return new Uint8Array(r.characteristicValue);
     } catch (e) {
-      this.lastReadErrorCode = XyConst.ERR_EXCEPTION;
-      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${(e as BusinessError).code}`, e);
+      // #53：保留真实 BusinessError.code（如 2900099/2900011），不折叠成 -96
+      this.lastReadErrorCode = HjBleCentral.errorCodeOf(e);
+      AppLog.warn('xy', `读 ${char.characteristicUuid} 失败：${this.lastReadErrorCode}`, e);
       return new Uint8Array(0);
     }
   }
 
-  /** 最近一次 GATT 读的错误码（0=成功；-2=超时；-96=异常；由 readBytes 设置，供 UI 区分空数据/读失败） */
+  /**
+   * 取 BusinessError.code 原值（缺失/0 → -96）：保留真实错误码（如 2900099/2900011），
+   * 不再折叠成 -96（#50/#53/#75④）。本层既有码域（0/-1..-4/-96..-99）保持不变。
+   */
+  private static errorCodeOf(e: Object): number {
+    const err: BusinessError = e as BusinessError;
+    const code: number | undefined = err.code;
+    if (code === undefined || code === 0) {
+      return XyConst.ERR_EXCEPTION;
+    }
+    return code;
+  }
+
+  /**
+   * 最近一次 GATT 读的错误码（约定，#53）：
+   * 0 = 读成功（可能读到 0 字节，空是合法结果）；-2 = 超时；-4 = 无通道；
+   * 其它 = BusinessError.code 原值（2900xxx 正数，不折叠）。由 readBytes 设置。
+   */
   private lastReadErrorCode: number = 0;
 
   getLastReadError(): number {
     return this.lastReadErrorCode;
   }
 
-  /** 最近一次回读映射的错误码：0 成功；-1 数据为空/不足；其它沿用 GATT 读错误码 */
+  /**
+   * 最近一次回读映射的错误码（约定，#53）：
+   * 0 = 读成功（含 0..10 字节空数据，对应 abt.java:80 的 ≤10 视作无数据）；
+   * 非 0 = 读失败，值为 GATT 读错误码（-2/-4 或 BusinessError.code 原值）。
+   */
   private lastMapReadError: number = 0;
 
   getLastMapReadError(): number {
     return this.lastMapReadError;
   }
 
-  /** 连接后探测：剩余空间 / 压枪参数 / 通道可用性 */
-  async probeXiaoyao(): Promise<void> {
+  /** 连接后探测：剩余空间 / 压枪参数 / 通道可用性（seq = 连接代际，await 后校验，#54） */
+  async probeXiaoyao(seq?: number): Promise<void> {
+    const epoch: number = seq === undefined ? this.connSeq : seq;
+    if (epoch !== this.connSeq) {
+      return;
+    }
     this.xyStatus = new XyStatus();
     this.xyStatus.available = this.xiaoyaoAvailable();
     if (!this.xyStatus.available) {
@@ -1055,22 +1352,35 @@ export class HjBleCentral {
     }
     AppLog.info('xy', `逍遥模式通道就绪：主通道=${this.xyCfgChar !== undefined} 原始通道=${this.xyRawChar !== undefined}`);
     this.xyStatus.space = await this.readXiaoyaoSpace();
+    if (epoch !== this.connSeq) {
+      return;
+    }
     const recoil: Uint8Array = await this.readXiaoyaoRecoil();
+    if (epoch !== this.connSeq) {
+      return;
+    }
     if (recoil.length >= 4) {
       this.xyStatus.recoilParam = HjFrameBuilder.toHex(recoil);
     }
     if (this.xyRecoilCurChar !== undefined) {
       const cur: Uint8Array = await this.readBytes(this.xyRecoilCurChar);
+      if (epoch !== this.connSeq) {
+        return;
+      }
       if (cur.length > 0) {
         this.xyStatus.recoilCur = cur[0];
       }
+    }
+    if (epoch !== this.connSeq) {
+      return;
     }
     this.hooks.onXiaoyao(this.xyStatus);
   }
 
   /**
    * 写入整份映射（对应 z1/adl.java#a(abw,boolean,long) 与 z1/abt.java#a(abw)）。
-   * 返回 XyConst 结果码：0 成功；-2 超时；-3 超长；-4 无可用通道；-96 异常；-97 非 adl 策略/无写入通道。
+   * 返回 XyConst 结果码：0 成功；-2 超时；-3 超长；-4 无可用通道；-97 非 adl 策略/无写入通道；
+   * GATT 异常保留 BusinessError.code 原值（如 2900099），缺 code/0 才回落 -96（#50/#53）。
    * 说明：本层没有游戏包名，原版 -98（包名为空）不适用、不会返回；-99 由参数校验产生。
    */
   async writeXiaoyaoConfig(blob: Uint8Array, support: Uint8Array): Promise<number> {
@@ -1208,7 +1518,9 @@ export class HjBleCentral {
    * 原版回读路径是 `abt.a(1)`/`abt.a(2)` → `adl.e(1)/e(2)`，只读 `0x2102`/`0x2103`（或降级 `0x2002`/`0x2003`）；
    * `0x2001` 全程只被 `abt.d()`→`adl.d(0)` 写过一次字节 `0`（setAutoMode 用，不是 1/2）。
    * 早期实现「先写 2001 槽位号再读」没有原版依据，真机上写 `2` 后读 `0x2103` 返回 2900099。
-   * 读回不足 MIN_READ_BYTES 视为无效并返回空（原版 `abt.java:80` 以 >10 判定有效）。
+   * 读回不足 MIN_READ_BYTES 返回空数组（原版 `abt.java:80` 以 >10 判定有效）。#53：
+   * 若 GATT 读本身成功（lastReadErrorCode==0），0..10 字节按「空间为空/无数据」的**成功**态处理
+   * （lastMapReadError=0）；只有读失败才置真实错误码（-2/-4/2900xxx）。
    */
   async readXiaoyaoMap(slot: number): Promise<Uint8Array> {
     const empty: Uint8Array = new Uint8Array(0);
@@ -1220,12 +1532,17 @@ export class HjBleCentral {
     this.xyStatus.lastReadHex = HjFrameBuilder.toHex(bytes);
     this.hooks.onXiaoyao(this.xyStatus);
     if (bytes.length < XyConst.MIN_READ_BYTES) {
-      // 区分「读取失败」与「空间为空/数据不足」：0 字节时优先透出 GATT 错误码，否则 -1 表示空/不足
-      this.lastMapReadError = bytes.length === 0
-        ? (this.lastReadErrorCode !== XyConst.ERR_OK ? this.lastReadErrorCode : -1)
-        : -1;
-      AppLog.warn('xy', `回读槽位 ${slot}：仅 ${bytes.length} 字节（错误码 ${this.lastMapReadError}），不足 ` +
-        `${XyConst.MIN_READ_BYTES}，视为无效`);
+      // #53（对齐 abt.java:80 的 length<=10 视作无数据）：
+      // - GATT 读失败（lastReadErrorCode != 0）→ lastMapReadError = 真实错误码（-2/-4/2900xxx）
+      // - GATT 读成功但 0..10 字节 → 视为「空间为空/无数据」的**成功**态：lastMapReadError = 0，返回空
+      const readCode: number = this.lastReadErrorCode;
+      this.lastMapReadError = readCode;
+      if (readCode === XyConst.ERR_OK) {
+        AppLog.info('xy', `回读槽位 ${slot}：读取成功但仅 ${bytes.length} 字节（≤` +
+          `${XyConst.MIN_READ_BYTES - 1}，视为空）`);
+      } else {
+        AppLog.warn('xy', `回读槽位 ${slot} 读取失败（错误码 ${readCode}，${bytes.length} 字节）`);
+      }
       return empty;
     }
     this.lastMapReadError = XyConst.ERR_OK;
@@ -1307,7 +1624,13 @@ export class HjBleCentral {
     if (gatt === undefined || !this.connected) {
       return 0;
     }
-    return await this.enqueueGatt((): Promise<number> => this.doReadRssi(gatt));
+    const epoch: number = this.connSeq;
+    return await this.enqueueGatt((): Promise<number> => {
+      if (epoch !== this.connSeq) {
+        return Promise.resolve(0);
+      }
+      return this.doReadRssi(gatt);
+    });
   }
 
   private async doReadRssi(gatt: ble.GattClientDevice): Promise<number> {
@@ -1316,7 +1639,11 @@ export class HjBleCentral {
       if (rssi === 0) {
         return 0;
       }
-      this.hooks.onRssi(rssi);
+      // #65B：只有值变化才回调 → HjSession 不会每 5s 重建/广播整份 ConnSnapshot
+      if (rssi !== this.lastRssi) {
+        this.lastRssi = rssi;
+        this.hooks.onRssi(rssi);
+      }
       return rssi;
     } catch (e) {
       AppLog.warn('ble', `读取 RSSI 失败：${(e as BusinessError).code}`, e);
@@ -1324,12 +1651,20 @@ export class HjBleCentral {
     }
   }
 
-  private startRssiPolling(): void {
+  /**
+   * 启动 RSSI 轮询（#54）：必须「已连接 + 连接代际匹配 + 应用可见」，
+   * 否则旧初始化续体/断线后不得再 setInterval（否则每 5s 空转读 RSSI）。
+   */
+  private startRssiPolling(seq: number): void {
     this.stopRssiPolling();
-    if (!this.rssiPollingEnabled) {
+    if (!this.rssiPollingEnabled || !this.connected || seq !== this.connSeq) {
       return;
     }
     this.rssiTimer = setInterval((): void => {
+      if (seq !== this.connSeq || !this.connected) {
+        this.stopRssiPolling();
+        return;
+      }
       this.readRssi();
     }, HjBleCentral.RSSI_POLL_MS);
   }
@@ -1354,7 +1689,7 @@ export class HjBleCentral {
       return;
     }
     if (this.connected && this.rssiTimer === -1) {
-      this.startRssiPolling();
+      this.startRssiPolling(this.connSeq);
     }
   }
 
@@ -1453,6 +1788,10 @@ export class HjBleCentral {
 
   /** 发送 V1 0x67 帧（写 0xFF02，带响应；z1/ade.java:38/147-149）。返回是否写入成功 */
   async writeFrame(bytes: Uint8Array): Promise<boolean> {
+    if (!this.connected || this.gatt === undefined) {
+      this.emitError('设备未连接，无法下发命令');
+      return false;
+    }
     const char: ble.BLECharacteristic | undefined = this.v1WriteChar;
     if (char === undefined) {
       this.emitError('未找到 V1 写特征值（0xFF02），无法下发');
@@ -1471,7 +1810,13 @@ export class HjBleCentral {
     if (gatt === undefined || char === undefined) {
       return false;
     }
-    return await this.enqueueGatt((): Promise<boolean> => this.doWriteRaw(gatt, char, bytes, noResponse));
+    const epoch: number = this.connSeq;
+    return await this.enqueueGatt((): Promise<boolean> => {
+      if (epoch !== this.connSeq) {
+        return Promise.resolve(false); // 旧代际不得写新连接的通道（#54）
+      }
+      return this.doWriteRaw(gatt, char, bytes, noResponse);
+    });
   }
 
   private async doWriteRaw(gatt: ble.GattClientDevice, char: ble.BLECharacteristic, bytes: Uint8Array,
@@ -1504,7 +1849,13 @@ export class HjBleCentral {
     if (gatt === undefined || char === undefined) {
       return;
     }
-    await this.enqueueGatt((): Promise<void> => this.doReadChar(gatt, char));
+    const epoch: number = this.connSeq;
+    await this.enqueueGatt((): Promise<void> => {
+      if (epoch !== this.connSeq) {
+        return Promise.resolve(); // 旧代际不得读新连接的特征值（#54）
+      }
+      return this.doReadChar(gatt, char);
+    });
   }
 
   private async doReadChar(gatt: ble.GattClientDevice, char: ble.BLECharacteristic): Promise<void> {
@@ -1528,6 +1879,14 @@ export class HjBleCentral {
    * 返回是否写入成功；成功后按 Android d.java:513-515/608-614 记录当前值到设备画像（供快照显示）。
    */
   async setConnectType(type: number): Promise<boolean> {
+    if (!this.connected || this.gatt === undefined) {
+      this.emitError('设备未连接，无法切换连接方式');
+      return false;
+    }
+    if (this.gen === HjProtoGen.UNKNOWN) {
+      this.emitError('设备尚未初始化完成，无法切换连接方式');
+      return false;
+    }
     let ok: boolean = false;
     if (this.gen === HjProtoGen.V2) {
       if (this.v2ConnTypeChar === undefined) {
@@ -1583,6 +1942,12 @@ export class HjBleCentral {
   async writeCjzcKeymap(slot: number, keys: Array<number>): Promise<void> {
     if (this.gen === HjProtoGen.V2) {
       this.emitError('V2 设备协议内无键位槽写入命令');
+      return;
+    }
+    // #75⑤：源 d.java:702-708 的写入分发同样只走 type 6（King 表）/ type 3（Kmax 表），
+    // 其它型号（-1/4/8 等）源实现什么都不写——不要用 King 表给它们下发。
+    if (this.deviceType !== 3 && this.deviceType !== 6) {
+      this.emitError(`当前型号（type ${this.deviceType}）不支持写入键位槽`);
       return;
     }
     await this.writeFrame(HjFrameBuilder.cjzcWrite(slot, keys, this.parser.isCjzcKingFamily()));
@@ -1649,4 +2014,3 @@ export class HjBleCentral {
     });
   }
 }
-

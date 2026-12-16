@@ -19,6 +19,10 @@ import { HjConnectType } from '../common/HjConst';
 import { EditControl, EditMapping } from '../protocol/EditModel';
 import { EditCodec, EditConst } from '../protocol/EditCodec';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
+import { MACRO_RUN_LOOP, MACRO_RUN_SINGLE, MACRO_TYPE_CLICK, MACRO_TYPE_SLIDE, MacroAction, MacroDef } from '../protocol/MacroModel';
+import { MacroCodec } from '../protocol/MacroCodec';
+import { MacroBindingInfo, MacroStore, MacroWritePlan } from '../protocol/MacroStore';
+import { EditorMacroPanel, EditorMacroPanelCallbacks } from '../view/EditorMacroPanel';
 import { SettingsStore } from '../common/SettingsStore';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -145,6 +149,14 @@ export struct EditorPage {
   /** 上次读取的设备映射（用于对比）。
    * 浮动面板：0=无 1=属性 2=列表 3=存档 */
   @State panelTab: number = 0;
+  /** #82：按键宏面板（独立整屏浮层；与 panelTab 互斥：打开前 panelTab 置 0） */
+  @State macroPanelOpen: boolean = false;
+  /** #82：宏面板当前选中宏 id（0 = 无） */
+  @State macroSelId: number = 0;
+  /** #82：等待物理按键捕获绑定的宏 id（0 = 未捕获） */
+  @State macroBindId: number = 0;
+  /** #82：宏面板提示（绑定结果/校验失败原因） */
+  @State macroNotice: string = '';
   /** 连续点击的全局开关键（原版 getGlobalConfigBean().repeatClickSwitch，0=未设） */
   /** 正在捕获连续点击的「开关键（全局）」 */
   @State repeatCapture: boolean = false;
@@ -232,6 +244,8 @@ export struct EditorPage {
   }
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
+  /** 方向盘四向键捕获的面板内提示（#61）：等待提示 / 冲突拒绝 / 替换说明；面板打开时 status 不可见 */
+  @State dirHint: string = '';
   /** 当前选中的摇杆下标 */
   @State motionSel: number = 0;
   /** 正在捕获摇杆的疾跑锁定键 */
@@ -262,6 +276,8 @@ export struct EditorPage {
   private listener: HjListener = new HjListener();
   /** 顶部工具栏回调绑定（#17 拆分；aboutToAppear 里一次性绑定到本页方法） */
   private toolbarCb: EditorToolbarCallbacks = new EditorToolbarCallbacks();
+  /** #82：宏面板回调绑定（aboutToAppear 里一次性绑定到本页方法） */
+  private macroCb: EditorMacroPanelCallbacks = new EditorMacroPanelCallbacks();
   /** 设置面板动作回调绑定（#17 拆分；aboutToAppear 里一次性绑定到本页方法） */
   private panelHost: EditorConfigPanelHost = new EditorConfigPanelHost();
   // 尺寸取安卓 dimens.xml（DragViewContainer.java:196-201 读取）：
@@ -295,6 +311,9 @@ export struct EditorPage {
   private static readonly REPEAT_FREQ_DEFAULT: number = 5;
   /** 方向切换请求序号（#14：防止异步 getLastWindow 的晚到回调覆盖「已退出页面」的竖屏恢复） */
   private orientationSeq: number = 0;
+  /** 面板飞入落位 / 关闭淡出定时器句柄（#68C）；离页或重排时必须 clear，防止离页后仍改状态 */
+  private flyTimer: number = -1;
+  private closeTimer: number = -1;
 
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -317,6 +336,7 @@ export struct EditorPage {
     this.consumePendingPreset();
     this.bindToolbarCallbacks();
     this.bindPanelHost();
+    this.bindMacroCallbacks();
     // #14（独立验收阻断项）：方向/配置模式/标记必须在**第一个 await 之前**完成。
     // 否则 loadBackground 期间用户返回或退后台时，aboutToDisappear 已发 HID/竖屏，
     // 晚到的异步续体又会把设备切回 CONFIG 并重新锁横屏（键鼠停在配置模式 = 死锁风险）。
@@ -336,8 +356,15 @@ export struct EditorPage {
    * #44：进入页面属于临时切换（persist=false），不覆盖用户持久化偏好（偏好只由设备页显式操作设置）。 */
   private async enterConfigMode(): Promise<void> {
     if (this.snap.connected) {
-      await this.session.setConnectType(HjConnectType.CONFIG, false);
-      AppLog.info('xy', '进入编辑：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
+      const ok: boolean = await this.session.setConnectType(HjConnectType.CONFIG, false);
+      if (ok) {
+        AppLog.info('xy', '进入编辑：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
+      } else {
+        // #74：失败时不能写「成功」日志，且必须让用户看到原因（否则会以为按键失灵）
+        this.status = '切换配置模式失败：键盘可能仍处于 HID 模式，按键可能无法在编辑器内上报；请回首页检查连接后重试';
+        AppLog.warn('xy', '进入编辑：设备切换为配置模式失败（connectType=1），未切换成功');
+        showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
+      }
     }
   }
 
@@ -346,20 +373,57 @@ export struct EditorPage {
    * #44：临时恢复 HID，persist=false，不覆盖用户偏好（否则偏好被改成 HID，重连初始化发 HID）。 */
   private async leaveConfigMode(): Promise<void> {
     if (this.snap.connected) {
-      await this.session.setConnectType(HjConnectType.HID, false);
-      AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
+      const ok: boolean = await this.session.setConnectType(HjConnectType.HID, false);
+      if (ok) {
+        AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
+      } else {
+        this.status = '恢复 HID 模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应';
+        AppLog.warn('xy', '退出编辑：设备恢复 HID(connectType=0) 失败');
+        try {
+          // 离页后上下文可能已失效；toast 失败不应再抛出未处理异常
+          showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
+        } catch (e) {
+          AppLog.warn('ui', '退出编辑：HID 恢复失败提示无法显示', e);
+        }
+      }
+    }
+  }
+
+  /** 清掉面板飞入/关闭定时器（#68C）：离页、重排、重新打开面板前调用，避免晚到回调改状态 */
+  private clearPanelTimers(): void {
+    if (this.flyTimer !== -1) {
+      clearTimeout(this.flyTimer);
+      this.flyTimer = -1;
+    }
+    if (this.closeTimer !== -1) {
+      clearTimeout(this.closeTimer);
+      this.closeTimer = -1;
+    }
+  }
+
+  /** 自动存档（#74）：仅 dirty 且确有内容时落盘；aboutToDisappear 与 NavDestination.onHidden 共用 */
+  private saveAutoIfDirty(): void {
+    if (!this.isDirty()) {
+      return;
+    }
+    if (this.mapping.controls.length === 0 && this.mapping.direction === null &&
+      this.mapping.mouse === null && this.mapping.motions.length === 0) {
+      return;
+    }
+    if (EditStore.saveAuto(this.mapping)) {
+      AppLog.info('ui', '编辑器已写入自动存档');
     }
   }
 
   aboutToDisappear(): void {
-    // #20：隐藏/退出时落一份自动存档（对齐安卓 AutoSaved），异常退出也能恢复；
-    // 只有确有内容且存在未保存修改时才写，避免每次返回都产生垃圾文件。
-    if (this.isDirty() && (this.mapping.controls.length > 0 || this.mapping.direction !== null ||
-      this.mapping.mouse !== null || this.mapping.motions.length > 0)) {
-      if (EditStore.saveAuto(this.mapping)) {
-        AppLog.info('ui', '编辑器已写入自动存档');
-      }
-    }
+    // #20/#74：隐藏/退出时落一份自动存档（对齐安卓 AutoSaved），异常退出也能恢复
+    this.saveAutoIfDirty();
+    // #68C：离页前清掉面板飞入/关闭定时器
+    this.clearPanelTimers();
+    // #68A：释放对齐截图 PixelMap，避免每次导入/离页留下原生内存
+    const oldBg: image.PixelMap | undefined = this.bgPixelMap;
+    this.bgPixelMap = undefined;
+    this.releasePixelMap(oldBg);
     // 成对退订，避免离开页面后仍收到回调
     this.session.removeListener(this.listener);
     // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
@@ -376,7 +440,23 @@ export struct EditorPage {
     this.lockUiOn = false;
     this.dragInProgress = false;
     this.dirCaptureSlot = -1;
+    this.dirHint = '';
     this.panelTab = 0;
+    this.macroPanelOpen = false;
+    this.macroBindId = 0;
+    this.macroNotice = '';
+  }
+
+  /** 释放 PixelMap（#68A）；失败只记录不抛出，替换/清除/离页共用 */
+  private async releasePixelMap(pm: image.PixelMap | undefined): Promise<void> {
+    if (pm === undefined) {
+      return;
+    }
+    try {
+      await pm.release();
+    } catch (e) {
+      AppLog.warn('ui', '释放对齐截图 PixelMap 失败', e);
+    }
   }
 
   /**
@@ -426,22 +506,38 @@ export struct EditorPage {
   /** 从沙箱文件加载背景为 PixelMap；失败则清空状态并记录原因（不静默） */
   private async loadBackground(path: string): Promise<void> {
     if (path.length === 0) {
+      const old: image.PixelMap | undefined = this.bgPixelMap;
       this.bgPixelMap = undefined;
+      await this.releasePixelMap(old);
       return;
     }
     let file: fileIo.File | undefined = undefined;
+    let source: image.ImageSource | undefined = undefined;
     try {
       file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      const source: image.ImageSource = image.createImageSource(file.fd);
-      this.bgPixelMap = await source.createPixelMap();
-      source.release();
+      source = image.createImageSource(file.fd);
+      const next: image.PixelMap = await source.createPixelMap();
+      // #68A：替换前先释放旧 PixelMap，再挂新图
+      const old: image.PixelMap | undefined = this.bgPixelMap;
+      this.bgPixelMap = next;
+      await this.releasePixelMap(old);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
+      const old: image.PixelMap | undefined = this.bgPixelMap;
       this.bgPixelMap = undefined;
+      await this.releasePixelMap(old);
       this.bgPath = '';
       SettingsStore.setEditorBgUri('');
       AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}`, e);
     } finally {
+      // #68A：ImageSource 必须在 finally 释放（createPixelMap 抛异常也不能泄漏）
+      if (source !== undefined) {
+        try {
+          await source.release();
+        } catch (e) {
+          AppLog.warn('ui', '释放截图 ImageSource 失败', e);
+        }
+      }
       if (file !== undefined) {
         try {
           fileIo.closeSync(file);
@@ -600,9 +696,11 @@ export struct EditorPage {
     AppLog.info('ui', `编辑器已导入对齐背景 ${w}×${h}`);
   }
 
-  private clearBackground(): void {
+  private async clearBackground(): Promise<void> {
+    const old: image.PixelMap | undefined = this.bgPixelMap;
     this.bgPath = '';
     this.bgPixelMap = undefined;
+    await this.releasePixelMap(old);
     this.bgOpacity = 1;
     this.bgVisible = true;
     SettingsStore.setEditorBgUri('');
@@ -639,6 +737,21 @@ export struct EditorPage {
         .margin({ top: 33 })
         if (this.panelTab > 0) {
           this.panelOverlay()
+        }
+        // #82：按键宏整屏面板（独立组件；与 panelTab 互斥，打开前 panelTab 置 0）
+        if (this.macroPanelOpen) {
+          EditorMacroPanel({
+            macros: this.macroSnapshot(),
+            bindings: this.macroBindingSnapshot(),
+            selMacroId: this.macroSelId,
+            captureMacroId: this.macroBindId,
+            notice: this.macroNotice,
+            pendingKeyLabel: this.macroPendingLabel(),
+            tick: this.renderTick,
+            callbacks: this.macroCb
+          })
+            .width('100%')
+            .height('100%')
         }
         // 飞行中的按键（面板打开时从画布飞到面板徽标位，「保存」时飞回）；
         // 类型/键名读当前值：面板里切换功能后外观跟着变（安卓 setTheme 同理）
@@ -710,6 +823,11 @@ export struct EditorPage {
     }
     // 与安卓一致：真全屏（原版 setContentView(DragViewContainer)，无标题栏），返回键放在顶部浮动条里
     .hideTitleBar(true)
+    // #74：切后台/被其它页覆盖而隐藏时也自动存档（安卓在视图隐藏时写 AutoSaved），
+    // 避免进程在后头被杀导致未保存修改丢失；仅 dirty 且有内容时写。
+    .onHidden(() => {
+      this.saveAutoIfDirty();
+    })
     .onReady((ctx: NavDestinationContext) => {
       this.pathStack = ctx.pathStack;
     })
@@ -737,6 +855,27 @@ export struct EditorPage {
     // 系统返回键：有未保存修改时二次确认「放弃修改？」。
     // 依据本机 SDK：NavDestination.onBackPressed(callback: () => boolean)，返回 true 拦截默认返回、false 走默认 pop。
     .onBackPressed(() => {
+      // #60：先退面板/浮层这一层，再走 busy/dirty 的退出确认。
+      // #82：宏面板最上层；捕获中先取消捕获，再按返回才关闭面板
+      if (this.macroPanelOpen) {
+        if (this.macroBindId > 0) {
+          this.macroBindId = 0;
+          this.macroNotice = '已取消按键捕获';
+          this.touch();
+          return true;
+        }
+        this.closeMacroPanel();
+        return true;
+      }
+      if (this.panelTab === 4 || this.panelTab === 5) {
+        this.panelTab = 0;
+        this.touch();
+        return true;
+      }
+      if (this.panelTab === 1) {
+        this.closeCfgPanel();
+        return true;
+      }
       // #15：写入/读取键盘期间禁止离开（异步窗口内的退出会让写入结果与页面生命周期错位）
       if (this.busy) {
         this.status = '正在与键盘通信，请稍候再离开';
@@ -762,7 +901,7 @@ export struct EditorPage {
   //   dev_denoter(设备图标) / add_special_key(添加按键) / select_data(切换数据)
   //   / macro_function(按键宏) / more_function(更多) / exit_btn(关闭)
   // 位置：DragViewContainer.java:525-528 —— leftMargin 居中、topMargin=100px
-  // 「添加按键」菜单 = 手柄方向键 / 键鼠方向键；「更多」菜单 = 保存到外设（A 空间） / 恢复默认 / 保存到本地 / 查看包名比例
+  // 「添加按键」菜单 = 手柄方向键 / 键鼠方向键；「更多」菜单 = 保存到外设（A/M 空间）/ 恢复默认 / 保存到本地 / 查看包名比例
 
   /** 绑定顶部工具栏回调（#17 拆分：EditorToolbar 只发事件，业务仍在 EditorPage） */
   private bindToolbarCallbacks(): void {
@@ -787,12 +926,11 @@ export struct EditorPage {
       this.touch();
     };
     cb.onMacro = (): void => {
-      // #4：不再声称「编码器已就绪」；本仓无宏库/宏动作编辑，明确告知不下发宏
-      this.status = '本版不下发按键宏：宏库与宏动作编辑尚未接入，无法录制/写入宏（已有宏映射仍可保存）';
-      showToast(this.getUIContext(), '本版暂不支持按键宏：宏库/宏动作编辑未接入，无法录制或下发宏');
+      // #82：打开按键宏面板（宏库/动作编辑/type23 绑定；保存到外设时写 0x2100）
+      this.openMacroPanel();
     };
-    cb.onSaveExternal = (): void => {
-      this.confirmWrite();
+    cb.onSaveExternal = (slot: number): void => {
+      this.confirmWrite(slot);
     };
     cb.onRestoreDefault = (): void => {
       this.confirmRestoreDefault();
@@ -1000,7 +1138,7 @@ export struct EditorPage {
       return;
     }
     if (kind === 2) {
-      // #15：M 空间只读，仍可读取进编辑器；保存时固定写 A 空间
+      // #80：M 空间可读取进编辑器并保留来源槽位（slot=2）；写回目标由「保存到外设」的 A/M 入口决定
       this.readToEditor(XyConst.SLOT_M);
       this.panelTab = 0;
       return;
@@ -1166,6 +1304,8 @@ export struct EditorPage {
           dirDownName: this.dirDownName(),
           dirLeftName: this.dirLeftName(),
           dirRightName: this.dirRightName(),
+          dirCaptureSlot: this.dirCaptureSlot,
+          dirHint: this.dirHint,
           lockOn: this.lockUiOn || this.selLockRun() > 0,
           lockKeyLabel: this.keyName(this.selLockRun()),
           lockCapture: this.lockCapture,
@@ -1316,35 +1456,6 @@ export struct EditorPage {
         })
       }, (st: EditorMotionState) => st.mid)
 
-      // ---- 子触点 ----
-      // 分身模式（type 8）按原版 DragViewContainer.java:1501-1527：
-      //   每个 point 渲染一个完整按键外观的分身（DragViewKeyDivide 与母键同款），母键隐藏
-      //   （:1525 setVisibility(8)）；分身可拖、点击删除该分身（DOC_OF_KEY_DIVIDE）。
-      // 一键两击（type 10）：主键=按下点，蓝色第二触点=松开点（官方文案「按红区松蓝区」），
-      //   母键不隐藏，两个点都在。
-      // #33/#39：ForEach 只用稳定 uid（SubPointCollector 按底层对象引用分配），key 不再含坐标/renderTick；
-      // 节点见 view/EditorSubPointNode.ets，位置/标签由 syncSubPointStates() 写入 @Observed 字段。
-      ForEach(this.subPointStates, (st: EditorSubPointState) => {
-        EditorSubPointNode({
-          state: st,
-          onTapSubPoint: (uid: string): void => {
-            this.onSubPointTap(uid);
-          },
-          onSubPanStart: (uid: string): void => {
-            this.onSubPointPanStart(uid);
-          },
-          onSubPanUpdate: (uid: string, offsetX: number, offsetY: number): void => {
-            this.onSubPointPanUpdate(uid, offsetX, offsetY);
-          },
-          onSubPanCancel: (uid: string): void => {
-            this.onSubPointPanCancel(uid);
-          },
-          onSubPanEnd: (uid: string): void => {
-            this.onSubPointPanEnd(uid);
-          }
-        })
-      }, (st: EditorSubPointState) => st.uid)
-
       // 视角（DragViewMouse：背景 r_bg + icon_shubiao）
       // #17：单例节点抽到 view/EditorMouseNode.ets（@Observed/@ObjectLink）；是否显示由 mousePresent
       // 控制（原实现 mouse===null 时不渲染），位置由 syncMouseStates() 字段级同步，不依赖 renderTick。
@@ -1394,6 +1505,37 @@ export struct EditorPage {
           }
         })
       }, (st: EditorKeyState) => st.uid)
+
+      // ---- 子触点 ----
+      // #63：本段位于按键 ForEach 之后 → 后渲染在上层；type10 初始蓝点与母键同心时仍可见/可拖。
+      // 分身模式（type 8）按原版 DragViewContainer.java:1501-1527：
+      //   每个 point 渲染一个完整按键外观的分身（DragViewKeyDivide 与母键同款），母键隐藏
+      //   （:1525 setVisibility(8)）；分身可拖、点击删除该分身（DOC_OF_KEY_DIVIDE）。
+      // 一键两击（type 10）：主键=按下点，蓝色第二触点=松开点（官方文案「按红区松蓝区」），
+      //   母键不隐藏，两个点都在。
+      // #33/#39：ForEach 只用稳定 uid（SubPointCollector 按底层对象引用分配），key 不再含坐标/renderTick；
+      // 节点见 view/EditorSubPointNode.ets，位置/标签由 syncSubPointStates() 写入 @Observed 字段。
+      ForEach(this.subPointStates, (st: EditorSubPointState) => {
+        EditorSubPointNode({
+          state: st,
+          onTapSubPoint: (uid: string): void => {
+            this.onSubPointTap(uid);
+          },
+          onSubPanStart: (uid: string): void => {
+            this.onSubPointPanStart(uid);
+          },
+          onSubPanUpdate: (uid: string, offsetX: number, offsetY: number): void => {
+            this.onSubPointPanUpdate(uid, offsetX, offsetY);
+          },
+          onSubPanCancel: (uid: string): void => {
+            this.onSubPointPanCancel(uid);
+          },
+          onSubPanEnd: (uid: string): void => {
+            this.onSubPointPanEnd(uid);
+          }
+        })
+      }, (st: EditorSubPointState) => st.uid)
+
     }
     .width('100%')
     .height('100%')
@@ -1457,6 +1599,11 @@ export struct EditorPage {
       }
     };
     h.onLockCapture = (): void => {
+      // 进入疾跑锁定键捕获：先退出其它等待捕获态，避免同一按键被两个分支争抢
+      this.repeatCapture = false;
+      this.capturing = false;
+      this.dirCaptureSlot = -1;
+      this.dirHint = '';
       this.lockCapture = true;
       this.status = '请按设备按键，作为疾跑锁定触发键';
     };
@@ -1479,12 +1626,21 @@ export struct EditorPage {
     h.onToggleRepeatCapture = (): void => {
       // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
       this.repeatCapture = !this.repeatCapture;
+      if (this.repeatCapture) {
+        // 进入开关键捕获：退出其它捕获态（#61/#62）
+        this.lockCapture = false;
+        this.capturing = false;
+        this.dirCaptureSlot = -1;
+        this.dirHint = '';
+      }
+      this.touch();
       this.status = this.repeatCapture ? '点击键鼠/手柄输入按键' : '';
     };
     h.onResetRepeatSwitch = (): void => {
       // 原版 sbtn_assist_clear（文案 keys_map_btn_reset「恢复默认」）：
       // 把全局开关键清回未设置。写映射对象的 repeatSwitch，编码器读的正是这个字段。
       this.mapping.repeatSwitch = 0;
+      this.mapping.repeatSwitchDevice = -1;
       this.repeatCapture = false;
       this.touch();
     };
@@ -1514,6 +1670,8 @@ export struct EditorPage {
     if (this.flyActive) {
       return;
     }
+    // #68C：重新打开面板前清掉上一轮残留的飞入落位/关闭定时器（避免旧回调改新状态）
+    this.clearPanelTimers();
     const cx: number = this.toVpX(ctrl.x);
     const cy: number = this.toVpY(ctrl.y);
     this.flyFromX = cx;
@@ -1532,13 +1690,18 @@ export struct EditorPage {
       this.flyX = this.badgeCX > 0 ? this.badgeCX : this.canvasW * 0.25 - 27;
       this.flyY = this.badgeCY > 0 ? this.badgeCY : 44;
     });
-    setTimeout(() => {
+    this.flyTimer = setTimeout(() => {
+      this.flyTimer = -1;
       this.flyLanded = true;
     }, 320);
   }
 
   /** 「保存」：按键飞回画布原位（i():337-341）、面板淡出（:343-349） */
   private closeCfgPanel(): void {
+    // 已进入关闭动画：忽略重复调用（连点「保存」/返回键），避免旧定时器覆盖新状态
+    if (this.closeTimer !== -1) {
+      return;
+    }
     // 独立验收中-3：关闭面板时清掉所有「等待按键捕获」状态；否则下一次按键会在面板外
     // 写入 repeatSwitch/lockRun/方向键，或下次打开面板时被残留捕获吞掉。
     this.capturing = false;
@@ -1546,6 +1709,9 @@ export struct EditorPage {
     this.lockCapture = false;
     this.lockUiOn = false;
     this.dirCaptureSlot = -1;
+    this.dirHint = '';
+    // #68C：关闭前清掉飞入落位定时器，避免它晚到把 flyLanded 又置 true
+    this.clearPanelTimers();
     if (this.flyActive) {
       // 浮层重新接管显示（徽标隐藏），从徽标位飞回画布
       this.flyLanded = false;
@@ -1553,7 +1719,8 @@ export struct EditorPage {
         this.flyX = this.flyFromX;
         this.flyY = this.flyFromY;
       });
-      setTimeout(() => {
+      this.closeTimer = setTimeout(() => {
+        this.closeTimer = -1;
         this.flyActive = false;
         this.panelTab = 0;
         // 面板关闭后选中按键恢复显示/缩放（hidden/selected 是 @Observed 字段，需显式同步）
@@ -1614,6 +1781,16 @@ export struct EditorPage {
    * 注意：acj.c(int) 的 3→24 / 8→21 是「type→面板」映射，3/8 不是最终落库的 type，别照它写注释。
    */
   private onCfgItem(key: string): void {
+    // #62：切换功能项时清掉所有「等待按键捕获」状态（连续点击开关键/疾跑锁定键/方向键/重绑定），
+    // 否则旧捕获分支会吞掉下一次按键并改写全局开关键或方向键。
+    if (this.repeatCapture || this.lockCapture || this.capturing || this.dirCaptureSlot >= 0) {
+      this.repeatCapture = false;
+      this.lockCapture = false;
+      this.capturing = false;
+      this.dirCaptureSlot = -1;
+      this.dirHint = '';
+      this.touch();
+    }
     const c: EditControl | null = this.current();
     if (c === null) {
       return;
@@ -1626,13 +1803,14 @@ export struct EditorPage {
     //   23 连续点击 → 7      （DragViewConfigKeyRepeatUtman setType(7)）
     //   24 分身模式 → 8      （DragViewConfigKeyDivideUtman:57 setType(8)）
     //   20 吃鸡视角 → 13     （DragViewConfigKeyLocalMUtman setType(13)）
-    //   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)；本版被门禁拦截，不置 23）
+    //   27 按键宏   → 23     （DragViewConfigKeyRecordMacroUtman2 setType(23)；#82 起通过宏面板绑定后才置 23）
     // acd.java 的主循环直接用 next.getType() 判断（case 1/10/17/20/…），没有归一化步骤，
     // 所以写进设备的必须是右列那套值。
-    // #4 按键宏前置门禁（对齐 DragViewConfigContainer.java:185-201）：必须放在改 type 之前，
-    // 只提示并 return，绝不把 c.type 置为 23（否则本仓无宏库会导致整份映射无法编码/保存）。
+    // #82 按键宏：不再门禁关闭；保留原版固件/数量门禁（DragViewConfigContainer.java:185-201），
+    // 通过后打开宏面板（不立即把 c.type 置 23：等用户把某个宏真正绑定到该键时才改，
+    // 避免出现无 macroId / 无动作的「空壳」type23）。
     if (key === '27') {
-      this.blockMacroItem(c);
+      this.openMacroForControl(c);
       return;
     }
     const types: Array<number> = CFG_ITEM_TYPES;
@@ -1672,29 +1850,352 @@ export struct EditorPage {
     }
   }
 
-  /**
-   * 按键宏功能项拦截（#4）：按原版 DragViewConfigContainer.java:185-201 的顺序检查：
-   *   1) 固件 < 8.2.846 且 acj.k()（Utman 策略 0/3）→ macro_no_support_tips；
-   *   2) 已有 type23 控件 ≥ 5 且当前不是 type23 → macro_key_reach_limit；
-   *   3) 本仓无宏库/宏动作编辑数据 → 明确提示本版不下发宏。
-   * 所有分支都只提示、不改 c.type；已有 type23（回读/预置）保持原样可保存。
-   */
-  private blockMacroItem(c: EditControl): void {
+  // ---------------- #82 按键宏（宏库 / type23 绑定 / 0x2100 下发） ----------------
+
+  /** 按键宏门禁（对齐 DragViewConfigContainer.java:185-201）：空串 = 通过 */
+  private macroGateMessage(c: EditControl): string {
     const utman: boolean = this.mapping.strategyCode === EditorPage.STRATEGY_UTMAN ||
       this.mapping.strategyCode === EditorPage.STRATEGY_UTMAN_COMPAT;
     if (utman && this.isFirmwareBelowMacroMin()) {
-      this.macroBlocked('该功能需要升级固件到 8.2.846 或以上的版本，请先升级固件。');
-      return;
+      return '该功能需要升级固件到 8.2.846 或以上的版本，请先升级固件。';
     }
     if (c.type !== XyOp.TYPE_MACRO_UTMAN && this.countMacroControls() >= EditorPage.MACRO_KEY_LIMIT) {
-      this.macroBlocked('当前宏按键数量已达上限（最多 5 个），无法设置更多宏按键，请删除一些宏按键再设置');
+      return '当前宏按键数量已达上限（最多 5 个），无法设置更多宏按键，请删除一些宏按键再设置';
+    }
+    return '';
+  }
+
+  /** 设置面板「按键宏」入口：通过门禁后打开宏面板（先用宏面板绑定，再改 type=23） */
+  private openMacroForControl(c: EditControl): void {
+    const blocked: string = this.macroGateMessage(c);
+    if (blocked.length > 0) {
+      this.macroBlocked(blocked);
       return;
     }
-    if (c.type === XyOp.TYPE_MACRO_UTMAN) {
-      this.macroBlocked('该按键已是按键宏（来自回读/预置）：本版不编辑宏动作，宏索引原样保留，可继续保存');
+    this.selectedUid = c.uid;
+    if (c.type === XyOp.TYPE_MACRO_UTMAN && c.macroId > 0) {
+      this.macroSelId = c.macroId;
+    }
+    this.openMacroPanel();
+    this.macroNotice = c.type === XyOp.TYPE_MACRO_UTMAN
+      ? '该按键已是按键宏：可重新绑定到其它宏，或点「解绑」改回普通点击'
+      : '请选择/新建一个宏，再点「绑定到当前按键」；也可点「绑定按键」后按一下物理键';
+    this.touch();
+  }
+
+  /** 打开按键宏面板（清掉其它捕获态/设置面板；与 panelTab 互斥） */
+  private openMacroPanel(): void {
+    this.clearPanelTimers();
+    this.macroBindId = 0;
+    this.capturing = false;
+    this.repeatCapture = false;
+    this.lockCapture = false;
+    this.lockUiOn = false;
+    this.dirCaptureSlot = -1;
+    this.dirHint = '';
+    this.flyActive = false;
+    this.flyLanded = false;
+    this.panelTab = 0;
+    if (MacroStore.findMacroIndex(this.mapping.macros, this.macroSelId) < 0) {
+      this.macroSelId = this.mapping.macros.length > 0 ? this.mapping.macros[0].macroId : 0;
+    }
+    this.macroNotice = '';
+    this.macroPanelOpen = true;
+    this.touch();
+  }
+
+  private closeMacroPanel(): void {
+    this.macroPanelOpen = false;
+    this.macroBindId = 0;
+    this.macroNotice = '';
+    this.syncKeyStates();
+    this.touch();
+  }
+
+  /** 父页 build 现算：宏库快照（深拷贝，@Prop 才看得到嵌套字段变化；面板不直接改模型） */
+  private macroSnapshot(): Array<MacroDef> {
+    const tick: number = this.renderTick;
+    return tick >= 0 ? MacroStore.cloneMacros(this.mapping.macros) : [];
+  }
+
+  /** 父页 build 现算：type23 按键绑定展示列表 */
+  private macroBindingSnapshot(): Array<MacroBindingInfo> {
+    const tick: number = this.renderTick;
+    return tick >= 0 ? MacroStore.bindingInfos(this.mapping) : [];
+  }
+
+  /** 「绑定到当前按键」按钮文案：当前选中的画布按键名（空 = 不显示按钮） */
+  private macroPendingLabel(): string {
+    const c: EditControl | null = this.current();
+    if (c === null || c.keyRaw === 0) {
+      return '';
+    }
+    return this.keyName(c.keyRaw);
+  }
+
+  private bindMacroCallbacks(): void {
+    const cb: EditorMacroPanelCallbacks = this.macroCb;
+    cb.onClose = (): void => {
+      this.closeMacroPanel();
+    };
+    cb.onSelectMacro = (macroId: number): void => {
+      this.macroSelId = macroId;
+      this.macroBindId = 0;
+      this.touch();
+    };
+    cb.onAddMacro = (): void => {
+      const m: MacroDef = MacroStore.addMacro(this.mapping.macros);
+      this.macroSelId = m.macroId;
+      this.macroNotice = `已新建「${m.name}」：添加点击/滑动动作并绑定按键后才会下发`;
+      this.touch();
+    };
+    cb.onDeleteMacro = (macroId: number): void => {
+      const idx: number = MacroStore.findMacroIndex(this.mapping.macros, macroId);
+      if (idx < 0) {
+        return;
+      }
+      // 删宏同时把引用它的 type23 按键改回普通点击（否则留下无宏可用的死键）
+      let unbound: number = 0;
+      const cs: Array<EditControl> = this.mapping.controls;
+      for (let i = 0; i < cs.length; i++) {
+        if (cs[i].type === XyOp.TYPE_MACRO_UTMAN && cs[i].macroId === macroId) {
+          cs[i].type = XyOp.TYPE_NORMAL;
+          cs[i].macroId = 0;
+          cs[i].macroValid = false;
+          cs[i].macroIndex = -1;
+          unbound++;
+        }
+      }
+      this.mapping.macros.splice(idx, 1);
+      if (this.macroSelId === macroId) {
+        this.macroSelId = this.mapping.macros.length > 0
+          ? this.mapping.macros[Math.min(idx, this.mapping.macros.length - 1)].macroId : 0;
+      }
+      if (this.macroBindId === macroId) {
+        this.macroBindId = 0;
+      }
+      this.macroNotice = `已删除按键宏` + (unbound > 0 ? `，并把 ${unbound} 个绑定按键改回普通点击` : '');
+      this.touch();
+    };
+    cb.onRenameMacro = (macroId: number, name: string): void => {
+      const m: MacroDef | null = MacroStore.findMacro(this.mapping.macros, macroId);
+      if (m === null) {
+        return;
+      }
+      m.name = name;
+      this.touch();
+    };
+    cb.onRunMode = (macroId: number, mode: number): void => {
+      const m: MacroDef | null = MacroStore.findMacro(this.mapping.macros, macroId);
+      if (m === null) {
+        return;
+      }
+      m.runMode = mode === MACRO_RUN_LOOP ? MACRO_RUN_LOOP : MACRO_RUN_SINGLE;
+      this.touch();
+    };
+    cb.onAddAction = (macroId: number, type: number): void => {
+      const m: MacroDef | null = MacroStore.findMacro(this.mapping.macros, macroId);
+      if (m === null) {
+        return;
+      }
+      m.actions.push(MacroStore.newAction(type));
+      MacroStore.syncBindings(this.mapping);
+      this.macroNotice = type === MACRO_TYPE_SLIDE
+        ? '已添加滑动动作：滑动总时长默认 90ms（MacroKeyBean.java:19），可按需修改'
+        : '已添加点击动作：持续时间默认 15ms（MacroKeyBean.java:18）';
+      this.touch();
+    };
+    cb.onDeleteAction = (macroId: number, index: number): void => {
+      const m: MacroDef | null = MacroStore.findMacro(this.mapping.macros, macroId);
+      if (m === null || index < 0 || index >= m.actions.length) {
+        return;
+      }
+      m.actions.splice(index, 1);
+      MacroStore.syncBindings(this.mapping);
+      this.macroNotice = m.actions.length === 0
+        ? '该宏已无动作：按 acv.java:259 不占槽、不下发'
+        : '已删除动作';
+      this.touch();
+    };
+    cb.onActionNum = (macroId: number, index: number, field: string, value: number): void => {
+      const m: MacroDef | null = MacroStore.findMacro(this.mapping.macros, macroId);
+      if (m === null || index < 0 || index >= m.actions.length) {
+        return;
+      }
+      this.setMacroActionField(m.actions[index], field, value);
+      this.touch();
+    };
+    cb.onBindCapture = (macroId: number): void => {
+      this.macroBindId = macroId;
+      this.macroSelId = macroId;
+      this.capturing = false;
+      this.repeatCapture = false;
+      this.lockCapture = false;
+      this.dirCaptureSlot = -1;
+      this.macroNotice = '请按下要绑定的按键…（只认按下帧；点「绑定按键」可取消）';
+      this.touch();
+    };
+    cb.onCancelCapture = (): void => {
+      this.macroBindId = 0;
+      this.macroNotice = '已取消按键捕获';
+      this.touch();
+    };
+    cb.onBindPending = (macroId: number): void => {
+      this.bindMacroToSelected(macroId);
+    };
+    cb.onUnbind = (uid: string): void => {
+      this.unbindMacroKey(uid);
+    };
+  }
+
+  /** `field` → MacroAction 数值字段（全部 int，不做换算） */
+  private setMacroActionField(a: MacroAction, field: string, value: number): void {
+    if (field === 'x') {
+      a.x = value;
+    } else if (field === 'y') {
+      a.y = value;
+    } else if (field === 'endX') {
+      a.endX = value;
+    } else if (field === 'endY') {
+      a.endY = value;
+    } else if (field === 'delayMs') {
+      a.delayMs = value;
+    } else if (field === 'durationMs') {
+      a.durationMs = value;
+    } else if (field === 'startDurationMs') {
+      a.startDurationMs = value;
+    } else if (field === 'endDurationMs') {
+      a.endDurationMs = value;
+    } else if (field === 'slideDurationMs') {
+      a.slideDurationMs = value;
+    }
+  }
+
+  /** 物理按键捕获分支（只认 action===1 按下帧）：把选中的宏绑定到该键（新增或更新 type23 控件） */
+  private applyMacroBind(code: number): void {
+    const macroId: number = this.macroBindId;
+    this.macroBindId = 0;
+    const m: MacroDef | null = MacroStore.findMacro(this.mapping.macros, macroId);
+    if (m === null) {
+      this.macroNotice = '绑定失败：宏已不存在';
+      this.touch();
       return;
     }
-    this.macroBlocked('本版不下发按键宏：宏库与宏动作编辑尚未接入，无法新增宏按键（已有宏映射仍可保存）');
+    const utman: boolean = this.mapping.strategyCode === EditorPage.STRATEGY_UTMAN ||
+      this.mapping.strategyCode === EditorPage.STRATEGY_UTMAN_COMPAT;
+    if (utman && this.isFirmwareBelowMacroMin()) {
+      this.macroNotice = '绑定失败：该功能需要升级固件到 8.2.846 或以上版本';
+      this.touch();
+      return;
+    }
+    if (XiaoyaoCodec.isMouseKey(code)) {
+      // iOS HJKeyMacroView：「除幽眼以外的外设，按键宏不支持设置成鼠标按键」
+      this.macroNotice = '绑定失败：普通外设不支持将鼠标键绑定为按键宏（iOS HJKeyMacroView）';
+      this.touch();
+      return;
+    }
+    const existing: EditControl | null = this.findByKey(code);
+    if ((existing === null || existing.type !== XyOp.TYPE_MACRO_UTMAN) &&
+      this.countMacroControls() >= EditorPage.MACRO_KEY_LIMIT) {
+      this.macroNotice = '绑定失败：宏按键数量已达上限（最多 5 个，acv.java:262）';
+      this.touch();
+      return;
+    }
+    let target: EditControl;
+    if (existing !== null) {
+      target = existing;
+    } else {
+      target = EditCodec.addControl(this.mapping, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+      target.keyRaw = code;
+      target.label = this.keyName(code);
+    }
+    target.type = XyOp.TYPE_MACRO_UTMAN;
+    target.macroId = macroId;
+    target.macroValid = true;
+    target.macroIndex = -1;
+    this.selectedUid = target.uid;
+    MacroStore.syncBindings(this.mapping);
+    const slot: number = MacroStore.slotOfMacro(this.mapping, macroId);
+    this.macroNotice = slot >= 0
+      ? `已把「${m.name}」绑定到按键「${this.keyName(code)}」（保存到外设后占槽位 ${slot}）`
+      : `已把「${m.name}」绑定到按键「${this.keyName(code)}」，但该宏没有动作：不占槽、不会下发`;
+    this.status = this.macroNotice;
+    this.touch();
+  }
+
+  /** 「绑定到当前按键」：把宏绑定到画布上当前选中的按键（不新键；存在则转换/更新） */
+  private bindMacroToSelected(macroId: number): void {
+    const c: EditControl | null = this.current();
+    if (c === null || c.keyRaw === 0) {
+      this.macroNotice = '请先在画布上选中一个已绑定按键的控件';
+      this.touch();
+      return;
+    }
+    this.macroBindId = macroId;
+    this.applyMacroBind(c.keyRaw);
+  }
+
+  /** 解绑：把 type23 按键改回普通点击（type1，宏绑定清空，不占槽） */
+  private unbindMacroKey(uid: string): void {
+    const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
+    if (c === null || c.type !== XyOp.TYPE_MACRO_UTMAN) {
+      return;
+    }
+    c.type = XyOp.TYPE_NORMAL;
+    c.macroId = 0;
+    c.macroValid = false;
+    c.macroIndex = -1;
+    MacroStore.syncBindings(this.mapping);
+    this.macroNotice = `已解除按键「${this.keyName(c.keyRaw)}」的宏绑定（改回普通点击）`;
+    this.touch();
+  }
+
+  /** 写外设前的校验：EditCodec.validate + 宏相关（MacroStore.validateForWrite） */
+  private writeIssues(m: EditMapping): Array<string> {
+    const issues: Array<string> = EditCodec.validate(m);
+    const more: Array<string> = MacroStore.validateForWrite(m);
+    for (let i = 0; i < more.length; i++) {
+      issues.push(more[i]);
+    }
+    return issues;
+  }
+
+  /**
+   * 映射写入并校验一致后，按 acv.java:255-272 的收集顺序（type23 按键顺序 → 0 起槽位）
+   * 逐个写 0x2100（MacroCodec.encode → HjSession.writeXiaoyaoMacro → HjBleCentral.writeXiaoyaoMacro）。
+   * 没有可下发宏时不写（保持现状）。返回空串 = 成功；否则为失败原因（已 toast/日志）。
+   * 原版 abx 不重试；写 0x2100 失败不改「映射已写成功」的事实，但本轮不刷新干净基线，让用户可重试。
+   */
+  private async writeDeviceMacros(): Promise<string> {
+    const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(this.mapping, this.screenMin());
+    if (plans.length === 0) {
+      return '';
+    }
+    let fail: string = '';
+    for (let i = 0; i < plans.length; i++) {
+      const p: MacroWritePlan = plans[i];
+      if (p.bytes.length === 0 || p.bytes.length > MacroCodec.MAX_BYTES) {
+        const bad: string = `按键宏「${p.macro.name}」编码长度异常（${p.bytes.length} 字节），已停止写 0x2100`;
+        AppLog.warn('xy', bad);
+        showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
+        return bad;
+      }
+      const rc: number = await this.session.writeXiaoyaoMacro(p.bytes, p.slot);
+      if (rc !== 0) {
+        const bad: string = `映射已写入，但按键宏「${p.macro.name}」写入失败` +
+          `（槽位 ${p.slot}，返回码 ${rc}：${XyConst.describeError(rc)}）`;
+        AppLog.warn('xy', bad);
+        showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
+        fail = bad; // 循环外再写 @State（lint: 循环内避免状态写入）
+        break;
+      }
+      AppLog.info('xy', `按键宏「${p.macro.name}」已写入 0x2100 槽位 ${p.slot}（${p.bytes.length} 字节）`);
+    }
+    if (fail.length > 0) {
+      this.status = fail;
+      return fail;
+    }
+    return '';
   }
 
   /**
@@ -1859,48 +2360,143 @@ export struct EditorPage {
 
   /**
    * 开始捕获某个方向键：下一个键盘按键写入对应方向。
-   * 原版 DragViewConfigDorNormalUtman：依次捕获四个键，重复会提示「此键已经被设置为方向X键」。
+   * 原版 DragViewConfigDorNormalUtman：依次捕获四个键；#61：面板内高亮「等待按键…」，再点同一格取消。
    */
   private startDirKeyCapture(slot: number): void {
-    if (this.mapping.direction === null) {
+    if (this.mapping.direction === null || slot < 0 || slot > 3) {
       return;
     }
-    this.dirCaptureSlot = slot;
+    if (this.capturing && this.dirCaptureSlot === slot) {
+      // 再点同一格 = 取消捕获（安卓 setSelected 再点置 -1 的同义交互）
+      this.capturing = false;
+      this.dirCaptureSlot = -1;
+      this.dirHint = '';
+      this.status = '已取消方向键捕获';
+      this.touch();
+      return;
+    }
+    // 进入方向键捕获：退出其它等待捕获，避免一次按键被多个分支消费
+    this.repeatCapture = false;
+    this.lockCapture = false;
     this.capturing = true;
-    this.status = '请按下一个键，作为' + ['方向上键', '方向左键', '方向下键', '方向右键'][slot];
+    this.dirCaptureSlot = slot;
+    this.dirHint = '请按下一个键，作为' + this.dirSlotLabel(slot) + '键';
+    this.status = this.dirHint;
+    this.touch();
   }
 
-  /** 捕获到的键写入方向盘对应方向（drag） */
+  /** 方向槽位显示名：0上 1左 2下 3右 */
+  private dirSlotLabel(slot: number): string {
+    if (slot === 0) {
+      return '方向上';
+    }
+    if (slot === 1) {
+      return '方向左';
+    }
+    if (slot === 2) {
+      return '方向下';
+    }
+    if (slot === 3) {
+      return '方向右';
+    }
+    return '方向';
+  }
+
+  private dirKeyAt(slot: number): number {
+    const d: XyDirection | null = this.mapping.direction;
+    if (d === null) {
+      return 0;
+    }
+    if (slot === 0) {
+      return d.up;
+    }
+    if (slot === 1) {
+      return d.left;
+    }
+    if (slot === 2) {
+      return d.down;
+    }
+    if (slot === 3) {
+      return d.right;
+    }
+    return 0;
+  }
+
+  private setDirKeyAt(slot: number, code: number): void {
+    const d: XyDirection | null = this.mapping.direction;
+    if (d === null) {
+      return;
+    }
+    if (slot === 0) {
+      d.up = code;
+    } else if (slot === 1) {
+      d.left = code;
+    } else if (slot === 2) {
+      d.down = code;
+    } else if (slot === 3) {
+      d.right = code;
+    }
+  }
+
+  /** 该键是否已被某个普通按键控件/全局开关键/摇杆锁定键占用（android adapter/b.a(i)==0 → 拒绝） */
+  private isKeyUsedElsewhere(code: number): boolean {
+    for (let i = 0; i < this.mapping.controls.length; i++) {
+      if (this.mapping.controls[i].keyRaw === code) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.mapping.motions.length; i++) {
+      if (this.mapping.motions[i].lockRun === code) {
+        return true;
+      }
+    }
+    return code === this.mapping.repeatSwitch;
+  }
+
+  /** 捕获到的键写入方向盘对应方向（drag）。#61：同方向键族替换旧槽；walkKey/已用键明确拒绝并给面板内提示 */
   private applyDirKey(code: number): void {
-    if (this.mapping.direction === null) {
+    const slot: number = this.dirCaptureSlot;
+    if (this.mapping.direction === null || slot < 0 || slot > 3) {
       return;
     }
     const d: XyDirection = this.mapping.direction;
-    // 原版：不能与其它方向键/静步键相同（key_setting_desc_as_dor_*）
-    const used: Array<number> = [d.up, d.right, d.down, d.left, d.walkKey];
-    let dup: boolean = false;
-    for (let i = 0; i < used.length; i++) {
-      if (used[i] === code) {
-        dup = true;
+    const target: string = this.dirSlotLabel(slot) + '键';
+    // 同方向键族：安卓 DragViewConfigDorNormalUtman.java:211-218 把旧方向清空（-999）再写入当前方向。
+    // 本仓的方向键未设置用 0 表示（与 buildDirection/UI「未绑定」一致）。
+    let replaced: number = -1;
+    for (let i = 0; i < 4; i++) {
+      if (i !== slot && this.dirKeyAt(i) === code) {
+        replaced = i;
       }
     }
-    if (dup) {
-      this.status = '此键已经被设置为其它方向键，请重新设置';
+    if (code === d.walkKey && code !== 0) {
+      // key_setting_desc_as_dor_walk
+      this.dirHint = '此键已被设为静步触发键，不能同时作为' + target + '，请重新设置';
+      this.status = this.dirHint;
       return;
     }
-    if (this.dirCaptureSlot === 0) {
-      d.up = code;
-    } else if (this.dirCaptureSlot === 1) {
-      d.left = code;
-    } else if (this.dirCaptureSlot === 2) {
-      d.down = code;
-    } else if (this.dirCaptureSlot === 3) {
-      d.right = code;
+    if (this.isKeyUsedElsewhere(code)) {
+      // key_setting_desc_as_view / 全局键冲突：明确拒绝，不再静默保持捕获
+      this.dirHint = '此键已被其它按键或全局功能使用，不能作为' + target + '，请重新设置';
+      this.status = this.dirHint;
+      return;
     }
+    if (replaced >= 0) {
+      this.setDirKeyAt(replaced, 0);
+      this.setDirKeyAt(slot, code);
+      this.capturing = false;
+      this.dirCaptureSlot = -1;
+      this.touch();
+      this.dirHint = '此键原为' + this.dirSlotLabel(replaced) + '键，已替换为' + target + '：' + this.keyName(code);
+      this.status = this.dirHint;
+      return;
+    }
+    this.setDirKeyAt(slot, code);
     this.capturing = false;
     this.dirCaptureSlot = -1;
     this.touch();
-    this.status = '已设置：' + this.keyName(code);
+    this.dirHint = '已设置' + target + '：' + this.keyName(code);
+    this.status = this.dirHint;
   }
 
   /** 写入 KeyBean.upmouse（DragViewConfigKeyNormalUtman.java:139-143 / DoubleClickUtman:156-160） */
@@ -2620,6 +3216,22 @@ export struct EditorPage {
       // 按下态影响按键节点 opacity（@Observed 字段），同步给视图状态
       this.syncKeyStates();
     }
+    // #82：宏面板打开时只处理「等物理按键绑定宏」的捕获（只认按下帧）；其它输入一律隔离
+    if (this.macroBindId > 0) {
+      if (ev.kind === HjEventKind.KEY && ev.action === 1) {
+        this.applyMacroBind(ev.code);
+      }
+      return;
+    }
+    if (this.macroPanelOpen) {
+      return;
+    }
+    // #60：切换数据(4)/保存到本地(5)等浮层打开时隔离物理输入：不新增/不选中/不改映射/不关浮层。
+    // 面板（1）内的捕获分支由后面各自的门禁处理；这里放行 0（无浮层）与 1（设置面板）。
+    // 放在按下态跟踪之后：浮层打开期间仍能正确清除松手状态，避免按键高亮卡住。
+    if (this.panelTab !== 0 && this.panelTab !== 1) {
+      return;
+    }
     if (ev.kind === HjEventKind.JOYSTICK) {
       // #14：只在无浮层（panelTab===0）时自动新建摇杆；切换数据/保存浮层打开时不误添控件。
       // 130 帧左右摇杆各发一路（motionId 1=左 2=右）；V2/HY 摇杆帧恒为左摇杆（motionId=1）。
@@ -2641,7 +3253,7 @@ export struct EditorPage {
     // 连续点击的「开关键（全局）」捕获：写入映射对象的 repeatSwitch（原版 a(int,int) :146-156 → setRepeatClickSwitch）。
     // 必须排在「重绑定当前键」之前，否则会被当成给当前按键换键。
     // 仅在设置面板打开时生效（关闭面板已清标记，这里再加一道 panelTab 门禁，防残留标志吞键）。
-    if (this.repeatCapture && this.panelTab === 1) {
+    if (this.repeatCapture && this.panelTab === 1 && this.currentType() === XyOp.TYPE_AUTO_CLICK) {
       if (ev.action !== 1) {
         return;
       }
@@ -2655,17 +3267,20 @@ export struct EditorPage {
         return;
       }
       this.mapping.repeatSwitch = ev.code;
+      // #52A：重新捕获开关键后清掉回读的设备字节回显，编码器才会按新 repeatSwitch 查表
+      this.mapping.repeatSwitchDevice = -1;
       this.touch();
       this.status = '已设置开关键：' + this.keyName(ev.code);
       return;
     }
     // 捕获分支统一只认「按下帧」（ev.action === 1），防止松手抬起帧误绑定（#14）
-    if (this.panelTab === 1 && this.capturing && this.dirCaptureSlot >= 0 && ev.action === 1) {
+    if (this.panelTab === 1 && this.capturing && this.dirCaptureSlot >= 0 &&
+      this.isDirectionSelected() && ev.action === 1) {
       this.applyDirKey(ev.code);
       return;
     }
     // 摇杆的疾跑锁定键捕获（同样只认按下帧，且仅设置面板打开时生效）
-    if (this.lockCapture && this.panelTab === 1 && ev.action === 1) {
+    if (this.lockCapture && this.panelTab === 1 && this.isMotionSelected() && ev.action === 1) {
       this.setMotionLockRun(ev.code);
       this.lockCapture = false;
       this.status = '已设置疾跑锁定键：' + this.keyName(ev.code);
@@ -2943,7 +3558,24 @@ export struct EditorPage {
         this.status = '记录数为 0 但指令流非空，未载入';
         return;
       }
-      // 备份到本机（十六进制，写前可回滚）
+      // #52B：解码失败通道必须先消费——未知 opcode / 尾随字节说明这份包无法完整还原，
+      // 不能静默载入成成功（否则用户再保存就会用残缺映射覆盖设备原内容）。
+      const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
+      if (cfg.decodeError.length > 0 || cfg.unknownOps.length > 0) {
+        const reasons: Array<string> = [];
+        if (cfg.unknownOps.length > 0) {
+          reasons.push(`含 ${cfg.unknownOps.length} 个未识别 opcode`);
+        }
+        if (cfg.decodeError.length > 0) {
+          reasons.push(cfg.decodeError);
+        }
+        const detail: string = reasons.join('；');
+        this.status = (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间数据无法完整解析，未载入：' + detail;
+        showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
+        AppLog.warn('xy', `读取槽位 ${slot} 拒绝载入：${detail}（${bytes.length} 字节）`);
+        return;
+      }
+      // 备份到本机（十六进制，写前可回滚）；仅在解析通过后覆盖备份
       let hex: string = '';
       for (let i = 0; i < bytes.length; i++) {
         const h: string = bytes[i].toString(16).toUpperCase();
@@ -2952,11 +3584,15 @@ export struct EditorPage {
       SettingsStore.setXyBackup(slot, hex);
       // 解码进编辑器。screenMin 用当前设备短边（与写入路径同一口径；
       // 用旧 mapping 的默认短边会让半径还原偏小 ≈15%，读→写往返持续漂移——复核抓到的真 bug）
-      const cfg: XyConfig = XiaoyaoCodec.decode(bytes);
+      // #82：宏库是应用侧数据（Android touchdata/<pkg>/macro/macro_touch.d），不随设备映射回读清空；
+      // 回读的 type23 只带槽位索引（[136][key][idx]），先保留旧库，再尝试按槽位顺序重新关联 macroId。
+      const prevMacros: Array<MacroDef> = this.mapping.macros;
       this.mapping = EditCodec.fromXy(cfg, this.screenMin());
-      // #15：编辑器产物固定写 A 空间（设备仅 0x2102 可写）；M 空间来源只记在 loadedFrom，
-      // 任何路径都不把 slot 写成 2（读 M 后保存会写入 A 并覆盖 A，confirmWrite 已注明）。
-      this.mapping.slot = XyConst.SLOT_A;
+      this.mapping.macros = prevMacros;
+      const relinked: number = MacroStore.relinkReadback(this.mapping);
+      // #80：保留 A/M 来源槽位（A=1 / M=2）；写回目标槽由「保存到外设」入口决定，
+      // 不再在读取时强制归一 A（否则读 M 再保存会悄悄写到 A）。
+      this.mapping.slot = slot;
       this.selectedUid = '';
       this.panelTab = 0;
       // 读取替换后刷新未保存基线（#15）
@@ -2968,7 +3604,7 @@ export struct EditorPage {
       const gName: string = SettingsStore.getGameName(cfg.gameId);
       this.status = '已读取' + (slot === XyConst.SLOT_A ? 'A' : 'M') + '空间：' + cfg.keys.length + ' 个控件' +
         (cfg.direction !== null ? ' + 方向盘' : '') + '，游戏：' + (gName.length > 0 ? gName : '其他') +
-        '，已备份到手机';
+        '，已备份到手机' + (relinked > 0 ? `；已按槽位关联回宏库 ${relinked} 个按键宏` : '');
       AppLog.info('xy', `读取槽位 ${slot} 进编辑器成功 ${bytes.length} 字节`);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
@@ -2987,8 +3623,10 @@ export struct EditorPage {
       return;
     }
     this.mapping = m;
-    // 旧存档可能带 slot=2；编辑器只写 A，载入后统一归一为 A（#15，保证任何路径不会把 slot 写成 2）
-    this.mapping.slot = XyConst.SLOT_A;
+    // #80：保留存档里的来源槽位（A=1 / M=2）；非法值才回退 A，写回目标由保存入口决定
+    if (this.mapping.slot !== XyConst.SLOT_A && this.mapping.slot !== XyConst.SLOT_M) {
+      this.mapping.slot = XyConst.SLOT_A;
+    }
     // #40：本地存档可能来自别的屏幕短边，载入后统一到当前屏幕
     this.mapping.screenMin = this.screenMin();
     this.loadedFrom = name;
@@ -2999,22 +3637,24 @@ export struct EditorPage {
     this.status = `已加载存档：${name}（${EditCodec.summary(m)}）`;
   }
 
-  /**
-   * 「保存到外设」确认（#15）：设备只有 A 空间（0x2102）写入通道，M 空间仅支持读取，
-   * 因此删除「保存到 M 空间」入口并收敛为 A 空间确认；任何路径都不会设置 slot=2。
-   */
   /** 写入前置条件（Issue #26）：未连接/逍遥通道未就绪时先给出具体原因，而不是等设备返回 -2 */
   private writeBlockedReason(): string {
     if (!this.snap.connected) {
       return '未连接键盘，请先回首页连接';
     }
     if (!this.snap.xyAvailable) {
-      return '该设备未就绪或未探测到逍遥模式通道，无法写入 A 空间';
+      return '该设备未就绪或未探测到逍遥模式通道，无法写入键盘';
     }
     return '';
   }
 
-  private confirmWrite(): void {
+  /**
+   * 「保存到外设」确认（#80）：A/M 两个入口共用 0x2102 写入通道，仅包头 header[3]（cfg.slot）不同；
+   * A=1 为默认入口（不传参即 A），M=2 会明确提示覆盖 M 空间且不影响 A 空间。
+   */
+  private confirmWrite(slot: number = XyConst.SLOT_A): void {
+    const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
+    const spaceName: string = target === XyConst.SLOT_M ? 'M' : 'A';
     // #15：写入进行中禁止再次弹确认/重入
     if (this.busy) {
       this.status = '正在与键盘通信，请稍候';
@@ -3027,21 +3667,26 @@ export struct EditorPage {
       return;
     }
     // 与 doWrite 用同一份「已同步当前设备画像」的副本校验：如连接 Tmax(type=4) 时能提示鼠标段会被丢弃
-    const issues: Array<string> = EditCodec.validate(this.syncDeviceProfile());
+    const profiled: EditMapping = this.syncDeviceProfile();
+    profiled.slot = target;
+    const issues: Array<string> = this.writeIssues(profiled);
     if (issues.length > 0) {
       this.status = `无法写入：${issues[0]}`;
       return;
     }
     try {
       this.getUIContext().showAlertDialog({
-        title: '保存到键盘（A 空间）',
-        message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 A 空间，` +
-          `会覆盖 A 空间里原来的内容。设备仅支持写入 A 空间，M 空间仅支持读取。继续吗？`,
+        title: `保存到键盘（${spaceName} 空间）`,
+        message: target === XyConst.SLOT_M
+          ? `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 M 空间，` +
+            '会覆盖 M 空间里原来的内容（A 空间不受影响）。继续吗？'
+          : `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的 A 空间，` +
+            '会覆盖 A 空间里原来的内容。继续吗？',
         primaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
-            this.doWrite(false);
+            this.doWrite(false, target);
           }
         },
         secondaryButton: {
@@ -3055,21 +3700,27 @@ export struct EditorPage {
     }
   }
 
-  private async doWrite(closeAfter: boolean = false): Promise<void> {
+  private async doWrite(closeAfter: boolean = false, slot: number = XyConst.SLOT_A): Promise<void> {
     if (this.busy) {
       return;
     }
+    // #82：把宏库数组整理成当前槽位顺序（不改字节）；设备回读只有槽位索引，归序后 relinkReadback 才能反查 macroId
+    MacroStore.normalizeLibraryOrder(this.mapping);
+    const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
+    const spaceName: string = target === XyConst.SLOT_M ? 'M' : 'A';
     // #15（独立验收严重项）：记录「本次要写入的内容」指纹；写入期间即使发生编辑，
     // 成功后也只把这一份指纹记为干净基线，不会把未写入的新编辑误标为已保存。
     const writeFp: string = this.mappingFingerprint();
     this.busy = true;
-    this.status = '正在保存到键盘…';
+    this.status = `正在保存到键盘 ${spaceName} 空间…`;
     try {
       // #5：写入前把当前连接设备的真实画像（deviceType/firmware/strategyCode）写到 clone 上再编码，
       // 不改 this.mapping（不污染 #15 未保存指纹；写失败也不会留下脏画像）。
       const profiled: EditMapping = this.syncDeviceProfile();
+      // #80：写包槽位由入口决定（A=1 / M=2），包头 header[3] 由 encode 按 cfg.slot 写入
+      profiled.slot = target;
       // 确认弹窗打开期间设备画像可能变化：编码前用同一份画像副本再校验一次（独立验收低-5）。
-      const issues: Array<string> = EditCodec.validate(profiled);
+      const issues: Array<string> = this.writeIssues(profiled);
       if (issues.length > 0) {
         this.status = `无法写入：${issues[0]}`;
         this.busy = false;
@@ -3085,8 +3736,8 @@ export struct EditorPage {
       AppLog.info('xy', `写入画像：deviceType=${profiled.deviceType} firmware=${profiled.firmwareMajor}.` +
         `${profiled.firmwareMinor}.${profiled.firmwareGit} strategyCode=${profiled.strategyCode}`);
       const cfg: XyConfig = EditCodec.toXy(profiled, this.screenMin());
-      // #15：写包槽位恒为 A（acv.java:114 恒传 1；设备只有 0x2102 可写），任何路径不会把 slot 写成 2
-      cfg.slot = XyConst.SLOT_A;
+      // #80：对齐 acv.java:276-281——A/M 写通道恒 0x2102，只有 slot 写进包头第 4 字节
+      cfg.slot = target;
       cfg.gameId = this.gameId;
       const blob: Uint8Array = XiaoyaoCodec.encode(cfg, this.screenMin());
       if (XiaoyaoCodec.lastEncodeTruncated) {
@@ -3108,23 +3759,32 @@ export struct EditorPage {
       if (space >= 0 && space < blob.length) {
         AppLog.warn('xy', `剩余空间 ${space} < ${blob.length}，仍按原版直接写入，由设备判定是否足够`);
       }
-      // 备份目标恒为 A 空间（向 0x2102 写入前回读 A）
-      const before: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
+      // 备份目标空间（写入哪个空间就读/备份哪个空间，避免覆盖前丢失原内容）
+      const before: Uint8Array = await this.session.readDeviceMap(target);
       let backupNote: string = '';
       if (before.length > 0) {
-        SettingsStore.setXyBackup(XyConst.SLOT_A, this.bytesToHex(before));
-        AppLog.info('xy', `编辑器写入前已备份 A 空间（${before.length} 字节）`);
+        SettingsStore.setXyBackup(target, this.bytesToHex(before));
+        AppLog.info('xy', `编辑器写入前已备份 ${spaceName} 空间（${before.length} 字节）`);
       } else {
         const readErr: number = this.session.getLastMapReadError();
         if (readErr !== 0) {
-          // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
-          this.status = `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`;
-          AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
-          this.busy = false;
-          return;
+          if (target === XyConst.SLOT_M) {
+            // #80 真机实测：K3 上读 M 空间（0x2103）返回 2900099（读不到/未初始化），
+            // 但原版安卓写 M 前并不读备份、直接经 0x2102 + header[3]=2 下发（acv.java:276-281）。
+            // M 首次写入只能在没有备份的情况下进行——明确告知而不是悄悄跳过备份；A 空间不受影响。
+            backupNote = `；写前读不到 M 空间（错误码 ${readErr}），未能备份 M 原内容（A 空间不受影响）`;
+            AppLog.warn('xy', `编辑器写前读取 M 空间失败（${readErr}），按原版继续写入 M（无备份）`);
+          } else {
+            // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
+            this.status = `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`;
+            AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
+            this.busy = false;
+            return;
+          }
+        } else {
+          backupNote = `；写前 ${spaceName} 空间为空（读取成功，按首次写入处理）`;
+          AppLog.info('xy', `编辑器写入前 ${spaceName} 空间为空（读取成功）`);
         }
-        backupNote = '；写前 A 空间为空（读取成功，按首次写入处理）';
-        AppLog.info('xy', '编辑器写入前 A 空间为空（读取成功）');
       }
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
       const rcText: string = XyConst.describeError(rc);
@@ -3134,11 +3794,20 @@ export struct EditorPage {
         this.busy = false;
         return;
       }
-      // 写后回读比对（A 空间）
-      const after: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
+      // 写后回读比对（目标空间）
+      const after: Uint8Array = await this.session.readDeviceMap(target);
       let diff: number = 0;
       const fwNote: string = fwUnknown ? '；固件版本未知，按最新固件拼包' : '';
       if (after.length === 0) {
+        const rbErr: number = this.session.getLastMapReadError();
+        if (rbErr !== 0 && target === XyConst.SLOT_M) {
+          // #80：M 空间写后回读同样可能 2900099；写返回 0 但无法校验 → 如实告知，不刷新 clean 基线
+          this.status = `已向 M 空间下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效` +
+            backupNote + fwNote;
+          AppLog.warn('xy', `编辑器 M 空间写后回读失败（${rbErr}），无法校验`);
+          this.busy = false;
+          return;
+        }
         this.status = `写入${rcText}，但读回来是空的（可能没真的写进去）` + backupNote + fwNote;
       } else {
         const n: number = Math.min(after.length, blob.length);
@@ -3153,18 +3822,33 @@ export struct EditorPage {
         }
         diff += Math.abs(after.length - blob.length);
         this.status = (diff === 0
-          ? `写入${rcText}并校验一致（${blob.length} 字节）✅`
-          : `写入完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`) + backupNote + fwNote;
+          ? `写入${spaceName} 空间${rcText}并校验一致（${blob.length} 字节）✅`
+          : `写入 ${spaceName} 空间完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`) +
+          backupNote + fwNote;
         if (diff === 0) {
+          // #82：映射写成功并校验一致后，按 acv.java:255-272 的收集顺序逐个写 0x2100。
+          // 没有可下发宏（无绑定/无动作）时 plans 为空 → 一个都不写，保持现状。
+          const macroFail: string = await this.writeDeviceMacros();
+          if (macroFail.length > 0) {
+            // 映射已写成功但宏没写完：不刷新 clean 基线（让用户可重试），不能假装成功
+            this.status = macroFail + backupNote + fwNote;
+            this.busy = false;
+            return;
+          }
+          const macroCount: number = MacroStore.collectDeviceMacros(profiled).length;
+          if (macroCount > 0) {
+            this.status = `写入${spaceName} 空间${rcText}并校验一致（${blob.length} 字节）✅` +
+              `；按键宏 ${macroCount} 个已写入 0x2100` + backupNote + fwNote;
+          }
           // 写入校验一致：用**写入前捕获的指纹**刷新干净基线（#15），而非当前 mapping；
           // 若写入期间仍有编辑，当前 mapping 与 writeFp 不同，仍保持 dirty。
           this.cleanFingerprint = writeFp;
           // A 空间内容已与当前（写入时）内容一致，切换数据列表里的「当前」来源随之更新
-          this.loadedFrom = 'A空间';
+          this.loadedFrom = spaceName === 'M' ? 'M空间' : 'A空间';
           EditStore.clearAuto();
           if (closeAfter) {
             // #20：保存并关闭——写入成功才 pop；失败路径已经留在页内并显示原因
-            this.status = '已保存到键盘，正在关闭…';
+            this.status = `已保存到键盘 ${spaceName} 空间，正在关闭…`;
             this.busy = false;
             this.doPop();
             return;
@@ -3174,7 +3858,7 @@ export struct EditorPage {
           this.showSaveSuccessGuide();
         }
       }
-      AppLog.info('xy', `编辑器写入 A 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
+      AppLog.info('xy', `编辑器写入 ${spaceName} 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
     } catch (e) {
       if (XiaoyaoCodec.lastEncodeTruncated) {
         // 编码溢出：XiaoyaoCodec.encode 现在与 Java 一致地抛错并置 lastEncodeTruncated
@@ -3386,7 +4070,10 @@ export struct EditorPage {
     }
     const apply = (): void => {
       this.mapping = m;
-      this.mapping.slot = XyConst.SLOT_A;
+      // #80：保留自动存档里的来源槽位；非法值才回退 A
+      if (this.mapping.slot !== XyConst.SLOT_A && this.mapping.slot !== XyConst.SLOT_M) {
+        this.mapping.slot = XyConst.SLOT_A;
+      }
       this.mapping.screenMin = this.screenMin();
       this.selectedUid = '';
       this.panelTab = 0;

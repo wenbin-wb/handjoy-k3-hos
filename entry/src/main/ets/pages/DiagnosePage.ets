@@ -37,6 +37,8 @@ export struct DiagnosePage {
   /** #34：自检延后到首帧之后执行，并显示 loading，避免进页面卡首帧 */
   @State selfTestLoading: boolean = true;
   private selfTestTimer: number = -1;
+  /** 页面是否仍在前台：异步自检结束后据此丢弃过期结果（#73） */
+  private isActive: boolean = false;
   @State exportPath: string = '';
 
   private session: HjSession = HjSession.get();
@@ -46,6 +48,7 @@ export struct DiagnosePage {
   };
 
   aboutToAppear(): void {
+    this.isActive = true;
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.logs = AppLog.snapshot().reverse();
     AppLog.subscribe(this.logCb);
@@ -53,12 +56,12 @@ export struct DiagnosePage {
     this.selfTestLoading = true;
     this.selfTestTimer = setTimeout(() => {
       this.selfTestTimer = -1;
-      this.runAll();
-      this.selfTestLoading = false;
+      this.startSelfTest(false);
     }, 50);
   }
 
   aboutToDisappear(): void {
+    this.isActive = false;
     AppLog.unsubscribe(this.logCb);
     if (this.selfTestTimer !== -1) {
       clearTimeout(this.selfTestTimer);
@@ -81,23 +84,50 @@ export struct DiagnosePage {
     }, 250);
   }
 
-  private runAll(): void {
+  /**
+   * 统一的自检入口（首进页 + 「重新运行自检」都走这里，避免 #73 的重跑漏掉异步项）。
+   * await runLibrarySelfTest 后 presetItems 才会包含内置预置资源项（45 项而非 34 项）。
+   */
+  private startSelfTest(showDoneToast: boolean): void {
+    this.selfTestLoading = true;
+    this.runAll().then((): void => {
+      if (!this.isActive) {
+        return;
+      }
+      this.selfTestLoading = false;
+      if (showDoneToast) {
+        showToast(this.getUIContext(),
+          `自检完成：协议 ${this.report.passed}/${this.report.total}，预置 ${this.presetItems.filter((i: PresetTestItem) => i.pass).length}/${this.presetItems.length}`,
+          AppConst.TOAST_DEFAULT_MS);
+      }
+    }).catch((e: Object): void => {
+      AppLog.warn('biz', '自检运行失败', e);
+      if (this.isActive) {
+        this.selfTestLoading = false;
+      }
+    });
+  }
+
+  private async runAll(): Promise<void> {
     const type: number = this.session.snapshot().capability.type;
     this.report = HjSelfTest.run(type);
     this.presetItems = runPresetSelfTest();
-    this.runLibrarySelfTest();
     this.xyItems = runXiaoyaoSelfTest();
     this.bridgeItems = runXyBridgeTest();
     this.macroItems = runMacroSelfTest();
     this.editItems = runEditSelfTest();
+    await this.runLibrarySelfTest();
   }
 
-  /** 异步补充「内置预置资源可读性」自检 */
+  /** 异步补充「内置预置资源可读性」自检（isActive 守卫：离页后不写已销毁组件的状态） */
   private async runLibrarySelfTest(): Promise<void> {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const rm: resourceManager.ResourceManager = ctx.resourceManager;
       const items: Array<PresetTestItem> = await runPresetLibrarySelfTest(rm);
+      if (!this.isActive) {
+        return;
+      }
       this.presetItems = this.presetItems.concat(items);
     } catch (e) {
       AppLog.warn('biz', '预置资源自检失败', e);
@@ -141,8 +171,7 @@ export struct DiagnosePage {
             desc: `${this.report.total} 项断言`,
             primary: true,
             onTap: (): void => {
-              this.runAll();
-              showToast(this.getUIContext(), `自检完成：${this.report.passed}/${this.report.total}`);
+              this.startSelfTest(true);
             }
           })
             .layoutWeight(1)
@@ -356,26 +385,35 @@ export struct DiagnosePage {
         Row({ space: 10 }) {
           Text(this.onlyError ? '只看错误' : '全部日志')
             .fontSize(11)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               this.onlyError = !this.onlyError;
             })
+            .accessibilityText(this.onlyError ? '日志筛选：只看错误，点击显示全部' : '日志筛选：全部日志，点击只看错误')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
           Blank()
           Text('复制')
             .fontSize(11)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 8, right: 8 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               this.copyLogs();
             })
+            .accessibilityText('复制诊断日志到剪贴板（已脱敏）')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
           Text('导出文件')
             .fontSize(11)
-            .fontColor($r('app.color.brand'))
+            .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .onClick(() => {
               this.exportLogFile();
             })
-            .accessibilityText('把诊断日志导出为文件，可用 hdc 取走')
+            .accessibilityText('把诊断日志导出为文件，可用 hdc 取走（已脱敏）')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
           Text('清空')
             .fontSize(11)
             .fontColor($r('app.color.text_secondary'))
@@ -385,8 +423,15 @@ export struct DiagnosePage {
               AppLog.clear();
               this.logs = [];
             })
+            .accessibilityText('清空诊断日志')
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
         }
         .width('100%')
+
+        Text(`原始帧日志：${AppLog.isVerbose() ? '开启（专业模式）' : '关闭（仅专业模式记录）'}；日志已脱敏后展示/导出`)
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
 
         if (this.exportPath.length > 0) {
           Text(`已导出：${this.exportPath}`)
@@ -459,26 +504,52 @@ export struct DiagnosePage {
     return $r('app.color.text_tertiary');
   }
 
-  /** 导出日志到应用沙箱（可用 hdc file recv 取走） */
-  private exportLogFile(): void {
+  /**
+   * 把日志写入应用沙箱并返回路径（可用 hdc file recv 取走）。
+   * #68：mkdir 只按「目录不存在」分支创建（accessSync 判断，不再吞掉所有 mkdir 异常）；
+   * openSync 后 writeSync 在 try 中、closeSync 在 finally 中，写失败也保证 fd 关闭。
+   */
+  private writeLogFile(): string {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const dir: string = `${ctx.filesDir}/logs`;
+      let dirExists: boolean = false;
       try {
-        fileIo.mkdirSync(dir, true);
+        dirExists = fileIo.accessSync(dir);
       } catch (e) {
-        // 目录已存在
+        // 目录不存在时 accessSync 可能抛 13900002（No such file or directory）：按「不存在」处理
+        dirExists = false;
+      }
+      if (!dirExists) {
+        fileIo.mkdirSync(dir, true);
       }
       const name: string = `hj-diag-${Date.now()}.log`;
       const path: string = `${dir}/${name}`;
-      const f = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
-      fileIo.writeSync(f.fd, AppLog.exportText());
-      fileIo.closeSync(f);
+      const f: fileIo.File = fileIo.openSync(path,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(f.fd, AppLog.exportText());
+      } finally {
+        fileIo.closeSync(f);
+      }
+      return path;
+    } catch (e) {
+      // 只透传给 exportLogFile：由那里统一 AppLog.error + 用户提示（避免重复记两条）
+      throw e as Error;
+    }
+  }
+
+  /** 导出日志到应用沙箱（可用 hdc file recv 取走） */
+  private exportLogFile(): void {
+    try {
+      const path: string = this.writeLogFile();
       this.exportPath = path;
       showToast(this.getUIContext(), '已导出日志文件');
       AppLog.info('biz', `诊断日志已导出：${path}`);
     } catch (e) {
-      showToast(this.getUIContext(), `导出失败：${(e as BusinessError).code}`);
+      const err: BusinessError = e as BusinessError;
+      AppLog.error('biz', `导出日志文件失败：${err.code} ${err.message}`, e);
+      showToast(this.getUIContext(), `导出失败：${err.code}`);
     }
   }
 
@@ -489,6 +560,7 @@ export struct DiagnosePage {
       showToast(this.getUIContext(), '日志已复制到剪贴板');
     } catch (e) {
       const err: BusinessError = e as BusinessError;
+      AppLog.error('ui', `复制日志失败：${err.code} ${err.message}`, e);
       showToast(this.getUIContext(), `复制失败：${err.code}`);
     }
   }

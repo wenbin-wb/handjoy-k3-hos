@@ -15,8 +15,8 @@
 | 能力 | 状态 | 依据 |
 |---|---|---|
 | 扫描并发现设备 | ✅ 真机通过 | 原扫描必报 401，修复后可见 40+ 台设备 |
-| 连接 K3 | ✅ 真机通过 | `conn/已连接：HJ K3       F82 协议=V2 型号=K3` |
-| 设备信息识别 | ✅ 真机通过（**界面截图待补**） | 固件 8.5 / IC 17 / 序列号 3110106900220581，由 hilog 原始字节手算核对 |
+| 连接 K3 | ✅ 真机通过 | `conn/已连接：HJ K3       F** 协议=V2 型号=K3` |
+| 设备信息识别 | ✅ 真机通过（**界面截图待补**） | 固件 8.5 / IC 17 / 序列号 3110***0581，由 hilog 原始字节手算核对 |
 | 逍遥模式通道探测 | ✅ 真机通过 | 主通道 + 原始通道均存在 |
 | 回读 A 空间 | ✅ 真机通过 | 225 字节，包头自洽，22 个映射控件 |
 | 回读 M 空间 | ❌ 未通过 | 返回 `2900099`，0 字节；已改为直接读（§4.5），**待复测** |
@@ -35,20 +35,20 @@
 | 机型 | HUAWEI Pura 80 Pro+（LMR-AL10） | `hdc shell param get const.product.name` |
 | 系统 | HarmonyOS 7.0.0.111（OpenHarmony-7.0.0.111） | `param get const.product.software.version` |
 | API | 26 | `param get const.ohos.apiversion`、App 内「系统 API 26」 |
-| 序列号 | `4YN0225529016147` | `devecocli device list` |
+| 序列号 | `4YN0***6147` | `devecocli device list` |
 | 屏幕 | 1276 × 2848 | `hidumper -s RenderService -a screen` |
 
 ### 1.2 键盘（被验证设备）
 
 | 项 | 实测值 | 证据 |
 |---|---|---|
-| 广播名 | `HJ K3       F82`（含 7 个空格与后缀 F82） | `hilog`：`ble/已配对设备：5E:D6:43:22:0D:1B 名称="HJ K3       F82"` |
-| 设备地址 | `5E:D6:43:22:0D:1B` | 同上（未申请 `GET_BLUETOOTH_PEERS_MAC` 时为虚拟地址，见 SDK `@ohos.bluetooth.connection.d.ts` 中 `getPairedDevices` 的 `@permission` 说明） |
-| 协议代际 | **V2（0xFFF0）** | `hilog`：`conn/已连接：HJ K3       F82 协议=V2 型号=K3` |
+| 广播名 | `HJ K3       F**`（含 7 个空格与后缀 F82） | `hilog`：`ble/已配对设备：5E:D6:43:**:**:**:** 名称="HJ K3       F**"` |
+| 设备地址 | `5E:D6:43:**:**:**:**` | 同上（未申请 `GET_BLUETOOTH_PEERS_MAC` 时为虚拟地址，见 SDK `@ohos.bluetooth.connection.d.ts` 中 `getPairedDevices` 的 `@permission` 说明） |
+| 协议代际 | **V2（0xFFF0）** | `hilog`：`conn/已连接：HJ K3       F** 协议=V2 型号=K3` |
 | 型号 | K3 | 界面「设备型号 K3」 |
 | 固件版本 | **8.5** | 界面；由 `FFF5[3].FFF5[2]` 解析 |
 | 芯片型号 | **17** | 界面；由 `FFF5[5]` = 0x11 解析 |
-| 序列号 | **3110106900220581** | 界面；由 `FFFC` 16 字节逐字节 `%x` 拼接 |
+| 序列号 | **3110***0581** | 界面；由 `FFFC` 16 字节逐字节 `%x` 拼接 |
 | 固件镜像 | **B** | 界面；由 `FFF5[4]` = 0x42 解析 |
 | 连接参数 | 12 / 3 / 100 | 界面；由 `FFF9` 解析 |
 | 信号强度 | -37 ～ -54 dBm | 多次连接读数 |
@@ -64,10 +64,10 @@
 
 ### 2.1 操作
 
-1. 安装：`devecocli run --device 4YN0225529016147` → `App installed successfully`
+1. 安装：`devecocli run --device 4YN0***6147` → `App installed successfully`
 2. 首启隐私声明 → 点「同意并继续」
 3. 系统权限弹窗「允许"键鼠助手"发现和连接附近的设备？」→ 点「允许」
-4. 首页「扫描设备」→ 列表出现 `HJ K3       F82` → 点「连接」
+4. 首页「扫描设备」→ 列表出现 `HJ K3       F**` → 点「连接」
 
 ### 2.2 权限结果（硬证据）
 
@@ -88,10 +88,10 @@ $ hdc shell bm dump -n com.zhiwan.handjoykit
 ### 2.3 连接日志（hilog 原文）
 
 ```
-12-13 01:09:36.546 I A03201/com.zhiwan.handjoykit/HandJoyKit: conn/正在连接 HJ K3       F82…
+12-13 01:09:36.546 I A03201/com.zhiwan.handjoykit/HandJoyKit: conn/正在连接 HJ K3       F**…
 12-13 01:09:36.559 I A03201/com.zhiwan.handjoykit/HandJoyKit: conn/连接中…
 12-13 01:09:36.568 I A03201/com.zhiwan.handjoykit/HandJoyKit: conn/已连接，正在发现服务…
-12-13 01:09:39.100 I A03201/com.zhiwan.handjoykit/HandJoyKit: conn/已连接：HJ K3       F82 协议=V2 型号=K3
+12-13 01:09:39.100 I A03201/com.zhiwan.handjoykit/HandJoyKit: conn/已连接：HJ K3       F** 协议=V2 型号=K3
 ```
 
 ### 2.4 设备返回的原始字节（GATT 读，hilog 原文）
@@ -110,7 +110,7 @@ gatt/RAW FFF7 01
 | 固件版本 | `FFF5` = `00 01 05 08 42 11 …` | `agi.java`：`value[3].value[2]` | `08`.`05` = 8.5 | **8.5** ✅ |
 | 固件镜像 | 同上 `[4]` = `0x42` | `agi.java`：65/66 → A/B | B | **B** ✅ |
 | 芯片型号 | 同上 `[5]` = `0x11` | `agi.java`：`value[5]` | 17 | **17** ✅ |
-| 序列号 | `FFFC` = `03 01 01 00 01 00 06 09 00 00 02 02 00 05 08 01` | `agg.java` → `zq.b(bytes,false)`：逐字节 `%x` 不补零 | `3` `1` `1` `0` `1` `0` `6` `9` `0` `0` `2` `2` `0` `5` `8` `1` | **3110106900220581** ✅ |
+| 序列号 | `FFFC` = `03 01 01 00 01 00 06 09 00 00 02 02 00 05 08 01` | `agg.java` → `zq.b(bytes,false)`：逐字节 `%x` 不补零 | `3` `1` `1` `0` `1` `0` `6` `9` `0` `0` `2` `2` `0` `5` `8` `1` | **3110***0581** ✅ |
 | 连接参数 | `FFF9` = `0C 00 / 0C 00 / 03 00 / 64 00` | `aga`：interval[0..1] latency[4..5] timeout[6..7] | 12 / 3 / 100 | **12 / 3 / 100** ✅ |
 
 截图：`docs/shots/realdevice/17-device-plain.png`
@@ -307,20 +307,20 @@ hilog: xy/回读槽位 2：仅 0 字节，不足 11，视为无效
 
 **修复**：新增 `listPairedHjDevices()`，用鸿蒙对应能力 `connection.getPairedDevices()` + `connection.getRemoteDeviceName()`，把已配对的 HandJoy 设备并入列表。
 
-**验证**：`hilog`：`ble/已合并已配对设备 1 台，当前列表 1 台`，界面出现 `HJ K3       F82`。
+**验证**：`hilog`：`ble/已合并已配对设备 1 台，当前列表 1 台`，界面出现 `HJ K3       F**`。
 
 ### 6.4 型号名识别失败（阻断级：找到了却认不出）
 
-**现象**：已配对列表里明明有 `HJ K3       F82`，合并却是 **0 台**。
+**现象**：已配对列表里明明有 `HJ K3       F**`，合并却是 **0 台**。
 
 **根因**：`HjDeviceName.matchType()` 只对**设备名**去空格，**没对表里的前缀去空格**：
-- 设备名 `"HJ K3       F82"` → 去空格 → `"HJK3F82"`
+- 设备名 `"HJ K3       F**"` → 去空格 → `"HJK3F82"`
 - 表项前缀 `'HJ K3'`（含空格）→ `"HJK3F82".startsWith("HJ K3")` = **false**
 
 原版 `a.java:112-114` 是**两边都去空格**再比较，移植时漏了一半。因真机名必带后缀与多余空格，该缺陷在真机上必然触发。
 
 **修复**：抽出 `normalize()` 对两侧统一归一化；`labelOf()` 同步修正。
-**验证**：断言 `型号匹配：真机名 "HJ K3       F82" → 6`、`型号显示名 → K3`，真机通过。
+**验证**：断言 `型号匹配：真机名 "HJ K3       F**" → 6`、`型号显示名 → K3`，真机通过。
 
 ### 6.5 固件版本与序列号永远「未知」（功能缺失）
 
@@ -329,7 +329,7 @@ hilog: xy/回读槽位 2：仅 0 字节，不足 11，视为无效
 **根因**：V2 的 `0xFFF5`（固件）与 `0xFFFC`（序列号）是**裸字节**，原版分别有专用解析器 `agi.java` / `agg.java`；本实现**没有任何解析分支**，把它们当成 V1 的 `0x67` 帧送进解码器，帧头不匹配被直接丢弃。
 
 **修复**：按原版新增 `parseV2Firmware()` 与 `parseV2Serial()`，并在 `handleCharacteristicChange` 中分流。
-**验证**：固件 8.5、IC 17、镜像 B、序列号 3110106900220581，与 §2.5 手算一致。
+**验证**：固件 8.5、IC 17、镜像 B、序列号 3110***0581，与 §2.5 手算一致。
 
 ### 6.6 连接后读得太快（时序与原版不符）
 
@@ -406,6 +406,13 @@ V2 Tmax/Xmax 系（adk/adn）只订阅 `0xFFF2`（`adn.java:48-51`、`adk.java:5
 **双向验证**：关闭 → 技术项全部消失；开启 → 全部出现（截图 `18-settings-dev-off.png` / `19-settings-dev-on.png`）。
 
 ### 7.3 M 空间写入：**已禁用**（不是「实验性保留」）
+
+> **⚠ 第四轮更正（#80，2026-12-16 真机实测）**：本节「M 写入已禁用/仅 A 可写」结论**作废**。
+> 漏看了 `abw.a(int)`：`0x2102` 写入包的第 4 字节 `header[3]` 就是槽位（A=1 / M=2，`acc:20`），
+> 安卓 `DragViewContainer.b()`（M）与 `c()`（A）都走 `0x2102`（`acv.java:276-281`），`0x2103` 仅用于读。
+> K3 真机实测：用 `0x2102` + `header[3]=2` 写入 M 返回 0；随后读 M（`0x2103`）225 字节 **diff 0**；
+> 写后读 A 225 字节与写前**逐字节一致**（A 未被覆写）；写前读 M 返回 2900099，写后即可读。
+> 现已恢复「保存到外设（A 空间 / M 空间）」两个入口，写前备份/回读按目标空间；A 行为不变。详见 `docs/22-fourth-round-report.md` §#80。
 
 > **重要更正**：初版写「保留 M 写入并标注实验性」。独立复核发现该选择会产生**破坏性后果**，
 > 已改为**禁用**。原错误表述保留于此以追溯。
@@ -550,7 +557,7 @@ hdc file recv /data/app/el2/100/base/com.zhiwan.handjoykit/haps/entry/preference
 | `08-device-page.png` | 修复**前**的设备页（固件「未知」、序列号「-」） | ✅ 有效（对照用，证明 6.5 缺陷真实存在） |
 
 **待补拍（设备复连后）**：
-1. 设备详情页实拍（需同时看到 固件 8.5 / 芯片 17 / 序列号 3110106900220581）
+1. 设备详情页实拍（需同时看到 固件 8.5 / 芯片 17 / 序列号 3110***0581）
 2. ~~诊断页自检卡片副标题实拍（协议 42 项「全部通过」+ 其余五项）~~ → **2026-12-13 已补**：
    `77-selftest-summary.png`（模拟器，协议自检「全部通过 / 42 项断言」表头可见；真机自检与模拟器同代码同数据，
    真机复连时可再实拍替换）
@@ -597,7 +604,7 @@ hdc file recv /data/app/el2/100/base/com.zhiwan.handjoykit/haps/entry/preference
 - 扫描 401 的根因判断与修复方向（SDK + 官方文档双重支持）
 - 已配对设备发现（`f.java:219-231`、`h.java:49-53`、`ConnectQuestionActivity.java:436-448`）
 - 型号两边归一化（`a.java:108-119`）
-- V2 固件/序列号解析（`agi.java` / `agg.java` / `zq.java:50-53`，复核者独立手算 8.5 / B / 17 / 3110106900220581 全部一致）
+- V2 固件/序列号解析（`agi.java` / `agg.java` / `zq.java:50-53`，复核者独立手算 8.5 / B / 17 / 3110***0581 全部一致）
 - 连接时序 1400ms / 1000ms 数值出处
 - 门禁数字（复核者独立复跑：BUILD SUCCESSFUL 无 ArkTS 告警、lint Errors 0 / Warnings 11、自检调用 42 处 = 26 + 16）
 - 225 字节取证真实（包头自洽、与 preferences 落盘内容逐字符一致）

@@ -2,7 +2,7 @@
 
 > 本仓库是「HandJoy K3 键鼠 → 鸿蒙端工具」的完整工程与文档。
 > 目标：在一台**能连真机**的电脑上继续完成「逍遥模式写入」的真机验证与编辑器开发。
-> 最后更新：2026-12-15（第一轮 #1–#17 已合并 main 并完成 K3 真机回归；第二轮 #18–#40 已关闭 35/40，剩余 #17/#33/#39 架构拆分与 #13/#36 总览，见 [docs/18-second-round-report.md](docs/18-second-round-report.md)）
+> 最后更新：2026-12-16（第四轮 #49–#78 修复中；第一/二/三轮已修复并真机回归；第二轮报告的数字与声明已按 #77 在 [docs/18](docs/18-second-round-report.md) 文末「第四轮勘误」订正；第四轮清单位于 Lead 的 docs/22）
 
 ---
 
@@ -46,7 +46,7 @@ devecocli build
 devecocli run --device <真机序列号>     # devecocli device list 查看
 ```
 
-> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）；本地签名材料可参考 `build-profile.local.json5.example`（示例不含真实口令）。
+> 仓库里的 `build-profile.json5` 已**移除 signingConfigs**（本机签名路径/口令不入库）；本地签名材料可参考 `build-profile.local.json5.example`（示例不含真实口令）；**只能**把其中 `app.signingConfigs` 合并进 `build-profile.json5`，`build-profile.local.json5` 不会被仓库/构建自动读取。
 > 若 `devecocli build` 报签名相关错误，先执行上面第 2 步。
 >
 > 生成签名后该文件会被本地修改。想让 `git status` 保持干净，可执行：
@@ -197,12 +197,13 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 
 ## 6. 接下来该做什么（建议顺序）
 
-> **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（协议 100、逍遥 80、预置桥接 54、
+> **2026-12-15 修复轮**：GitHub Issues `#1`–`#17` 已按安卓一手源码修复/收口，新增回归自检（当时 协议 100、逍遥 80、预置桥接 54、
 > 宏 55、编辑器 62、预置 33）与 225B 回读夹具逐字节回归；`devecocli build` 成功、`check lint` 0 error、`check arkts` 0 error。
+> **2026-12-16 第四轮（#49–#78）**：自检现为 协议 102 / 逍遥 90 / 桥接 54 / 宏 79 / 编辑 87 / 预置 34（诊断页预置 34+11=45）；`check lint` 0 error / 10 warning；`check arkts` 0 error / 58 文件 / 21 warning（权限提示）；本轮明细见 Lead 的 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
 > **本轮没有真机/模拟器**——以下真机项仍须按原顺序验证。逐项说明见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md)。
 > 关键待真机回归：V1 写通道/通知、V2 按型号通知（K3 仅 FFF3，Tmax/Xmax 仅 FFF2）、写入超时与重试、K3 压枪写入、
 > 退后台切 HID/回前台恢复 CONFIG、编辑器 dirty（返回/切换数据确认）、截图透明度与比例提示、保存成功引导的「去设备测试」往返。
-> 宏：**本版仍不下发宏**（无宏库/宏动作编辑），已在前端明示并拦截新建 type23；已有宏映射可原样保存（回读 `macroIndex` 写回）。
+> 宏：**第四轮 #82 已实现最小可用宏编辑**（宏库随 mapping 存储、动作编辑/绑定 type23、保存映射后按 acv 顺序写 0x2100，真机写成功）；终止键/runMode 不进字节。M 空间写入真机已验证（#80，见 docs/22）。
 
 > 真机验证已完成 P0-1～P0-3（详见 [docs/12-realdevice-verification.md](docs/12-realdevice-verification.md)）。
 > **写入类操作一项都还没执行**，A 空间备份已就绪（225 字节）。
@@ -213,7 +214,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 | P0 | 查清 M 空间读不到的原因 | 返回 `2900099`；先用安卓原版确认 M 是否有内容，再决定是否排查读法 |
 | P0 | 真机复测编辑器（键盘事件生成按键） | 真机已验证「进入编辑切配置模式、按键帧到达 App、4 键生成 4 控件」；外观与面板后续重写过，需真机复走一遍（模拟器已全量验证） |
 | P0 | 真机回归本轮改动 | V1/V2 通道与通知、5s 超时/重试、压枪门禁、退后台/回前台 CONFIG、编辑器 dirty 与保存引导、截图比例弹窗；清单见 docs/17 §5 |
-| P1 | 宏编辑器 UI | 编码器（55 项自检）与写通道（`writeXiaoyaoMacro`）已就绪，缺动作编辑界面；**本版明确不下发宏**，按键宏面板有门禁说明（安卓原版依赖宏文件+云端，见 docs/13 §11.5） |
+| P1 | 宏编辑器 UI | 第四轮 #82 已实现最小可用：宏面板/宏库/绑定/0x2100 下发（自检 79 项）；设备端实际生效与全局 macro_touch.d 导入导出待补（docs/22 §4） |
 | P1 | 键位槽写入回执 | 源实现 CMD152 有回包（`z1/aey.java`，`payload[1]`=槽位）；现在已解析为 `CJZC_SET_ACK`，设备页显示槽位写入回执（真机待验） |
 | P0 | M 空间读取复测 | 读法已修（直接读）且 A 空间真机验证通过（22 控件载入编辑器）；M 空间待下次连真机复测 |
 | P2 | 写入前空间检查 | 0x2006 已按 SINT16 解析（2 字节）；原版从不主动读空间，真机值仍可能为 -1，写入失败以返回码为准 |
@@ -234,7 +235,7 @@ Issue #1–#17 静态对齐修复轮（构建/自检通过，真机未复测）�
 - ArkUI 大坑（已两次踩到，**写面板必看**）：`@Builder` 参数按值传递，状态变化后不刷新；
   需要刷新的必须用 `@Component + @Prop`（见 `view/EditorWidgets.ets` 的 SegBtn/DirKeyCell 与 `view/Widgets.ets` 注释）。
   面板读嵌套对象字段的方法必须手动读 `renderTick` 建依赖，否则不重算。
-- 2026-12-15 修复轮后 lint warning 8 条（`Widgets` 5、`EditorWidgets` 2、`PageContainer` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）。
+- 2026-12-16 第四轮后 lint warning 9 条（`Widgets` 5、`EditorWidgets` 2、`EditorToolbar` 1、`PageContainer` 1，均为 `@Component + @Prop`/插槽必需，注释已说明）；`check arkts` 0 error / 21 条权限声明 warning。
 
 ---
 ## 7. 代码地图（改代码从这里进）
@@ -272,8 +273,8 @@ entry/src/main/ets/
 
 > **以下 1～5 项已在 2026-12-13 真机取得，见 [docs/12](docs/12-realdevice-verification.md)；6 项待取。**
 
-1. ~~设备信息~~ → 已取得：HUAWEI Pura 80 Pro+ / HarmonyOS 7.0.0.111 / API 26；键盘 `HJ K3       F82`，
-   固件 **8.5**、IC **17**、序列号 **3110106900220581**、镜像 B、K3 不上报电量
+1. ~~设备信息~~ → 已取得：HUAWEI Pura 80 Pro+ / HarmonyOS 7.0.0.111 / API 26；键盘 `HJ K3       F**`，
+   固件 **8.5**、IC **17**、序列号 **3110***0581**、镜像 B、K3 不上报电量
 2. ~~协议代际~~ → 已取得：**V2（0xFFF0）**
 3. ~~逍遥通道~~ → 已取得：主通道 + 原始通道均存在；压枪档 0、参数 `00 00 00 00`；
    **剩余空间原版从不读取**（非故障）

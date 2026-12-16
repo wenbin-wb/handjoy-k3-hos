@@ -8,7 +8,9 @@
  * 现在由 SubPointCollector 维护「底层对象引用 → 稳定 uid」：
  * - 分身点：Map<XyPoint, uid>。`removeSubPointByState`/`setPointCount`/`initDividePoints` 都只 slice/concat
  *   并保留剩余 XyPoint 对象引用，所以删除中间分身时其它分身的 uid 不变（ForEach 不重建）。
- * - 蓝色松开点：Map<EditControl, uid>（每个控件最多一个，endX>0 才存在）。控件对象引用在编辑期不变。
+ * - 蓝色松开点：Map<EditControl, uid>（每个控件最多一个；type10 恒有，含 endX=0 的最左缘位置）。
+ *   注意不能再用 `endX>0` 判存在：设计坐标 x=0 是合法位置（#63）；-101 哨兵只出现在非 type10。
+ *   控件对象引用在编辑期不变。
  * - 载入/预置/回读会整体替换 mapping（新 XyPoint/新 EditControl），重算时分配新 uid 并重建节点，语义正确；
  *   已不存在的触点会在下一次 collect 时从 Map 中剔除，不会无限增长。
  * 注意：每次 collect 仍返回新的 SubPoint 描述对象（供父页同步到 @Observed 状态），但 `uid` 对同一底层
@@ -79,7 +81,7 @@ export class SubPointCollector {
           nextPointIds.set(p, uid);
           out.push(new SubPoint(uid, c.uid, false, j, p.x, p.y));
         }
-      } else if (c.type === 10 && c.endX > 0) {
+      } else if (c.type === 10 && c.endX >= 0) {
         let uid: string | undefined = this.endIds.get(c);
         if (uid === undefined) {
           uid = this.nextUid();

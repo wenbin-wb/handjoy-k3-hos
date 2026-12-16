@@ -290,8 +290,10 @@ export class HjProtocolParser {
   private prevHyBits: number = 0;
   private padDown: boolean = false;
   private deviceType: number = -1;
-  /** CJZC 使用哪套 page/code 表：King 系（K3/King1）为 true，Kmax 为 false */
-  private cjzcKingFamily: boolean = true;
+  /** CJZC 使用哪套 page/code 表：type 6（King）为 true，type 3（Kmax）为 false */
+  private cjzcKingFamily: boolean = false;
+  /** 是否产出 CJZC 事件：源 aex.java:23-28 只对 deviceType 6/3 分发，其它型号不产生事件（#75⑤） */
+  private cjzcDispatch: boolean = false;
   private prevV2KeyBits: number = 0;
   private prevTmaxKeyBits: number = 0;
   private tmaxPadDown: boolean = false;
@@ -321,8 +323,10 @@ export class HjProtocolParser {
 
   setDeviceType(type: number): void {
     this.deviceType = type;
-    // 源实现：type 6 用 i.a 表（King），type 3 用 i.b 表（Kmax）
-    this.cjzcKingFamily = type !== 3;
+    // 源实现（z1/aex.java:23-28）：type 6 → i.a 表（King）；type 3 → i.b 表（Kmax）；
+    // 其它型号（含 -1 未识别、4、8 等）根本不是这两张表，源实现不产出 CJZC 事件（三态，不再「非 3 即 King」）。
+    this.cjzcKingFamily = type === 6;
+    this.cjzcDispatch = type === 6 || type === 3;
   }
 
   reset(): void {
@@ -993,6 +997,9 @@ export class HjProtocolParser {
 
   /** CMD 151：槽位号 + 7 对 (page, code)（源 z1/aex.java） */
   private parseCjzc(p: Uint8Array, out: Array<HjInputEvent>): void {
+    if (!this.cjzcDispatch) {
+      return; // #75⑤：源 aex.java:23-28 只对 deviceType 6/3 分发，其它型号不产生事件
+    }
     if (p.length < 4) {
       return;
     }

@@ -548,6 +548,16 @@ export class XiaoyaoCodec {
       internalCode === 37 || internalCode === 38;
   }
 
+  /**
+   * 是否走 `acd.java:69` 的**鼠标键分支**：等价于 `acd.b(int) != 0`（25/26/34..38）。
+   * 与 `isMouseKey` 的区别：27 在 `k.b(int)` 里是鼠标键，但 `acd.b(int)` 对 27 返回 0，
+   * 所以 27 实际走**键盘分支**（`acd.java:155-224`，`k.a(27)=3`）。
+   * 校验层用它判定一个控件到底进哪个分支（#51）。
+   */
+  static isMouseBranchKey(internalCode: number): boolean {
+    return XiaoyaoCodec.mouseButtonIndex(internalCode) !== 0;
+  }
+
   /** 设计坐标 → 设备坐标（`BaseBean.devicePointTransform`，`BaseBean.java:52-57`）：[3240-y, x] */
   static devicePoint(x: number, y: number): Array<number> {
     const out: Array<number> = [XY_HEIGHT_PRECISION - y, x];
@@ -1186,6 +1196,10 @@ export class XiaoyaoCodec {
     }
     rd.skip(1);
     const d: XyDirection = new XyDirection();
+    // #49：`XyDirection.walkOn` 的类默认值是 1（`DirectionBean` 构造器默认 1 只适用于新建对象）。
+    // 解码必须从「流里没有静步尾」这一事实出发：先置 0，命中可选尾才置 1。
+    // 否则 walkOn=0 的包读回后变 1，写回时会凭空多出 [84][walkKey][82] 3 字节并把记录数 +1。
+    d.walkOn = 0;
     d.up = XiaoyaoCodec.keyFromDevice(rd.u8());
     d.right = XiaoyaoCodec.keyFromDevice(rd.u8());
     d.down = XiaoyaoCodec.keyFromDevice(rd.u8());

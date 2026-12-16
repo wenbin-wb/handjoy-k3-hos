@@ -144,6 +144,10 @@ export class EditorConfigPanelParams {
   dirDownName: string = '';
   dirLeftName: string = '';
   dirRightName: string = '';
+  /** 正在等待按键的方向槽位（0上 1左 2下 3右；-1 = 未捕获）；#61 用于格子高亮「等待按键…」 */
+  dirCaptureSlot: number = -1;
+  /** 方向盘四向键捕获提示（等待/冲突拒绝/替换成功）；#61 面板内显示，不依赖被隐藏的 status */
+  dirHint: string = '';
 
   // ---- 摇杆（DragViewConfigMotionNormal）----
   /** 疾跑锁定开关显示态（lockUiOn || lock_run > 0） */
@@ -256,13 +260,15 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
                 .fontColor($r('app.color.editor_highlight'))
             }
             .width('100%')
-            .height(40)
+            .height($r('app.float.touch_min'))
             .padding({ left: 12, right: 12 })
             .margin({ bottom: 5 })
             // 当前功能项高亮（原版 drag_config_item_view.xml 的 state_drawable：drag_config_item_foc）
             .backgroundColor(params.selKey === it.key ? $r('app.color.editor_item_selected_bg') : $r('app.color.editor_item_bg'))
             .borderRadius(8)
             .accessibilityText('功能项 ' + it.label + '，当前 ' + it.value)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilitySelected(params.selKey === it.key)
             .onClick(() => {
               params.host.onCfgItem(it.key);
             })
@@ -300,6 +306,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             Text('疾跑切换开关（Caps）：').fontSize(12).fontColor(Color.White)
             Blank()
             Toggle({ type: ToggleType.Switch, isOn: params.walkOn })
+              .accessibilityText('疾跑切换开关，' + (params.walkOn ? '已开启' : '已关闭'))
               .onChange((on: boolean) => {
                 params.host.onWalkOnChange(on);
               })
@@ -316,25 +323,49 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           // 安卓为十字表格（custom_keys_denoter）——「上」居中独占一行，下一行「左 / 下 / 右」，
           // 格内只显示键名（DorNormalUtman.java:336-343），方向靠格子位置表达
           Text('请依次按下四个键进行设置').fontSize(12).fontColor(Color.White).width('100%')
+          if (params.dirHint.length > 0) {
+            Text(params.dirHint)
+              .fontSize(11)
+              .fontColor($r('app.color.editor_highlight'))
+              .width('100%')
+              .maxLines(2)
+              .accessibilityText('方向键设置提示：' + params.dirHint)
+          }
           Row() {
             Blank()
-            DirKeyCell({ keyName: params.dirUpName, onTap: (): void => {
-              params.host.onDirCapture(0);
-            }})
+            DirKeyCell({
+              keyName: params.dirUpName,
+              expecting: params.dirCaptureSlot === 0,
+              onTap: (): void => {
+                params.host.onDirCapture(0);
+              }
+            })
             Blank()
           }
           .width('100%')
           Divider().color($r('app.color.editor_divider_soft')).strokeWidth(1)
           Row() {
-            DirKeyCell({ keyName: params.dirLeftName, onTap: (): void => {
-              params.host.onDirCapture(1);
-            }})
-            DirKeyCell({ keyName: params.dirDownName, onTap: (): void => {
-              params.host.onDirCapture(2);
-            }})
-            DirKeyCell({ keyName: params.dirRightName, onTap: (): void => {
-              params.host.onDirCapture(3);
-            }})
+            DirKeyCell({
+              keyName: params.dirLeftName,
+              expecting: params.dirCaptureSlot === 1,
+              onTap: (): void => {
+                params.host.onDirCapture(1);
+              }
+            })
+            DirKeyCell({
+              keyName: params.dirDownName,
+              expecting: params.dirCaptureSlot === 2,
+              onTap: (): void => {
+                params.host.onDirCapture(2);
+              }
+            })
+            DirKeyCell({
+              keyName: params.dirRightName,
+              expecting: params.dirCaptureSlot === 3,
+              onTap: (): void => {
+                params.host.onDirCapture(3);
+              }
+            })
           }
           .width('100%')
         } else if (params.isMotion) {
@@ -345,6 +376,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             Text('疾跑锁定开关：').fontSize(12).fontColor(Color.White)
             Blank()
             Toggle({ type: ToggleType.Switch, isOn: params.lockOn })
+              .accessibilityText('疾跑锁定开关，' + (params.lockOn ? '已开启' : '已关闭'))
               .onChange((on: boolean) => {
                 params.host.onLockToggle(on);
               })
@@ -364,7 +396,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
                 .fontColor($r('app.color.editor_text_soft'))
                 .layoutWeight(1)
               Button('设置')
-                .height(30)
+                .height($r('app.float.touch_min'))
                 .fontSize(11)
                 .backgroundColor($r('app.color.editor_accent'))
                 .fontColor(Color.White)
@@ -386,6 +418,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
             Slider({ value: params.moveSpeed, min: 1, max: 255, step: 1, style: SliderStyle.OutSet })
               .layoutWeight(1)
+              .accessibilityText('鼠标速度，当前 ' + params.moveSpeed)
               .onChange((v: number) => {
                 params.host.onMoveSpeedChange(v);
               })
@@ -433,6 +466,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               Slider({ value: params.freqDisplay, min: 1, max: 10, step: 1,
                 style: SliderStyle.OutSet })
                 .layoutWeight(1)
+                .accessibilityText('连续点击速度，当前 ' + params.freqDisplay)
                 .onChange((v: number) => {
                   params.host.onFreqChange(v);
                 })
@@ -447,7 +481,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
                 .fontSize(12)
                 .fontColor($r('app.color.editor_highlight'))
               Button('设置按键')
-                .height(30)
+                .height($r('app.float.touch_min'))
                 .fontSize(11)
                 .backgroundColor($r('app.color.editor_accent'))
                 .fontColor(Color.White)
@@ -458,7 +492,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
                 })
               // 原版按钮运行时文案被改成「恢复默认」（RepeatUtman.java:78 setText keys_map_btn_reset）
               Button('恢复默认')
-                .height(30)
+                .height($r('app.float.touch_min'))
                 .fontSize(11)
                 .backgroundColor($r('app.color.editor_divider'))
                 .fontColor(Color.White)
@@ -527,6 +561,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               Row({ space: 8 }) {
                 Text('鼠标保护').fontSize(12).fontColor(Color.White).layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: params.upmouse === 1 })
+                  .accessibilityText('鼠标保护，' + (params.upmouse === 1 ? '已开启' : '已关闭'))
                   .onChange((on: boolean) => {
                     params.host.onUpmouse(on ? 1 : 0);
                   })
@@ -547,10 +582,10 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           }
-          // 按键宏（type23，来自回读/预置）：本仓无宏库，没有可编辑的宏动作；
-          // 回读得到的宏索引可原样写回；预置/无宏数据时不写宏引用记录（独立验收低-7 文案修正）
+          // 按键宏（type23）：#82 起可在工具栏「按键宏」宏面板里编辑动作、重新绑定/解绑；
+          // 保存到外设时映射写入成功后逐个写 0x2100（回读的槽位索引也能原样写回）
           else if (params.currentType === XyOp.TYPE_MACRO_UTMAN) {
-            Text('本版不编辑宏动作；回读得到的宏索引会原样写回（无宏库数据时不写宏引用记录，记录数仍按原版 +1）。')
+            Text('按键宏：点工具栏「按键宏」打开宏面板，编辑点击/滑动动作并绑定/解绑按键；保存到外设时随映射写入 0x2100。')
               .fontSize(10)
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
@@ -567,6 +602,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
         // 点击后按键飞回画布原位、面板淡出（i():337-349）
         Button('保存')
           .width(100)
+          .height($r('app.float.touch_min'))
           .fontSize(13)
           .backgroundColor($r('app.color.editor_accent'))
           .fontColor(Color.White)

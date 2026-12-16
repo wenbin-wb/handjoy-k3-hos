@@ -72,7 +72,7 @@ entry/src/main/ets/
 | 高频输入事件 | 页面内缓冲区 + 120ms 合批刷新 | 鼠标移动可达 100+/s，逐条 setState 会掉帧 |
 | 页面入参 | `NavPathStack.pushPath({ name, param })` | 当前页面无需参数，预留 |
 | 偏好设置 | `SettingsStore`（preferences） | 开关即时生效并持久化 |
-| 跨页共享 | 不用全局 `AppStorage` | 会话中枢已覆盖该需求，避免状态来源分散 |
+| 跨页共享 | 默认不用全局 `AppStorage`（唯一例外：`editor.pendingPreset` 预置→编辑器一次性传递） | 会话状态走 `HjSession`；`AppStorage` 只用于 PresetPage→EditorPage 的一次性暂存（#59：未连接时明示「仅暂存」，编辑器 aboutToAppear 消费）。见 docs/13 §480（更正 #77） |
 
 ---
 
@@ -87,7 +87,7 @@ entry/src/main/ets/
 | 应用图标/启动页 | 沿用模板 `layered_image` 与 `startWindowBackground`（已补齐深浅色两套值） |
 
 > 已知取舍与覆盖范围（如实说明）：
-> 1. **已资源化**：应用名、页面标题（`nav_*`）、隐私声明全文、权限用途说明、设置项标签等「框架级 UI」；
+> 1. **已资源化**：应用名、页面标题（`nav_*`）、隐私声明全文、权限用途说明；**设置项标签仍是硬编码中文（未资源化）**；
 > 2. **仍为中文**：各卡片内的说明文案、协议术语（「摇杆」「帧 cmd=」）、诊断输出——这些属技术内容，翻译反而降低可读性，且英文用户极少；
 > 3. 当前 `$r('app.string.*')` 引用 key 在 base / zh_CN / en_US 三套资源中**完整覆盖**（可用脚本核对），不存在缺失 key 的运行时回退风险；**仅统计被引用的 12 处 app.string.*（10 个 key）**，页面说明类文案仍为中文（#35 更正）。
 >
@@ -102,7 +102,7 @@ entry/src/main/ets/
 | 权限声明 | `module.json5`：`ohos.permission.ACCESS_BLUETOOTH`（user_grant，带 `reason`/`usedScene`）、`ohos.permission.KEEP_BACKGROUND_RUNNING`（长时任务） |
 | 申请时机 | `PermissionUtil` 统一封装：首页在隐私同意后查询状态；点「扫描设备」时若未授权则 `requestPermissionsFromUser` 弹窗申请；拒绝后首页显示「蓝牙权限未授予」徽标 + 「申请/重新申请」按钮，并提示去系统设置开启；蓝牙未开启时给出明确文案而不是抛异常 |
 | 首启隐私声明 | 首页覆盖式弹窗（`privacy_content` 资源），未同意不可进入；「退出」直接 `terminateSelf()` |
-| 数据最小化 | 只读写本机 preferences（设置 + 上次设备地址），不上传、不采集个人信息、不申请位置/通讯录/存储权限 |
+| 数据最小化 | 只读写本机：preferences（设置 + 上次设备地址 + 映射备份）、`filesDir/mappings/*.json` 本地存档（EditStore）、`filesDir/logs/*.log` 诊断导出、编辑器截图副本；不上传、不采集个人信息、不申请位置/通讯录/存储权限（更正 #77） |
 | 二次确认 | 重置本地设置给出后果说明；日志导出为「主动复制到剪贴板」 |
 
 ---
@@ -120,7 +120,7 @@ entry/src/main/ets/
 
 ## 7. 可观测性与稳定性
 
-- **日志**：统一 `AppLog`（`hilog` 域 `0x3201`），分 `conn/gatt/protocol/ui/biz` 五类；内存保留 600 条，诊断页可筛选错误、复制导出。
+- **日志**：统一 `AppLog`（`hilog` 域 `0x3201`），分 `conn/gatt/protocol/ui/biz` 五类；固定 600 条环形缓冲（无 splice），`notifyChange` 100ms 合并；`debug` 仅专业模式（`AppLog.setVerbose`）记录；诊断页可筛选错误、复制导出（导出前统一脱敏）。
 - **错误处理**：所有 BLE 调用 `try/catch` 并把 `BusinessError.code` 翻译为可读原因（401 权限 / 801 不支持 / 2900003 蓝牙未开 / 2900099 操作失败）。
 - **状态机**：`connecting → connected → disconnected`，断连自动重连（≤3 次，可关）；重连失败给出手动入口。
 - **异常处理**：关键失败（蓝牙开关状态、RSSI、窗口断点、设置读写、权限查询）均写 `AppLog.warn/error` 并带错误码；仅「清理阶段二次异常」（如注销已注销的监听、关闭已关闭的句柄）以注释说明后忽略。
@@ -133,6 +133,8 @@ entry/src/main/ets/
 - 信息行以「标签：值」朗读（`accessibilityText`），避免屏幕阅读器只读数值。
 - 关键状态不只靠颜色表达（在线/离线同时有文字徽标）。
 - 键盘测试页的高亮同时改变背景色与文字色，色弱用户可分辨。
+- （第四轮 #70）Toggle 的 `accessibilityText` 含当前值；可点 Text/行补 `accessibilityRole` / `accessibilitySelected`；诊断页日志操作（只看错误/复制/导出/清空）最小 44vp 热区；`ActionTile` 补 role/focusable/tabIndex。
+- （第四轮 #64）正文用品牌色走 `brand_text`（浅 #1E64D6 / 深 #7FA8FF），不再直接用 `brand`；`text_tertiary` 两套均 ≥4.5:1（见 docs/18 第四轮勘误 #3）。
 
 ---
 
@@ -140,7 +142,7 @@ entry/src/main/ets/
 
 | 层级 | 手段 |
 |---|---|
-| 协议逻辑 | `protocol/HjSelfTest.ets` 22 项断言（纯逻辑，不依赖硬件） |
+| 协议逻辑 | `protocol/HjSelfTest.ets` 102 项断言（纯逻辑，不依赖硬件；`HjSelfTest.add(report, …)` 102 处） |
 | 映射预置逻辑 | `mapping/PresetSelfTest.ets`（正例/反例/往返/资源可读性） |
 | 页面可达性 | 模拟器实机安装 + 逐页截图（tablet 档位已验；手机档位用「强制布局档位」验证版式；2in1 暂未声明） |
 | 静态检查 | `devecocli check lint`（DevEco Code Linter） |
@@ -160,5 +162,6 @@ entry/src/main/ets/
 
 ### 异常日志约定（#31）
 
-- `AppLog.warn/info/error/debug(tag, text, err?)` 第三参传异常对象：主日志自动带 `code`/`message`，`stack` 写入同 tag 的 DEBUG 行（仅本地缓冲，不打印到 hilog）。
+- `AppLog.warn/info/error/debug(tag, text, err?)` 第三参传异常对象：主日志自动带 `code`/`message`，`stack` 追加在同一日志条目内（`\nstack/…`，不再拆成 DEBUG 行，普通模式也能留住）；hilog 统一 `%{private}s`；`debug()` 只在 `setVerbose(true)`（专业模式）时记录。
+- 日志写入/导出统一 `AppLog.sanitize`（#67）：MAC 只留末 4 位、`名称="…"`/`「…」` 折叠、长 hex/长数字折叠；导出前再次脱敏。
 - `catch` 块必须记录异常对象；只有清理阶段的二次异常/返回默认值的纯探测允许注释后忽略，且不得吞掉业务失败。

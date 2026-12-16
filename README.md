@@ -5,7 +5,7 @@
 > 原 Android 配置工具（`apps/android/zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
 
 - 当前版本：**v2.2.2**（API 26 / HarmonyOS 7.0）
-- 安装包：[dist/entry-default-signed.hap](dist/entry-default-signed.hap)
+- 安装包：构建产物 `entry/build/default/outputs/default/entry-default-signed.hap`（`dist/` 不入库；需本机签名后 `devecocli build`）
 - 目标设备：HJ K3（King 系，deviceType=6），同时兼容同协议族的 Kmax / Tmax / Xmax / Nano / nPro / HY01 等
 
 ---
@@ -30,7 +30,7 @@
 | 实时输入测试（键盘高亮 / 鼠标 / 摇杆 / 触摸板 / 事件流 / 原始帧 / 演示数据） | ✅ | 无硬件可用「演示数据」按钮验证解析链路 |
 | 映射预置（5 个出厂预设，解析 / 校验 / 导入 / 导出 `.d`） | ✅ | 与原版配置格式互通 |
 | 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（见 `docs/archive/08-firmware-oad.md`），写入需真机联调后才开放 |
-| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 100 + 预置 33 + 内置预设库 + 逍遥编码 80 + 预置桥接 54 + 宏 55 + 编辑器 62 项；日志可复制或导出文件 |
+| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 102 + 预置解析 34 + 内置预设库 11（诊断页预置合计 45）+ 逍遥编码 90 + 预置桥接 54 + 宏 55 + 编辑器 87 项；日志可复制或导出文件（#66/#67 后默认不含原始帧，导出已脱敏） |
 | 深浅色 / 中英双语 / 手机-平板自适应（2in1 暂未声明，见 #46） | ✅ | 断点三档 + 资源令牌 |
 | 首启隐私声明 / **运行时权限申请** / 权限最小化 / 后台保活 | ✅ | 未授权时扫描置灰并引导申请；蓝牙长时任务可开关 |
 | 键鼠映射注入 / 宏执行 | ❌ | 平台限制，见 docs/04 |
@@ -39,15 +39,15 @@
 
 | 首页 | 设备详情 |
 |---|---|
-| ![首页](docs/shots/v2-home-light.png) | ![设备](docs/shots/v2-device-light.png) |
+| ![首页](docs/shots/v2-home-light.png) | ![设备](docs/shots/02-device.png) |
 
 | 输入测试 | 映射预置 |
 |---|---|
-| ![输入](docs/shots/v2-input-light.png) | ![预置](docs/shots/v2-preset-light.png) |
+| ![输入](docs/shots/05-monitor.png) | ![预置](docs/shots/v2-mapping-preset.png) |
 
 | 诊断（历史截图，当前自检项已扩充） | 设置 |
 |---|---|
-| ![诊断](docs/shots/v2-diagnose-light.png) | ![设置](docs/shots/v2-settings-light.png) |
+| ![诊断](docs/shots/v2-diagnose-all.png) | ![设置](docs/shots/realdevice/18-settings-dev-off.png) |
 
 深色模式与手机版式：
 
@@ -121,11 +121,11 @@ python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # �
 
 ## 六、验证状态
 
-- 全量清理构建 **0 error / 0 告警**；`devecocli check lint` **0 error / 8 warning**（均为有意为之的
+- 全量清理构建 **0 error / 0 告警**（第四轮 Lead 复跑）；`devecocli check lint` **0 error / 10 warning**（均为有意为之的
   `@Component` vs `@Builder` 取舍，见 `docs/14` §7 与 `view/PageContainer.ets` 注释）；
-  `devecocli check arkts` **0 error**（仅 21 条权限声明提示）。
-- 自检（Node 24 以源码转译运行，2026-12-15）：协议 **100/100**（deviceType 2/3/4/6/8 均通过）、逍遥编码 **80/80**、
-  预置桥接 **54/54**、宏编码 **55/55**、编辑器 **62/62**、预置解析 **33/33**；
+  `devecocli check arkts` **0 error**（58 文件；21 条权限声明提示）。
+- 自检（Node 24 以源码转译运行，2026-12-16 第四轮）：协议 **102/102**（deviceType 2/3/4/6/8 均通过）、逍遥编码 **90/90**、
+  预置桥接 **54/54**、宏编码 **79/79**、编辑器 **87/87**、预置解析 **34/34**；
   225B 真机回读夹具 `decode → encode` 逐字节相等；#3 回显字段合成往返旧实现 36 字节差异、新实现 0 差异。
 - 独立验收（2026-12-15，两位独立上下文验收人）：协议/编解码/传输 0 阻断/0 严重/2 中/6 低；编辑器/UI/重构初判
   1 阻断（进入编辑器时晚发 CONFIG/锁横屏）与 1 严重（写入窗口内 dirty 误清）及若干中低项，**均已修复**，
@@ -134,16 +134,17 @@ python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # �
   [docs/17-fix-round-report.md](docs/17-fix-round-report.md) §3.6 / §5。
 - **真机已验证（2026-12-15 本轮，Pura 80 Pro+ / API 26 × K3 8.5.898）**：
   - 连接与信息：`FFF5` → 8.5.898、`FFF9` 12/3/100、IC 17、序列号、镜像 B；离开编辑器回 HID；
-  - 诊断页真机自检：协议 **100/100**、逍遥 **80/80**、预置 **44/44**（33+内置库 11）、
-    预置→设备 **54/54**、宏 **55/55**、编辑器 **62/62**，225B 夹具 `decode→encode` 逐字节相等；
+  - 诊断页真机自检（第一轮 2026-12-15；第四轮数值见上）：协议 100/100、逍遥 80/80、预置 44/44（33+内置库 11）、
+    预置→设备 54/54、宏 55/55、编辑器 62/62，225B 夹具 `decode→encode` 逐字节相等；
   - 编辑器：dirty「放弃修改？」/继续编辑/放弃返回；退后台 `HID(0)`、回前台 `CONFIG(1)`；
   - 读 A：22 控件 + 方向盘 + 鼠标，225B 备份到手机；
   - **写 A：读 A → 原样写回 → 回读 225B → diff 0**；写前/写后设备 A 与原始 225B 逐字节一致。
   - 真机发现并修复：空间预检查误拦截保存（free 108<225 仍可覆写）、写后校验误把包头偏移 3 计入差异、
     空间值按 SINT16 误解析（Java 为 UINT16）。详见 [docs/17-fix-round-report.md](docs/17-fix-round-report.md) §3.7。
-- 真机**未验证**：V1 通道、Tmax/Xmax V2（`FFF2` 通知）、M 空间写入（仅 A 可写）、
-  固件升级（只读）；截图比例提示仅静态检查。第二轮审核 Issue（#18–#40）已全部关闭，状态见
-  [docs/18-second-round-report.md](docs/18-second-round-report.md)。第三轮 #44–#47 见 [docs/19-third-round-report.md](docs/19-third-round-report.md)。
+- 真机**未验证**：V1 通道、Tmax/Xmax V2（`FFF2` 通知）、
+  固件升级（只读）；截图比例提示仅静态检查。第二轮审核 Issue（#18–#40）与第三轮（#44–#47）已修复；
+  第二轮报告中的 12 处数字/声明已按第四轮 #77 在文末勘误（[docs/18](docs/18-second-round-report.md)），第三轮见
+  [docs/19](docs/19-third-round-report.md)。第四轮 #49–#78 的逐项状态以 GitHub issue 与 Lead 的 docs/22 为准（**不是「全部已关闭」**）。
 
 ## 七、重要提示
 
