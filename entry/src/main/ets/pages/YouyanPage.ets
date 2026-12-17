@@ -35,6 +35,7 @@ export struct YouyanPage {
   @State mouseIntervalText: string = '';
   @State resetTimeText: string = '';
   @State randomText: string = '';
+  @State micText: string = '';
   @State k5Powers: Array<string> = ['0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0'];
   @State savedList: Array<EditedMappingMeta> = [];
   @State busy: boolean = false;
@@ -89,6 +90,9 @@ export struct YouyanPage {
     }
     if (this.randomText.length === 0 && s.randomValue >= 0) {
       this.randomText = `${s.randomValue}`;
+    }
+    if (this.micText.length === 0 && s.micVolume >= 0) {
+      this.micText = `${s.micVolume}`;
     }
     if (s.isK5() && s.k5Guns.length === YouyanConst.GUN_GROUPS) {
       let allZero: boolean = true;
@@ -242,6 +246,22 @@ export struct YouyanPage {
     this.toast(ok ? '已发送' : '发送失败');
   }
 
+  private async toggleAudioReverse(): Promise<void> {
+    const next: number = this.snap.audioReverse === 1 ? 0 : 1;
+    const ok: boolean = await this.session.writeAudioReverse(next);
+    this.toast(ok ? (next === 1 ? '已开启音频反向' : '已关闭音频反向') : '发送失败');
+  }
+
+  private async writeMic(): Promise<void> {
+    const v: number = this.parseIntOr(this.micText, -1);
+    if (v < 0 || v > 255) {
+      this.toast('麦克风音量请输入 0–255');
+      return;
+    }
+    const ok: boolean = await this.session.writeMicVolume(v);
+    this.toast(ok ? '已发送麦克风音量' : '发送失败');
+  }
+
   /** 把本地存档写入幽眼（XiaoyaoCodec.encode + USB 尾 F0 00 → (1,16)；宏 → (1,18)，0 起槽） */
   private async writeMapping(name: string): Promise<void> {
     if (!this.snap.connected || this.busy) {
@@ -258,7 +278,9 @@ export struct YouyanPage {
       return;
     }
     const issues: Array<string> = EditCodec.validate(m);
-    const macroIssues: Array<string> = MacroStore.validateForWrite(m);
+    // USB 幽眼：宏槽 10（新包 acx.java:32）、单宏 300 字节（aby 缓冲 300；BLE 才是 250）
+    const macroIssues: Array<string> = MacroStore.validateForWrite(m, YouyanConst.K5_MACRO_SLOTS,
+      YouyanConst.USB_MACRO_BYTES_MAX);
     for (let i = 0; i < macroIssues.length; i++) {
       issues.push(macroIssues[i]);
     }
@@ -286,11 +308,11 @@ export struct YouyanPage {
         return;
       }
       // 宏：与 Android 一致（先宏后参数；这里先发了参数，宏逐槽跟在后面；USB 无 ACK）
-      const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(m, screenMin);
+      const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(m, screenMin, YouyanConst.K5_MACRO_SLOTS);
       let macroCount: number = 0;
       for (let i = 0; i < plans.length; i++) {
         const p: MacroWritePlan = plans[i];
-        if (p.bytes.length === 0 || p.bytes.length > 300) {
+        if (p.bytes.length === 0 || p.bytes.length > YouyanConst.USB_MACRO_BYTES_MAX) {
           this.toastLong(`映射已发送，但宏「${p.macro.name}」编码长度异常，已跳过`);
           break;
         }
@@ -610,6 +632,31 @@ export struct YouyanPage {
           .fontSize(11)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
+        if (this.snap.model === YouyanModels.K6) {
+          Button(this.snap.audioReverse === 1 ? '关闭音频反向' : '开启音频反向')
+            .height($r('app.float.touch_min'))
+            .width('100%')
+            .fontSize(12)
+            .backgroundColor($r('app.color.btn_secondary_bg'))
+            .fontColor($r('app.color.text_primary'))
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.toggleAudioReverse();
+            })
+          this.numField('麦克风音量（K6）', this.micText, (v: string): void => {
+            this.micText = v;
+          }, '麦克风音量')
+          Button('发送麦克风音量')
+            .height($r('app.float.touch_min'))
+            .width('100%')
+            .fontSize(12)
+            .backgroundColor($r('app.color.btn_secondary_bg'))
+            .fontColor($r('app.color.text_primary'))
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.writeMic();
+            })
+        }
         Button('发送 AI 模式（开）')
           .height($r('app.float.touch_min'))
           .width('100%')

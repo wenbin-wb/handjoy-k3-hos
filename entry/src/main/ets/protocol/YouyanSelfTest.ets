@@ -5,7 +5,7 @@
  * - 版本 / 压枪 / K5 压枪配置 / 随机点击 解析（`ais/aik/aij` 的偏移）；
  * - 新包 USB 命令负载（docs/31）与 `encodeParams` 强制 USB 画像（F0 00 尾）。
  */
-import { XyConfig, XyDeviceProfile } from './XiaoyaoModel';
+import { XyConfig, XyDeviceProfile, XyKey } from './XiaoyaoModel';
 import { XiaoyaoCodec } from './XiaoyaoCodec';
 import {
   K5GunConfig, RandomState, YouyanBytes, YouyanCmd, YouyanConst, YouyanFrame, YouyanFrameReader, YouyanProtocol,
@@ -196,6 +196,19 @@ export function runYouyanSelfTest(): Array<YouyanTestItem> {
   const d5: XyDeviceProfile = new XyDeviceProfile();
   d5.deviceType = 259; d5.versionMajor = 8; d5.versionMinor = 5; d5.versionGit = 884;
   equal(items, '包头版本字节：D4 USB 8.5.884（<8.10.10）→ 2', '2', `${XiaoyaoCodec.headerVersion(d5)}`);
+
+  // 18c) K5/K6/K7 的连发周期公式（新包 zc.java）：(50-freq)*5；其它设备用旧公式
+  const fk: XyKey = new XyKey();
+  fk.freq = 5;
+  equal(items, '连发周期：K5 freq=5 → (50-5)*5=225', '225', `${XiaoyaoCodec.freqByte(d2, fk)}`);
+  equal(items, '连发周期：K3 freq=5 → 旧公式 112', '112', `${XiaoyaoCodec.freqByte(d1, fk)}`);
+  equal(items, 'type20 周期：K5 → 225 / K3 → 10', '225|10',
+    `${XiaoyaoCodec.repeatFreqByte(d2, fk)}|${XiaoyaoCodec.repeatFreqByte(d1, fk)}`);
+  const d6: XyDeviceProfile = new XyDeviceProfile();
+  d6.deviceType = 389;
+  equal(items, 'isK5K6K7：387/388/389 → true，6/259 → false', 'true|true|true|false|false',
+    `${XiaoyaoCodec.isK5K6K7(d2)}|${XiaoyaoCodec.isK5K6K7(d4)}|${XiaoyaoCodec.isK5K6K7(d6)}|` +
+      `${XiaoyaoCodec.isK5K6K7(d1)}|${XiaoyaoCodec.isK5K6K7(d5)}`);
 
   // 19) 超长数据抛错（防御上限）
   let thrown: boolean = false;
