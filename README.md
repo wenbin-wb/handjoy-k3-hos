@@ -98,6 +98,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 | [docs/30-harmonyos-usb-accessory.md](docs/30-harmonyos-usb-accessory.md) | 鸿蒙 USB Accessory / Host API、权限、读写与热插拔调研 |
 | [docs/31-round8-youyan-usb.md](docs/31-round8-youyan-usb.md) | 第八轮：幽眼 USB 支持（D4 AOA + K5/K6/New K5 USB Host）+ 新基准 1.30.3.3326 复核 |
 | [docs/32-round9-usb-static-followups.md](docs/32-round9-usb-static-followups.md) | 第九轮：幽眼 USB 静态补齐（K5/K6 周期公式、USB 宏 10 槽/300B、K6 音频反向/麦克风 UI）+ 剩余缺口（240/241、withShoot 等） |
+| [docs/33-k3-realdevice-verification-round9.md](docs/33-k3-realdevice-verification-round9.md) | K3 真机验证记录（2026-12-17）：第六～七轮 UI/文案通过；在线同步 404→公开仓库+Pages 后「更新成功 16 项/已是最新」；GATT 超时/RSSI 单次告警；未验写入项 |
 | [docs/28-apk-1.30.3.3326-diff.md](docs/28-apk-1.30.3.3326-diff.md) | **基准升级至 `1.30.3.3326` 对比报告**：协议差异、新增 USB 设备（K5/K6/New K5）、D4 幽眼专项说明与新旧类名映射 |
 
 ### 协议与实现参考
