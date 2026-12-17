@@ -320,7 +320,7 @@ export class MacroCodec {
    * 注意：源实现**不做**这些检查（它直接写字节 / 直接抛异常 / 被 `adl` 拒绝），
    * 本方法是给 UI 层提前拦错的补充，不改变 `encode` 的字节结果。
    */
-  static validate(macro: MacroDef): Array<string> {
+  static validate(macro: MacroDef, byteLimit: number = MacroCodec.MAX_BYTES): Array<string> {
     const errs: Array<string> = [];
     const actions: Array<MacroAction> = macro.actions;
     if (actions.length === 0) {
@@ -331,8 +331,10 @@ export class MacroCodec {
       MacroCodec.validateAction(i, actions[i], errs);
     }
     const len: number = MacroCodec.encodedLength(macro);
-    if (len > MacroCodec.MAX_BYTES) {
-      errs.push(`编码后 ${len} 字节，超过单宏上限 ${MacroCodec.MAX_BYTES}：adl.java:135-137 会返回 -3 拒绝写入` +
+    if (len > byteLimit) {
+      errs.push(`编码后 ${len} 字节，超过单宏上限 ${byteLimit}：` +
+        (byteLimit === MacroCodec.MAX_BYTES
+          ? 'adl.java:135-137 会返回 -3 拒绝写入' : '设备缓冲上限（USB 宏 300 字节）') +
         `（另外 >${MacroCodec.BUFFER_CAP} 字节时 aby.java:33 的定长缓冲还会静默丢弃尾部，aej.java:23-29）`);
     }
     return errs;

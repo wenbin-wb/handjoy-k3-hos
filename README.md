@@ -97,6 +97,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 | [docs/29-youyan-ios-k5-features.md](docs/29-youyan-ios-k5-features.md) | iOS K5（幽眼）USB/MFi 能力与负载（工作间隔/音频/随机/回中延迟/K5 压枪） |
 | [docs/30-harmonyos-usb-accessory.md](docs/30-harmonyos-usb-accessory.md) | 鸿蒙 USB Accessory / Host API、权限、读写与热插拔调研 |
 | [docs/31-round8-youyan-usb.md](docs/31-round8-youyan-usb.md) | 第八轮：幽眼 USB 支持（D4 AOA + K5/K6/New K5 USB Host）+ 新基准 1.30.3.3326 复核 |
+| [docs/32-round9-usb-static-followups.md](docs/32-round9-usb-static-followups.md) | 第九轮：幽眼 USB 静态补齐（K5/K6 周期公式、USB 宏 10 槽/300B、K6 音频反向/麦克风 UI）+ 剩余缺口（240/241、withShoot 等） |
 | [docs/28-apk-1.30.3.3326-diff.md](docs/28-apk-1.30.3.3326-diff.md) | **基准升级至 `1.30.3.3326` 对比报告**：协议差异、新增 USB 设备（K5/K6/New K5）、D4 幽眼专项说明与新旧类名映射 |
 
 ### 协议与实现参考

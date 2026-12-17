@@ -884,7 +884,7 @@ export class XiaoyaoCodec {
           w.u8(b);
           if (!k.forceNoRepeat && srp) { // :106-108
             w.u8(3);
-            w.u8((10 - k.freq) * 2);
+            w.u8(XiaoyaoCodec.repeatFreqByte(dev, k));
           } else { // :109-111
             w.u8(XyOp.MODE_NO_REPEAT);
           }
@@ -896,7 +896,7 @@ export class XiaoyaoCodec {
           w.u8(1);
           w.u8(b);
           w.u8(3);
-          w.u8(XiaoyaoCodec.periodByte(k)); // :135 a(freq)
+          w.u8(XiaoyaoCodec.freqByte(dev, k)); // :135 a(freq)；K5/K6/K7 为 (50-freq)*5
           w.u16(p[0]);
           w.u16(p[1]);
           autoClick += 1; // :138
@@ -961,7 +961,7 @@ export class XiaoyaoCodec {
         } else if (k.type === XyOp.TYPE_AUTO_CLICK) { // acd.java:186-194
           w.u8(XyOp.TYPE7_KBD); // :188
           w.u8(kd); // :189
-          w.u8(XiaoyaoCodec.periodByte(k)); // :190
+          w.u8(XiaoyaoCodec.freqByte(dev, k)); // :190；K5/K6/K7 为 (50-freq)*5
           w.u16(p[0]);
           w.u16(p[1]);
           autoClick += 1; // :193
@@ -1009,6 +1009,33 @@ export class XiaoyaoCodec {
   /** 半径写入值：已含设备单位则原样，否则走 transformRForDirection */
   private static radiusValue(hasRDevice: boolean, rDevice: number, r: number, screenMin: number): number {
     return hasRDevice ? rDevice : XiaoyaoCodec.rScaled(r, screenMin);
+  }
+
+  /** 是否 K5/K6/K7（USB 新设备，deviceType 387/388/389；`HJDevice.isK5K6K7()`） */
+  static isK5K6K7(dev: XyDeviceProfile): boolean {
+    return dev.deviceType === 387 || dev.deviceType === 388 || dev.deviceType === 389;
+  }
+
+  /**
+   * 连发周期字节（新基准 `zc.java`）：K5/K6/K7 用 `(50-freq)*5`；其它（含 D4 259、K3）用旧公式
+   * `Math.round((((10-freq)/9)*1970+30)/10)`（`freqToPeriod`）。解码回显优先（periodRaw>=0）。
+   */
+  static freqByte(dev: XyDeviceProfile, k: XyKey): number {
+    if (k.periodRaw >= 0) {
+      return k.periodRaw;
+    }
+    if (XiaoyaoCodec.isK5K6K7(dev)) {
+      return (50 - k.freq) * 5;
+    }
+    return XiaoyaoCodec.freqToPeriod(k.freq);
+  }
+
+  /** type20 重复点击的周期字节（新基准 `zc.java`：K5K6K7→(50-freq)*5，其它→(10-freq)*2） */
+  static repeatFreqByte(dev: XyDeviceProfile, k: XyKey): number {
+    if (XiaoyaoCodec.isK5K6K7(dev)) {
+      return (50 - k.freq) * 5;
+    }
+    return (10 - k.freq) * 2;
   }
 
   /** 周期字节：解码回显优先（`periodRaw>=0`），否则按 freq 换算 */

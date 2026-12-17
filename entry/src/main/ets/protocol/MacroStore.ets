@@ -183,10 +183,11 @@ export class MacroStore {
    * 输入是 `controls` 顺序（Android getKeys()），不是宏库数组顺序。
    * 不做 macroId 去重（与 Java 一致：同一宏被两个 type23 引用会占两个槽）。
    */
-  static collectDeviceMacros(mapping: EditMapping): Array<MacroDef> {
+  static collectDeviceMacros(mapping: EditMapping, slotLimit: number = MACRO_SLOT_MAX): Array<MacroDef> {
     const set: MacroSet = new MacroSet();
     const cs: Array<EditControl> = mapping.controls;
-    for (let i = 0; i < cs.length && set.macros.length < MACRO_SLOT_MAX; i++) {
+    const limit: number = slotLimit > 0 ? slotLimit : MACRO_SLOT_MAX;
+    for (let i = 0; i < cs.length && set.macros.length < limit; i++) {
       const c: EditControl = cs[i];
       if (c.type !== XyOp.TYPE_MACRO_UTMAN || !c.macroValid) {
         continue;
@@ -200,7 +201,8 @@ export class MacroStore {
   }
 
   /** 写外设前的宏相关校验（追加在 EditCodec.validate 之后；空数组 = 通过） */
-  static validateForWrite(mapping: EditMapping): Array<string> {
+  static validateForWrite(mapping: EditMapping, slotLimit: number = MACRO_SLOT_MAX,
+    byteLimit: number = MacroCodec.MAX_BYTES): Array<string> {
     const errs: Array<string> = [];
     const cs: Array<EditControl> = mapping.controls;
     let validType23: number = 0;
@@ -221,7 +223,7 @@ export class MacroStore {
           continue;
         }
         checked.push(m.macroId);
-        const one: Array<string> = MacroCodec.validate(m);
+        const one: Array<string> = MacroCodec.validate(m, byteLimit);
         for (let k = 0; k < one.length; k++) {
           errs.push(`宏「${m.name.length > 0 ? m.name : m.macroId}」：${one[k]}`);
         }
@@ -232,17 +234,19 @@ export class MacroStore {
           '请补动作或解绑后再保存');
       }
     }
-    if (validType23 > MACRO_SLOT_MAX) {
-      errs.push(`有效宏按键 ${validType23} 个，超过设备宏槽位上限 ${MACRO_SLOT_MAX} 个（acv.java:262）；` +
-        '多出的宏不会写入 0x2100');
+    const limit: number = slotLimit > 0 ? slotLimit : MACRO_SLOT_MAX;
+    if (validType23 > limit) {
+      errs.push(`有效宏按键 ${validType23} 个，超过设备宏槽位上限 ${limit} 个（实际由设备决定：K3 BLE 5 / USB 10）；` +
+        '多出的宏不会写入设备');
     }
     return errs;
   }
 
   /** 写外设用的宏计划：按按键顺序收集并逐个编码（`MacroCodec.encode(macro, screenMin)`） */
-  static plansForWrite(mapping: EditMapping, screenMin: number): Array<MacroWritePlan> {
+  static plansForWrite(mapping: EditMapping, screenMin: number,
+    slotLimit: number = MACRO_SLOT_MAX): Array<MacroWritePlan> {
     const out: Array<MacroWritePlan> = [];
-    const ms: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping);
+    const ms: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping, slotLimit);
     for (let i = 0; i < ms.length; i++) {
       const p: MacroWritePlan = new MacroWritePlan();
       p.macro = ms[i];
