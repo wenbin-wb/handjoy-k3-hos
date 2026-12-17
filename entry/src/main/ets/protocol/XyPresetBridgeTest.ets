@@ -508,25 +508,4 @@ export function runXyBridgeTest(): Array<XyBridgeTestItem> {
   return items;
 }
 
-/** 自检结果摘要（UI 侧展示用） */
-export class XyBridgeTestSummary {
-  total: number = 0;
-  passed: number = 0;
-  failed: Array<string> = [];
-}
-
-/** 跑一遍并汇总 */
-export function xyBridgeTestSummary(): XyBridgeTestSummary {
-  const items: Array<XyBridgeTestItem> = runXyBridgeTest();
-  const s: XyBridgeTestSummary = new XyBridgeTestSummary();
-  s.total = items.length;
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].pass) {
-      s.passed++;
-    } else {
-      s.failed.push(`${items[i].name}: 期望 ${items[i].expected} 实际 ${items[i].actual}`);
-    }
-  }
-  return s;
-}
 

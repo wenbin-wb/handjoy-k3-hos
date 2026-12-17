@@ -3766,8 +3766,10 @@ export struct EditorPage {
       if (bytes.length === 0) {
         const err: number = this.session.getLastMapReadError();
         if (err !== 0) {
-          this.status = `「${slotName}」读取失败（错误码 ${err}）：` +
-            '不是“配置是空的”，请靠近键盘后重试';
+          // 错误码只给专业模式；玩家只需知道「不是空的、靠近重试」
+          this.status = this.snap.developerMode
+            ? `「${slotName}」读取失败（错误码 ${err}）：不是“配置是空的”，请靠近键盘后重试`
+            : `「${slotName}」读取失败，请靠近键盘后重试`;
         } else {
           this.status = `「${slotName}」为空（读取成功但设备没有映射数据）`;
         }
@@ -3776,17 +3778,22 @@ export struct EditorPage {
       // 完整性校验：协议布局由 XiaoyaoCodec.decodeHeader() 解析，页面不再直接访问包头偏移（#32）
       const hdr: XyHeaderInfo = XiaoyaoCodec.decodeHeader(bytes);
       if (bytes.length < XyConst.MIN_BLOB || !hdr.ok) {
-        this.status = `「${slotName}」的数据不完整（` + bytes.length + ' 字节），未载入';
+        this.status = this.snap.developerMode
+          ? `「${slotName}」的数据不完整（${bytes.length} 字节），未载入`
+          : `「${slotName}」的数据不完整，未载入`;
         return;
       }
       const streamLen: number = hdr.streamLength;
       const count: number = hdr.recordCount;
       if (streamLen !== bytes.length - XiaoyaoCodec.FIXED_LEN) {
-        this.status = '包头声明长度 ' + streamLen + ' ≠ 实际 ' + (bytes.length - XiaoyaoCodec.FIXED_LEN) + '，未载入';
+        this.status = this.snap.developerMode
+          ? `包头声明长度 ${streamLen} ≠ 实际 ${bytes.length - XiaoyaoCodec.FIXED_LEN}，未载入`
+          : `「${slotName}」的数据不完整，未载入`;
         return;
       }
       if (count === 0 && streamLen !== 0) {
-        this.status = '记录数为 0 但指令流非空，未载入';
+        this.status = this.snap.developerMode ? '记录数为 0 但指令流非空，未载入'
+          : `「${slotName}」的数据不完整，未载入`;
         return;
       }
       // #52B：解码失败通道必须先消费——未知 opcode / 尾随字节说明这份包无法完整还原，
@@ -3800,7 +3807,7 @@ export struct EditorPage {
             : `含 ${cfg.unknownOps.length} 段无法识别的按键数据`);
         }
         if (cfg.decodeError.length > 0) {
-          reasons.push(cfg.decodeError);
+          reasons.push(this.snap.developerMode ? cfg.decodeError : '数据格式异常');
         }
         const detail: string = reasons.join('；');
         this.status = `「${slotName}」的数据无法完整解析，未载入：` + detail;
@@ -3984,7 +3991,9 @@ export struct EditorPage {
         return;
       }
       if (blob.length > XyConst.MAX_BLOB) {
-        this.status = `编码后 ${blob.length} 字节，超过 ${XyConst.MAX_BLOB} 上限`;
+        this.status = this.snap.developerMode
+          ? `编码后 ${blob.length} 字节，超过 ${XyConst.MAX_BLOB} 上限`
+          : '内容太长，已停止（避免写坏键盘）';
         this.busy = false;
         return;
       }
@@ -4010,11 +4019,15 @@ export struct EditorPage {
             // #80 真机实测：K3 上读 M 空间（0x2103）返回 2900099（读不到/未初始化），
             // 但原版安卓写 M 前并不读备份、直接经 0x2102 + header[3]=2 下发（acv.java:276-281）。
             // M 首次写入只能在没有备份的情况下进行——明确告知而不是悄悄跳过备份；A 空间不受影响。
-            backupNote = `；写前读不到「${slotName}」（错误码 ${readErr}），未能备份原内容（配置 1 不受影响）`;
+            backupNote = this.snap.developerMode
+              ? `；写前读不到「${slotName}」（错误码 ${readErr}），未能备份原内容（配置 1 不受影响）`
+              : '；写前读不到原内容，未能备份（不影响配置 1）';
             AppLog.warn('xy', `编辑器写前读取 M 空间失败（${readErr}），按原版继续写入 M（无备份）`);
           } else {
             // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
-            this.status = `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`;
+            this.status = this.snap.developerMode
+              ? `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`
+              : '写前读取失败，无法备份，已取消写入；请靠近键盘后重试';
             AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
             this.busy = false;
             return;
@@ -4035,7 +4048,7 @@ export struct EditorPage {
       // 写后回读比对（目标空间）
       const after: Uint8Array = await this.session.readDeviceMap(target);
       let diff: number = 0;
-      const fwNote: string = fwUnknown ? '；固件版本未知，按最新固件拼包' : '';
+      const fwNote: string = fwUnknown && this.snap.developerMode ? '；固件版本未知，按最新固件拼包' : '';
       if (after.length === 0) {
         const rbErr: number = this.session.getLastMapReadError();
         if (rbErr !== 0 && target === XyConst.SLOT_M) {

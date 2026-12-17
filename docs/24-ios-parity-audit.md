@@ -11,6 +11,13 @@
   - **中**：方法名/UUID 属性名 + 文案能对上，但无调用链/未反汇编；
   - **弱**：仅单个字符串或单个方法名，未证 K3 支持。
 
+
+> **第七轮补记（2026-12-17，[docs/26](26-ios-only-protocol-review.md)）**：r7-ios 用 armv7 定点反汇编（Capstone）复核了 §X1/X3 与 §F1：
+> - §X3 的 iOS 独有方法都在 `ZWMfiController`，经 `sendPackData:` → `EADSessionController writeData:`（**iOS 的 USB/MFi 通道，不是 BLE**）；`read*` 也要先发一条写请求。**没有证据表明 K3 的 BLE 支持**。音频/亮度/显示模式/设备日志在 `ZWBTDeviceAdvancedSettingsViewController.viewDidLoad` 只有 `isK5` 分支才显示（**K5 专属**）；「随机点击范围」非 K5 也显示（唯一待证候选，仍不建议现在做）。
+> - §X1：`switchReportMode` 与 `queryDeviceStatus`/`queryUpdaterStatus` 在 Android **USB** 侧有同命令号等价包（`z1.akd` (1,2)、`z1.ajy` (2,80)、`z1.ake` (3,85)）；`switchHidMode/switchReportMode` 的 xref 只在 `ZW2541Controller`（芯片通道切换），**不是 K3 的 HID/CONFIG 模式**。
+> - §F1：`writeGunConfigIndex:` 也在 `ZWMfiController`（USB）；BLE 侧 `changeHidConfigIndex:device:withCharacteristic:` 的 xref 只见于 `ZW2541Controller` → **「iOS 会写 0x2010 当前压枪档」的 BLE 调用链仍不充分**，F1 由 P1 降为「待证」；下轮「设为当前档」前必须先补 BLE 证据。
+> - 结论不变：**A 类（现在可安全实现）= 空；B 类（待证，最多 1 项）= 随机点击范围；C 类 = 不做；D 类（不是 iOS 独有，只改文档）= switchReportMode / queryDeviceStatus / queryUpdaterStatus / switchHidMode**。逐项证据与命令号见 docs/26。
+
 ---
 
 ## 0. 结论先行
@@ -44,6 +51,8 @@
 ## 1. 协议 / 命令层级
 
 ### F1（P1，置信度 中）iOS 会写 `0x2010` 当前压枪档；鸿蒙只读
+
+> **第七轮补记**：见文首「第七轮补记」与 docs/26 §3.3——`writeGunConfigIndex:` 在 `ZWMfiController`（USB），BLE 侧 xref 只见 `ZW2541Controller`；本条降为待证，实现前先补 BLE 调用链证据。
 
 **iOS 证据**
 
@@ -100,6 +109,8 @@
 
 ### X1（仅登记）iOS 的 `switchHidMode` / `switchReportMode`：鸿蒙只有前者
 
+> **第七轮补记**：见 docs/26 §2.7——Android USB 有 `z1.akd` (1,2) 同命令号包；iOS 的 xref 只在 `ZW2541Controller`，不是 K3 HID 模式。
+
 **iOS 证据**：`otool-ov.txt:132498 switchHidMode`、`:132501 switchReportMode`、`:132504 writeAssistiveTouchSwitch:`（同在 ZWMfiController 的 baseMethods 区）。
 **鸿蒙**：HID/配置模式切换已有（`ble/HjBleCentral.ets:1881 setConnectType`、`ble/HjSession.ets:536 setConnectType`、`pages/DevicePage.ets:994,1005`）。全仓没有 `reportMode` 概念。
 **建议**：`switchReportMode` 语义未证（可能是「上报模式」/设备上传状态），**不实现**；在 iOS 待查清单登记。若以后要做需 Ghidra 看命令码与 K3 是否支持。
@@ -113,6 +124,8 @@
 - OAD：iOS `TSCONFIG` 之外有 `F000FFC0/FFC1/FFC2`、`F000FFD0/D1/D2`（`strings.txt:58481-58491`）、`TI_IMG_IDENTIFY/TI_IMG_BLOCK/USB_IMG_*`、`updateAreaA/B`、`ZWFirmwareUpgrdeAlert` 等，和 Android 一致。**仍坚持只读不写**（`pages/DevicePage.ets:922-934`），不是差距。
 
 ### X3（P3，仅登记）iOS 独有、Android 没有、K3 是否支持未证的协议能力
+
+> **第七轮补记**：见 docs/26 §2–§3——这些方法在 `ZWMfiController`（USB/MFi，经 `EADSessionController writeData:`），不是 BLE；音频/亮度/显示/设备日志为 K5 专属；「随机点击范围」非 K5 也显示但仍无 K3 BLE 证据；`switchReportMode` 等 4 项应移出「iOS 独有」。
 
 `otool-ov.txt:132486-132555`（ZWMfiController）里有一组 Android 反编译源码中搜不到等价物的方法：
 

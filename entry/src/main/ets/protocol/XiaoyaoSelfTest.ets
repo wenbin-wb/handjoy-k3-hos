@@ -686,9 +686,3 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   return items;
 }
 
-/** 自检结果摘要（UI 侧展示用） */
-export class XyTestSummary {
-  total: number = 0;
-  passed: number = 0;
-  failed: Array<string> = [];
-}
