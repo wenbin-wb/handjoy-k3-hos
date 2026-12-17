@@ -82,7 +82,8 @@ devecocli run --device <真机序列号>     # devecocli device list 查看
 
 | 路径 | 状态 | 说明 |
 |---|---|---|
-| `apps/android/zhiwan.apk` | ✅ **已入库** | 原版 APK（21 MB），唯一的一手输入 |
+| `apps/android/zhiwan_1.30.3.3326.apk` | ✅ **已入库** | 新版基准 APK（35.9 MB，`1.30.3.3326_204c3bc`，`com.zz.a`） |
+| `apps/android/zhiwan.apk` | ✅ **已入库** | 早期归档 APK（21 MB，`1.30.2.1839_1552488`，`com.sta.mz`） |
 | `re/` | ❌ 不入库 | 反编译产物（约 130 MB：jadx 源码、apktool 资源、DEX），完全可再生产 |
 | `tools/jadx/`、`tools/*.jar` | ❌ 不入库 | jadx/apktool 二进制（约 145 MB），脚本按需下载 |
 

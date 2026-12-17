@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# 从仓库内的 apps/android/zhiwan.apk 一键生成全部反编译产物。
+# 从仓库内的 apps/android/zhiwan_1.30.3.3326.apk（当前基准，可通过 APK_FILE 覆盖）一键生成全部反编译产物。
 #
 # 仓库只提交原版安装包（一手输入），不提交反编译产物（约 130 MB，完全可再生产）。
+# 旧版归档 apps/android/zhiwan.apk（v1.30.2.1839）仍保留作历史对照。
 # 换机 / 新克隆后执行本脚本即可重建 docs 里所有 `文件:行号` 证据所依赖的源码树。
 #
 # 产物目录（均在 .gitignore 中，不入库）：
@@ -53,10 +54,10 @@ run_lenient() {
 }
 
 # ---------- 1. 前置检查：APK ----------
-APK_FILE="$ROOT/apps/android/zhiwan.apk"
-[[ -f "$APK_FILE" ]] || die "找不到 apps/android/zhiwan.apk。它应随仓库提交；缺失时从 git 取回：
-  git checkout HEAD -- apps/android/zhiwan.apk"
-info "APK: $(du -h "$APK_FILE" | cut -f1)"
+APK_FILE="${APK_FILE:-$ROOT/apps/android/zhiwan_1.30.3.3326.apk}"
+[[ -f "$APK_FILE" ]] || die "找不到 $APK_FILE。默认应存在 apps/android/zhiwan_1.30.3.3326.apk；缺失时从 git 取回：
+  git checkout HEAD -- apps/android/zhiwan_1.30.3.3326.apk"
+info "APK: $(basename "$APK_FILE") ($(du -h "$APK_FILE" | cut -f1))"
 
 # ---------- 2. 定位 Java ----------
 if [[ -z "$JAVA_EXE" ]]; then
@@ -199,7 +200,7 @@ PY
     die "缺少 unzip（也没有 python3 可替代）。请安装 unzip 后重试。"
   fi
 else
-  echo "  > unzip -q apps/android/zhiwan.apk -d re/android/apk"
+  echo "  > unzip -q $(basename "$APK_FILE") -d re/android/apk"
 fi
 
 if [[ $DRY_RUN -eq 0 ]]; then
@@ -279,8 +280,10 @@ check_count 're/android/apktool/res 下的文件' "$ROOT/re/android/apktool/res"
 check_count 're/android/jadx_extra 下的文件' "$ROOT/re/android/jadx_extra" 10
 
 for k in \
-  "re/android/jadx/sources/z1/acj.java" \
-  "re/android/jadx/sources/z1/acd.java" \
+  "re/android/jadx/sources/z1/aae.java" \
+  "re/android/jadx/sources/z1/yv.java" \
+  "re/android/jadx/sources/com/handjoy/utman/hjdevice/e.java" \
+  "re/android/jadx/sources/com/handjoy/utman/hjdevice/i.java" \
   "re/android/jadx/sources/com/handjoy/utman/drag/views/container/DragViewLoadContainer.java" \
   "re/android/apktool/res/values/strings.xml"
 do

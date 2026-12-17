@@ -1,7 +1,7 @@
 # HandJoy 键位映射：数据模型 + 运行时映射引擎（逆向规格）
 
-> 目标 APK：`apps/android/zhiwan.apk`，包名 `com.sta.mz`，应用名 HandJoy 键鼠配置工具（内部代号 `utman`）。
-> 证据来源：`re/android/jadx/sources/`（jadx 反编译，主 DEX + `classes2.dex` 混淆栈 `z1.*`）、`re/android/apktool/smali*/`（smali 交叉验证，用于 jadx 丢失的 switch 分支）、`re/android/apktool/res/values/strings.xml`（控件官方中文名）、`re/android/apk/assets/touchdata/*/default.d|default.v`（**真实出厂预设样本**）。
+> 当前基准 APK：`apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，包名 `com.zz.a`）；早期归档 `apps/android/zhiwan.apk`（`1.30.2.1839_1552488`，包名 `com.sta.mz`）。
+> 证据来源：`re/android/jadx/sources/`（jadx 反编译，主 DEX + `classes2.dex` 混淆栈 `z1.*`）、`re/android/apktool/smali*/`（smali 交叉验证）、`re/android/apktool/res/values/strings.xml`（控件官方中文名）、`re/android/apk/assets/touchdata/*/default.d|default.v`（**经校验与 `1.30.3.3326` 逐文件一致**）。新旧包 `z1.*` 混淆类名对照见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)。
 > 行号引用格式：`相对路径:行号`。凡「未确认」= 静态分析未闭环，已注明检索范围。
 > 文档日期：2026-12-11。BLE 传输层见同目录 `01-ble-protocol.md`，本文只讲「映射数据 + 映射引擎」。
 

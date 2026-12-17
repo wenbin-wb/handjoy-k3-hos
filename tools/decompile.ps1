@@ -1,9 +1,11 @@
 ﻿<#
 .SYNOPSIS
-  从仓库内的 apps/android/zhiwan.apk 一键生成全部反编译产物（re/android/{jadx,apktool,extra,jadx_extra}）。
+  从仓库内的 apps/android/zhiwan_1.30.3.3326.apk（当前基准，可通过 -ApkPath 覆盖）一键生成全部反编译产物（re/android/{jadx,apktool,extra,jadx_extra}）。
 
 .DESCRIPTION
   仓库只提交原版 APK（一手输入），不提交反编译产物（约 130 MB，且完全可再生产）。
+  默认反编译新版基准 apps/android/zhiwan_1.30.3.3326.apk（v1.30.3.3326，com.zz.a）；
+  早期归档 apps/android/zhiwan.apk（v1.30.2.1839，com.sta.mz）仍保留作历史对照。
   换机 / 新克隆后执行本脚本即可重建 docs 里所有 `文件:行号` 证据所依赖的源码树。
 
   产物目录（均在 .gitignore 中，不入库）：
@@ -29,6 +31,7 @@
 param(
     [switch]$SkipDownload,
     [switch]$DryRun,
+    [string]$ApkPath = '',
     [string]$JavaExe = '',
     [string]$JadxVersion = '1.5.1',
     [string]$ApktoolVersion = '2.9.3'
@@ -62,11 +65,16 @@ function Run([string]$exe, [string[]]$argv, [string]$label) {
 }
 
 # ---------- 1. 前置检查：APK ----------
-$Apk = Join-Path $Root 'apps\android\zhiwan.apk'
-if (-not (Test-Path $Apk)) {
-    Die "找不到 apps/android/zhiwan.apk。它应随仓库一起提交（一手输入）；若缺失请从 git 历史取回：`n  git checkout HEAD -- apps/android/zhiwan.apk"
+$DefaultRelApk = 'apps\android\zhiwan_1.30.3.3326.apk'
+$Apk = if ($ApkPath) {
+    if ([IO.Path]::IsPathRooted($ApkPath)) { $ApkPath } else { Join-Path $Root $ApkPath }
+} else {
+    Join-Path $Root $DefaultRelApk
 }
-Info ("APK: {0:N1} MB" -f ((Get-Item $Apk).Length / 1MB))
+if (-not (Test-Path $Apk)) {
+    Die "找不到 $Apk。默认应存在 $DefaultRelApk（随仓库提交）；若缺失请从 git 历史取回：`n  git checkout HEAD -- apps/android/zhiwan_1.30.3.3326.apk"
+}
+Info ("APK: {0} ({1:N1} MB)" -f (Split-Path -Leaf $Apk), ((Get-Item $Apk).Length / 1MB))
 
 # ---------- 2. 定位 Java ----------
 if (-not $JavaExe) {
@@ -165,7 +173,7 @@ if (-not $DryRun) {
     Copy-Item $Apk (Join-Path $env:TEMP 'zhiwan-unzip.zip') -Force
     Expand-Archive -Path (Join-Path $env:TEMP 'zhiwan-unzip.zip') -DestinationPath $ReApk -Force
     Remove-Item (Join-Path $env:TEMP 'zhiwan-unzip.zip') -Force -ErrorAction SilentlyContinue
-} else { Write-Host "  > Expand-Archive apps/android/zhiwan.apk -> re/android/apk" -ForegroundColor DarkGray }
+} else { Write-Host ("  > Expand-Archive {0} -> re/android/apk" -f (Split-Path -Leaf $Apk)) -ForegroundColor DarkGray }
 
 $Dexes = @(Get-ChildItem $ReApk -Filter 'classes*.dex' -ErrorAction SilentlyContinue | Sort-Object Name)
 if ($DryRun) {
@@ -243,10 +251,12 @@ foreach ($c in $checks) {
     Write-Host ("  {0,-32} {1,6} 个  {2}" -f $c.Name, $n, $flag)
     if ($n -lt $c.Min) { $ok = $false }
 }
-# 关键证据文件抽查（docs 引用的入口）
+# 关键证据文件抽查（1.30.3.3326 基准入口）
 $keyFiles = @(
-    're\android\jadx\sources\z1\acj.java',
-    're\android\jadx\sources\z1\acd.java',
+    're\android\jadx\sources\z1\aae.java',
+    're\android\jadx\sources\z1\yv.java',
+    're\android\jadx\sources\com\handjoy\utman\hjdevice\e.java',
+    're\android\jadx\sources\com\handjoy\utman\hjdevice\i.java',
     're\android\jadx\sources\com\handjoy\utman\drag\views\container\DragViewLoadContainer.java',
     're\android\apktool\res\values\strings.xml'
 )

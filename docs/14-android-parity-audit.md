@@ -3,7 +3,7 @@
 > 目的：回答「安卓所有功能是否都迁移过来了」。本文是**可核查的完整性清单**，
 > 逐项给出「安卓实现位置 → 鸿蒙实现位置 → 状态」或「不做 + 源码依据」。
 >
-> 采集基线：APK `1.30.2.1839_1552488`（`com.sta.mz`），反编译产物见 `re/android/jadx/sources`、`re/android/apktool/res`。
+> 历史采集基线：早期对照基于 `apps/android/zhiwan.apk`（`1.30.2.1839_1552488`，`com.sta.mz`）；**当前仓库基准已升级至 `apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，`com.zz.a`）**，新包变化与类名映射见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)。
 > 行号随 APK 版本漂移；换版本需重跑核对。
 >
 > 最近更新：2026-12-15（无人值守轮次）
@@ -184,7 +184,7 @@
 
 ## 6. 核查方法（可复现）
 
-> **前置**：下列命令依赖 `re/`（反编译产物）。仓库只提交 `apps/android/zhiwan.apk`，产物由
+> **前置**：下列命令依赖 `re/`（反编译产物）。仓库提交 `apps/android/zhiwan_1.30.3.3326.apk`（当前基准）及 `apps/android/zhiwan.apk`（旧版归档），产物由
 > `bash tools/decompile.sh`（或 `pwsh -File tools/decompile.ps1`）生成，见 `tools/README.md`。
 
 ```powershell

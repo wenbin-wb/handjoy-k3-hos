@@ -778,6 +778,10 @@ export class HjSelfTest {
       `${HjDeviceName.matchType('HJ K3       F82')}`);
     HjSelfTest.add(report, '型号匹配：小写 "hj k3" → 6', '6', `${HjDeviceName.matchType('hj k3')}`);
     HjSelfTest.add(report, '型号匹配："HJ D3" → 3', '3', `${HjDeviceName.matchType('HJ D3')}`);
+    HjSelfTest.add(report, '型号匹配："HJ D4" → 3', '3', `${HjDeviceName.matchType('HJ D4')}`);
+    HjSelfTest.add(report, '型号匹配：精确 "D4" → 3 / label=D4', '3/D4',
+      `${HjDeviceName.matchType('D4')}/${HjDeviceName.toModel('D4').label}`);
+    HjSelfTest.add(report, '型号匹配："D400" 不误判 → -1', '-1', `${HjDeviceName.matchType('D400')}`);
     HjSelfTest.add(report, '型号匹配："STK M" → 3', '3', `${HjDeviceName.matchType('STK M')}`);
     HjSelfTest.add(report, '型号匹配：非 HandJoy 设备 → -1', '-1', `${HjDeviceName.matchType('DUDUAUTO')}`);
     HjSelfTest.add(report, '型号显示名："HJ K3       F82" → K3', 'K3',

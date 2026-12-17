@@ -136,6 +136,11 @@ export class HjDeviceName {
         return parseInt(HjDeviceName.TABLE[i][1], 10);
       }
     }
+    // 对照 1.30.3.3326 hjdevice/b.java:43（str.equals("D4")）与 hjdevice/a.java:151：
+    // 仅精确等于 "D4" 时归入 type=3（幽眼），不做前缀匹配以免误判其它 "D4..." 蓝牙设备。
+    if (upper === 'D4') {
+      return 3;
+    }
     return -1;
   }
 
@@ -168,7 +173,7 @@ export class HjDeviceName {
     return info;
   }
 
-  /** 手动型号选择用的候选列表（对照安卓 DeviceSelectActivity 的 9 个型号，type 依 hjdevice/a.java） */
+  /** 手动型号选择用的候选列表（对照安卓 DeviceSelectActivity 与 hjdevice/a.java） */
   static candidates(): Array<HjModelInfo> {
     const out: Array<HjModelInfo> = [];
     const raw: Array<Array<string>> = [
@@ -181,6 +186,7 @@ export class HjDeviceName {
       // 这里的 3 是按 Kmax 同族推定，未经源码核实（复核 D16）。若后续拿到设备回包可校正。
       ['HJ KMAX2', '3', 'Kmax2'],
       ['HJ D3', '3', 'D3'],
+      ['HJ D4', '3', 'D4'],
       ['HJ XMAX', '8', 'Xmax'],
       ['HJ NANO', '8', 'Nano']
     ];
@@ -200,6 +206,9 @@ export class HjDeviceName {
       if (upper.startsWith(HjDeviceName.normalize(HjDeviceName.TABLE[i][0]))) {
         return HjDeviceName.TABLE[i][2];
       }
+    }
+    if (upper === 'D4') {
+      return 'D4';
     }
     return '未知型号';
   }

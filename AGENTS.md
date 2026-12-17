@@ -23,7 +23,7 @@
 ## 2. 核心对齐与防失效铁律
 
 1. **协议与编解码唯一基准**：
-   - 任何协议帧、特征值 UUID、坐标换算、键码表、编解码分支、默认参数，**唯一基准是 `re/android/jadx/sources/` 反编译 Java 源码**（若本地无 `re/`，先按 `tools/README.md` 从 `apps/android/zhiwan.apk` 反编译）。
+   - 任何协议帧、特征值 UUID、坐标换算、键码表、编解码分支、默认参数，**唯一基准是 `re/android/jadx/sources/` 反编译 Java 源码**（若本地无 `re/`，先按 `tools/README.md` 从 `apps/android/zhiwan_1.30.3.3326.apk` 反编译；`apps/android/zhiwan.apk` 为旧版 `1.30.2.1839` 归档，仅作历史对照）。
    - 禁止凭「看起来合理」自行实现或修改协议逻辑；`docs/*.md` 与 `*SelfTest.ets` 仅作辅助，发现冲突时以 Java 源码为准。
 2. **外设模式生命周期（防键盘死锁）**：
    - 进入键位编辑（`EditorPage`）或输入测试（`InputPage`）切换为配置模式（`HjConnectType.CONFIG = 1`）。

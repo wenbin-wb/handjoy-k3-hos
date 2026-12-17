@@ -1,8 +1,9 @@
 # 逍遥模式（映射写入外设）协议规格
 
 > 目标：把「按键 → 屏幕触点/摇杆/视角」的映射**写进键盘芯片**，之后脱离 App 也能玩。
-> 逆向依据：`z1/adl.java`（V2XiaoyaoStrategy）、`z1/abw.java`（ConfigWriteParams）、`z1/acc.java`（HeaderConverter）、`z1/aca.java`、`z1/acd.java`、`z1/ace.java`、`z1/acf.java`、`z1/abx.java`/`aby.java`（宏）、`com/handjoy/utman/hjdevice/k.java`（键码）、`touchservice/entity/BaseBean.java`（坐标变换）。
-> 文档日期：2026-12-12。`re/android/jadx/sources/` 下可逐行复核。
+> 当前基准 APK：`apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，对应 `z1/aae.java` `V2XiaoyaoStrategy`、`z1/yv.java` `ConfigWriteParams`、`z1/zb.java` `HeaderConverter`、`z1/yz.java`、`z1/zc.java`、`z1/zd.java`、`z1/ze.java`、`z1/yw.java`/`yx.java`、`hjdevice/n.java`；完整新旧类名映射与 K5/K6/D4 差异见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)）。
+> 下文保留初版 `1.30.2.1839` 类名/行号作历史核对记录；经 2026-12-17 对比验证，**BLE 设备（K3/D3/D4/Tmax）在 `1.30.3.3326` 中的逍遥编码与通道完全一致**。
+> 文档日期：2026-12-12（2026-12-17 升级基准核验）。`re/android/jadx/sources/` 下可逐行复核。
 
 ---
 

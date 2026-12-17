@@ -1,7 +1,8 @@
 # ── 本仓库刻意不入库的内容 ──
 #
 # 原始安装包统一放 apps/（入库，一手输入）：
-#   apps/android/zhiwan.apk
+#   apps/android/zhiwan_1.30.3.3326.apk（当前基准，1.30.3.3326_204c3bc，com.zz.a）
+#   apps/android/zhiwan.apk（早期归档，1.30.2.1839_1552488，com.sta.mz）
 #   apps/ios/zhiwan_4.4.35.ipa
 #
 # 反编译与解包产物全部放 re/（不入库，完全可由 apps/ 重建）：

@@ -2,7 +2,7 @@
 
 > 代码仓库（私有）：<https://github.com/wenbin-wb/handjoy-k3-hos>
 >
-> 原 Android 配置工具（`apps/android/zhiwan.apk`，包名 `com.sta.mz`）已停止维护且无鸿蒙版。本工程完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
+> 原 Android 配置工具（`apps/android/zhiwan_1.30.3.3326.apk`，`1.30.3.3326_204c3bc`，包名 `com.zz.a`；旧版归档 `apps/android/zhiwan.apk`，`1.30.2.1839_1552488`，包名 `com.sta.mz`）已停止官方维护且无鸿蒙版。本工程以新版 APK 为基准完成**协议逆向**，并在鸿蒙上重建了一套**符合鸿蒙规范**的设备配置与诊断应用。
 
 - 当前版本：**v2.2.2**（API 26 / HarmonyOS 7.0）
 - 安装包：构建产物 `entry/build/default/outputs/default/entry-default-signed.hap`（`dist/` 不入库；需本机签名后 `devecocli build`）
@@ -92,6 +92,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 | [docs/25-round6-audit-fixes.md](docs/25-round6-audit-fixes.md) | 第六轮整体审查（代码/体验/工程/iOS）与修复（自动存档回归、重连计数等；无 Issue 巡检轮） |
 | [docs/26-ios-only-protocol-review.md](docs/26-ios-only-protocol-review.md) | iOS 独有协议项（发包间隔/音频/随机点击/辅助触控/回中延迟等）逐项评估：是什么、K3 适不适用、该不该实现 |
 | [docs/27-round7-followup.md](docs/27-round7-followup.md) | 第七轮收尾：在线同步总超时/取消、缓存异步读、诊断文案分层、死代码清理与验证 |
+| [docs/28-apk-1.30.3.3326-diff.md](docs/28-apk-1.30.3.3326-diff.md) | **基准升级至 `1.30.3.3326` 对比报告**：协议差异、新增 USB 设备（K5/K6/New K5）、D4 幽眼专项说明与新旧类名映射 |
 
 ### 协议与实现参考
 
@@ -111,7 +112,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 
 ### 逆向基准（仓库只放 APK，产物一条命令重建）
 
-仓库只提交 `apps/android/zhiwan.apk`（原版 App，一手输入，21 MB）；反编译产物约 130 MB 完全可再生产，
+仓库提交新版基准 `apps/android/zhiwan_1.30.3.3326.apk`（35.9 MB，同时保留 `apps/android/zhiwan.apk` 为早期 `1.30.2.1839` 对照归档）；反编译产物约 130+ MB 完全可再生产，
 **不入库**。新克隆 / 换机后先跑一次：
 
 ```bash

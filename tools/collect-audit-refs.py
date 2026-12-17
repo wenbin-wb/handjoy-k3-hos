@@ -4,8 +4,8 @@
 背景：docs/13、docs/14、docs/15 有数百处证据引用，指向 `re/android/jadx/sources/**`（反编译 Java）
 与 `re/android/apktool`（资源/文案/布局）。
 
-前置：`re/android/` 需先由 `tools/decompile.sh`（或 `decompile.ps1`）生成 —— 仓库只提交
-`apps/android/zhiwan.apk`，反编译产物不入库。
+前置：`re/android/` 需先由 `tools/decompile.sh`（或 `decompile.ps1`）生成 —— 仓库提交
+`apps/android/zhiwan_1.30.3.3326.apk`（当前默认基准）及 `apps/android/zhiwan.apk`（早期归档），反编译产物不入库。
 
 用法（在仓库根执行）：
     python tools/collect-audit-refs.py            # 只检查文件是否存在

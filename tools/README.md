@@ -4,7 +4,7 @@
 
 | | 说明 |
 |---|---|
-| ✅ **入库** | `apps/android/zhiwan.apk`（21 MB）、`apps/ios/zhiwan_4.4.35.ipa`（14.9 MB） |
+| ✅ **入库** | `apps/android/zhiwan_1.30.3.3326.apk`（当前基准，`1.30.3.3326_204c3bc`，`com.zz.a`，35.9 MB）、`apps/android/zhiwan.apk`（历史归档，`1.30.2.1839_1552488`，`com.sta.mz`，21 MB）、`apps/ios/zhiwan_4.4.35.ipa`（14.9 MB） |
 | ❌ **不入库** | `re/` 全部反编译与解包产物 —— 完全可由 `apps/` 重新生成，没必要在每次 `git clone` 时下载 |
 | ❌ **不入库** | jadx / apktool 工具二进制（约 145 MB）—— 由脚本按需下载，或从旧机器拷贝 |
 
@@ -78,8 +78,9 @@ pwsh -File tools/decompile.ps1 -JadxVersion 1.5.0 -ApktoolVersion 2.9.2
 JADX_VERSION=1.5.0 bash tools/decompile.sh
 ```
 
-> **版本一致性提醒**：`docs/13`、`docs/14`、`docs/15` 里的行号是按 jadx 1.5.1 的产物写的。
-> 换版本后行号会漂移，用下面的校验脚本能立刻发现。
+> **版本一致性提醒**：`docs/13`、`docs/14`、`docs/15` 里的早期行号是按 `zhiwan.apk`（1.30.2.1839）+ jadx 1.5.1 写的；
+> 当前反编译脚本已切换至新版基准 `apps/android/zhiwan_1.30.3.3326.apk`（1.30.3.3326），新旧类名对照见 `docs/28-apk-1.30.3.3326-diff.md`。
+> 如需重建旧版，可传 `-ApkPath apps\android\zhiwan.apk`（Windows）或 `APK_FILE=apps/android/zhiwan.apk`（Linux/macOS）。
 
 ## 反编译完成后的校验
 

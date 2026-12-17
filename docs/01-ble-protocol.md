@@ -1,8 +1,8 @@
 # HandJoy 键鼠外设 BLE 协议规格（逆向结论）
 
-> 目标 APK：`apps/android/zhiwan.apk`，包名 `com.sta.mz`，应用名 HandJoy 键鼠配置工具（内部代号 utman / zhiwan）。
-> 证据均来自反编译源码：`re/android/jadx/sources/`（主 DEX）与 `re/android/jadx/sources/` 内 `z1.*`（混淆后的协议栈，来自 classes2.dex）。
-> 文档日期：2026-12-11。凡标「未确认」者为静态分析未闭环处。
+> 当前基准 APK：`apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，包名 `com.zz.a`）；早期归档 `apps/android/zhiwan.apk`（`1.30.2.1839_1552488`，包名 `com.sta.mz`）。
+> 证据均来自反编译源码：`re/android/jadx/sources/`（主 DEX）与 `re/android/jadx/sources/` 内 `z1.*`（混淆后的协议栈，来自 classes2.dex）。下表保留初版 `1.30.2.1839` 混淆类名作追踪依据，新包 `1.30.3.3326` 的协议/设备差异与新旧类名对照见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)。
+> 文档日期：2026-12-11（2026-12-17 切换至 `1.30.3.3326` 基准核对）。凡标「未确认」者为静态分析未闭环处。
 
 ---
 
@@ -30,19 +30,20 @@
 |---|---|---|---|---|
 | `HandJoy M2` | M2 | 1 | `ade`（NProStrategy 默认） | V1 |
 | `HandJoy nPro` / `HandJoy Pro` / `HandJoyn` / `HJ npro2` | nPro | 2 | `ade` | V1 |
-| `HJ kmax` / `STK M` / `HJ D3` / `HJ D4` | Kmax / D3 / D4 | 3 | `add`（V1）/ `adh`（V2, deviceType==3 且 `y==true`） | V1+V2 |
-| `HJ D4`（广播名恰为 `D4` 时） | D4 | 10（`DeviceTypeWrap` 特判） | 同上 | V1+V2 |
+| `HJ kmax` / `STK M` / `HJ D3` / `HJ D4` | Kmax / D3 / D4 | 3 | `add` / `adh`（`3326`：`zw` / `aaa`） | V1+V2 |
+| `D4`（广播名恰为 `D4` / USB AOA） | D4（幽眼） | BLE：`wrapType=10`（`3326` 返回 `"D4"`）；USB：`259`（`256+3`） | BLE 同 `Kmax/D3`；USB 走 `afv`+`afs`（`afz`） | V1+V2 / USB AOA |
 | `HJ tmax` | Tmax | 4 | `adg`（V1）/ `adk`（V2） | V1+V2 |
 | `HY01` | HY01 触摸板 | 5 | `adb` + `packet.v1.b`（HYPad 状态机） | V1(SDK 变体) |
 | `HJ King1` / `HJ K3` | King1 / K3 | 6 | `adc`（V1）/ `adj`（V2） | V1+V2 |
 | `HSPro` | HSPro | 7 | `ada`（自研 10 字节触摸点报文） | V1 变体 |
 | `HJ Xmax` / `HJ Nano` / `Handjoy-X` | Xmax / Nano | 8 | `adm`（V1）/ `adn`（V2） | V1+V2 |
+| `K5` / `K6` / `New K5`（`1.30.3.3326` 新增） | K5 / K6 / New K5 | 387 / 388 / 389 | `afv` + `afx`（USB Host：`aga`/`agb`/`agc`） | USB Host（非 BLE） |
 | `^HJ \w+ +U[0-9a-fA-F]{3}$` | OAD 升级模式设备 | —（`devSubType=31`） | `adf`（OAD 策略） | — |
 | `^HJ \w+ +D[0-9a-fA-F]{3}$` | DFU 模式设备 | —（`devSubType=32`） | `adf` | — |
 
 证据：`re/android/jadx/sources/com/handjoy/utman/hjdevice/a.java:71-98`（`getDeviceType`）、`a.java:34-43` 与 `100-106`（子类型正则）、`b.java:34-57` 与 `99-124`（型号→显示名）、`hjdevice/d.java:255-313`（策略选择）。
 
-> 注：`a.java:14-32` 的 `a(int)/b(int)/c(int)/d(int)/g(String)` 在本 APK 中恒返回 `false`，属被裁剪的机型判定，不影响协议。
+> 注：`a.java:13-31` 的 `b(int)/c(int)/d(int)/g(String)` 在 `3326` 中仍恒返回 `false`（仅 `a(int)` 为 `i == 5`），而 `a(HJDevice)`（`a.java:150-152`）在 `3326` 已额外加入 `"D4"` 匹配。
 
 ---
 
