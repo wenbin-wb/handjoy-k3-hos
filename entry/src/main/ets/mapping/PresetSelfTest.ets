@@ -19,7 +19,7 @@ import { PresetLibrary, PresetMeta } from './PresetLibrary';
 import {
   CatalogConst, CatalogGame, CatalogGamesResult, CatalogModel, CatalogPresetIndexResult
 } from './CatalogModel';
-import { CatalogSync } from './CatalogSync';
+import { CatalogSync, CatalogSyncCancel } from './CatalogSync';
 import { XyBridgeResult, XyPresetBridge } from '../protocol/XyPresetBridge';
 
 export class PresetTestItem {
@@ -414,6 +414,22 @@ export function runCatalogSelfTest(): Array<PresetTestItem> {
   equal(items, '#84 非 http(s) 源被忽略 / 合法性判断', '|false|true',
     `${CatalogSync.normalizeSourceUrl('ftp://example.com/catalog')}|` +
       `${CatalogSync.isValidSourceUrl('ftp://x')}|${CatalogSync.isValidSourceUrl('https://x')}`);
+
+  // 第七轮：在线检查「总预算 / 取消」的纯逻辑（不联网；真实请求预算由 syncInner 的检查点使用这些函数）
+  equal(items, '#84 总预算：剩余时间计算（3000 / 已耗尽=0）', '3000|0',
+    `${CatalogSync.remainingMs(13000, 10000)}|${CatalogSync.remainingMs(10000, 13000)}`);
+  equal(items, '#84 单次超时不超过剩余预算（5s/3s、5s/9s、8s/9s）', '3000|5000|8000',
+    `${CatalogSync.capTimeout(5000, 3000)}|${CatalogSync.capTimeout(5000, 9000)}|` +
+      `${CatalogSync.capTimeout(8000, 9000)}`);
+  equal(items, '#84 剩余预算为 0 → 请求超时 0（不再发请求）', '0', `${CatalogSync.capTimeout(5000, 0)}`);
+  const cancelToken: CatalogSyncCancel = new CatalogSyncCancel();
+  const beforeCancel: boolean = cancelToken.cancelled;
+  cancelToken.cancel();
+  equal(items, '#84 取消令牌：初始 false → cancel() 后 true（幂等）', 'false|true|true',
+    `${beforeCancel}|${cancelToken.cancelled}|${cancelToken.cancelled}`);
+  equal(items, '#84 检查点：无预算=继续 / 未到点=继续 / 到点=timeout / 取消=cancel', '||timeout|cancel',
+    `${CatalogSync.stopReason(null, 0, 1000)}|${CatalogSync.stopReason(null, 2000, 1000)}|` +
+      `${CatalogSync.stopReason(null, 1000, 1000)}|${CatalogSync.stopReason(cancelToken, 0, 1000)}`);
 
   return items;
 }

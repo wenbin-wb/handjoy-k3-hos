@@ -38,13 +38,6 @@ export class MacroTestItem {
   pass: boolean = false;
 }
 
-/** 自检结果摘要（UI 侧展示用） */
-export class MacroTestSummary {
-  total: number = 0;
-  passed: number = 0;
-  failed: Array<string> = [];
-}
-
 /** 屏幕短边（`encode` 不读它，这里固定传一个真实值以证明字节与它无关） */
 const SCREEN_MIN: number = 1080;
 

@@ -1,5 +1,7 @@
 # 19 · 第三轮审核修复报告（Issue #44–#47，2026-12-16）
 
+> **历史快照**：本文的检查数字（56 文件等）是第三轮当时的值；后续见 [docs/23](23-fifth-round-report.md)（第五轮）与 [docs/25](25-round6-audit-fixes.md)（第六轮），当前值以 docs/25 §5 为准。
+
 > 结论：#44–#47 均已修复；`devecocli build` 在**清理缓存后 0 Error / 0 告警**；`check lint` 0 error / 9 warning（既有 custom-component 提示）；`check arkts` 0 error（56 文件）；Node 自检 100/82/54/55/62/34 全绿。真机 K3 回归见 §3（本次会话中设备一度断开，未完成部分如实标注）。
 
 ## 逐项

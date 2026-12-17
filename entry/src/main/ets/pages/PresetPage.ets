@@ -14,7 +14,7 @@ import { PresetCodec } from '../mapping/PresetCodec';
 import { MappingKey, MappingPreset, PresetParseResult, MappingConst } from '../mapping/MappingTypes';
 import { PresetLibrary, PresetMeta, PresetGroup } from '../mapping/PresetLibrary';
 import { CatalogConst, CatalogGame, CatalogGames } from '../mapping/CatalogModel';
-import { CatalogSync, CatalogSyncResult } from '../mapping/CatalogSync';
+import { CatalogSync, CatalogSyncCancel, CatalogSyncResult } from '../mapping/CatalogSync';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { XyConst } from '../common/XyUuids';
@@ -78,6 +78,8 @@ export struct PresetPage {
   private listener: HjListener = new HjListener();
   /** selectMeta 的请求序号：快速连点预置时只接受最新选择的结果（防高亮/详情错配） */
   private selectSeq: number = 0;
+  /** 正在进行的在线检查的取消令牌（用户点「取消检查」或页面销毁时 cancel()） */
+  private syncCancel: CatalogSyncCancel | null = null;
   /** 玩家语言下的常用配置名（确认弹窗 / 成功 toast 用；技术名 A 空间只留专业模式与日志） */
   private static readonly APPLY_SPACE_LABEL: string = '配置 1（常用 / 自动）';
 
@@ -99,6 +101,11 @@ export struct PresetPage {
 
   aboutToDisappear(): void {
     this.session.removeListener(this.listener);
+    // 页面销毁：取消在途的在线检查，避免 await 回来后继续改已销毁页面的状态、白等网络
+    if (this.syncCancel !== null) {
+      this.syncCancel.cancel();
+      this.syncCancel = null;
+    }
   }
 
   private loadSaved(): void {
@@ -120,8 +127,9 @@ export struct PresetPage {
     try {
       const builtin: Array<PresetMeta> = await PresetLibrary.listBuiltin(this.rm());
       const builtinGames: CatalogGames = await PresetLibrary.loadGames(this.rm());
-      const cachedGames: CatalogGames = CatalogSync.loadCachedGames(this.filesDir());
-      const online: Array<PresetMeta> = CatalogSync.listCachedPresets(this.filesDir());
+      // 在线缓存的读盘/逐份校验走异步 IO（第七轮：避免 loadList 在 UI 线程同步读盘）
+      const cachedGames: CatalogGames = await CatalogSync.loadCachedGamesAsync(this.filesDir());
+      const online: Array<PresetMeta> = await CatalogSync.listCachedPresetsAsync(this.filesDir());
       const mergedGames: Array<CatalogGame> = PresetPage.mergeGames(builtinGames.games, cachedGames.games);
       const merged: Array<PresetMeta> = PresetPage.mergeMetas(builtin, online);
       // 在线缓存里的游戏名可能比内置记录新：按合并后的 games 重新关联一遍（循环内用局部量，不读 @State）
@@ -308,17 +316,21 @@ export struct PresetPage {
           })
 
         Row({ space: 8 }) {
-          Button(this.syncing ? '正在检查…' : '检查在线配置更新')
+          Button(this.syncing ? '取消检查' : '检查在线配置更新')
             .height($r('app.float.touch_min'))
             .layoutWeight(1)
             .fontSize(12)
             .backgroundColor($r('app.color.btn_secondary_bg'))
             .fontColor($r('app.color.text_primary'))
-            .enabled(!this.syncing)
             .onClick(() => {
-              this.checkOnline();
+              if (this.syncing) {
+                this.cancelOnlineCheck();
+              } else {
+                this.checkOnline();
+              }
             })
-            .accessibilityText('检查在线配置更新；失败时继续使用已缓存或内置配置')
+            .accessibilityText(this.syncing ? '取消正在进行的在线配置检查'
+              : '检查在线配置更新；失败时继续使用已缓存或内置配置')
           Text(this.sourceUrl.length > 0 ? '改配置源' : '自定义配置源')
             .fontSize(12)
             .fontColor(this.syncing ? $r('app.color.text_tertiary') : $r('app.color.brand_text'))
@@ -1030,8 +1042,9 @@ export struct PresetPage {
       } else {
         const readErr: number = this.session.getLastMapReadError();
         if (readErr !== 0) {
-          showToast(this.getUIContext(),
-            `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`, AppConst.TOAST_LONG_MS);
+          showToast(this.getUIContext(), this.developerMode
+            ? `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`
+            : '写前读取失败，无法备份，已取消写入；请靠近键盘后重试', AppConst.TOAST_LONG_MS);
           AppLog.warn('xy', `预置页写前回读失败（${readErr}），取消写入`);
           return;
         }
@@ -1040,7 +1053,8 @@ export struct PresetPage {
       const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
       const rcText: string = XyConst.describeError(rc);
       if (rc !== XyConst.ERR_OK) {
-        showToast(this.getUIContext(), `写入失败（返回码 ${rc}）：${rcText}`, AppConst.TOAST_LONG_MS);
+        showToast(this.getUIContext(),
+          this.developerMode ? `写入失败（返回码 ${rc}）：${rcText}` : `写入失败：${rcText}`, AppConst.TOAST_LONG_MS);
         return;
       }
       // 写后回读逐字节比对；header[3] 是调用方传值，设备回读恒为 0，跳过
@@ -1077,7 +1091,7 @@ export struct PresetPage {
             macroFail = this.developerMode
               ? `映射已写入，但按键宏「${p.macro.name}」写入失败（槽位 ${p.slot}，返回码 ${mrc}：` +
                 `${XyConst.describeError(mrc)}）；请靠近键盘后重试`
-              : `映射已写入，但按键宏「${p.macro.name}」写入失败（错误码 ${mrc}）；请靠近键盘后重试`;
+              : `映射已写入，但按键宏「${p.macro.name}」写入失败；请靠近键盘后重试`;
             AppLog.warn('xy', `预置页按键宏写入失败：${p.macro.name} slot=${p.slot} rc=${mrc}`);
             break;
           }
@@ -1167,11 +1181,15 @@ export struct PresetPage {
     if (this.syncing) {
       return;
     }
+    const token: CatalogSyncCancel = new CatalogSyncCancel();
+    this.syncCancel = token;
     this.syncing = true;
-    this.syncStatus = '正在检查在线配置…';
+    this.syncStatus = '正在检查在线配置（最长约 60 秒，可点「取消检查」）…';
     try {
-      const r: CatalogSyncResult = await CatalogSync.sync(this.filesDir(), SettingsStore.getCatalogUrl());
-      if (r.updated) {
+      const r: CatalogSyncResult = await CatalogSync.sync(this.filesDir(), SettingsStore.getCatalogUrl(), token);
+      if (r.cancelled) {
+        this.syncStatus = '已取消在线检查';
+      } else if (r.updated) {
         const at: string = PresetPage.nowText();
         SettingsStore.setCatalogSyncedAt(at);
         SettingsStore.setCatalogSyncedVersion(r.updatedAt);
@@ -1182,20 +1200,32 @@ export struct PresetPage {
         this.syncStatus = r.message.length > 0 ? r.message : '已是最新';
       } else {
         // 失败时页面仍合并着在线缓存（可能来自以前成功的同步），不能说成「离线用内置库」。
-        // CatalogSyncResult.message 现在带具体原因（离线/域名/HTTP/校验失败不同），透出给用户。
-        this.syncStatus = PresetPage.syncFailText(r.message, this.hasCachedOnlinePresets());
+        // CatalogSyncResult.message 现在带具体原因（离线/域名/HTTP/校验失败/超时不同），透出给用户。
+        this.syncStatus = PresetPage.syncFailText(r.message, await this.hasCachedOnlinePresets());
       }
     } catch (e) {
       AppLog.warn('ui', '检查在线配置更新异常', e);
-      this.syncStatus = PresetPage.syncFailText('同步异常', this.hasCachedOnlinePresets());
+      this.syncStatus = PresetPage.syncFailText('同步异常', await this.hasCachedOnlinePresets());
+    }
+    if (this.syncCancel === token) {
+      this.syncCancel = null;
     }
     this.syncing = false;
   }
 
+  /** 取消正在进行的在线检查（只中止本次同步，不改缓存；下一轮仍可重试） */
+  private cancelOnlineCheck(): void {
+    if (this.syncCancel === null) {
+      return;
+    }
+    this.syncCancel.cancel();
+    this.syncStatus = '正在取消在线检查…';
+  }
+
   /** 本地是否已有可用的在线缓存（决定失败文案是「已缓存配置与内置库」还是「内置库」） */
-  private hasCachedOnlinePresets(): boolean {
+  private async hasCachedOnlinePresets(): Promise<boolean> {
     try {
-      return CatalogSync.listCachedPresets(this.filesDir()).length > 0;
+      return (await CatalogSync.listCachedPresetsAsync(this.filesDir())).length > 0;
     } catch (e) {
       AppLog.warn('ui', '读取在线缓存列表失败', e);
       return false;

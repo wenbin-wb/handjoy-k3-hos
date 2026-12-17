@@ -64,6 +64,7 @@
 ## 4. 未修 / 边界（如实）
 
 - **0x2010 写当前压枪档**（iOS F1，P1/置信度中）：需真机 A/B，**本轮未实现**；`0x2001` 同理（更弱证据）。下轮连 K3 时验证。
+  - 第七轮补记（[docs/26](26-ios-only-protocol-review.md) §3.3）：`writeGunConfigIndex:` 在 `ZWMfiController`（USB/MFi）；BLE 侧 `changeHidConfigIndex…withCharacteristic:` 的 xref 只见 `ZW2541Controller` → F1 的 BLE 调用链不充分，先补证据再谈「设为当前档」（docs/24 已加补记）。
 - **在线同步总超时/取消**未加（逐源 5s/8s × 3 源 + 预置逐份，无总预算；`Promise.race` 会让旧同步后台写缓存，需要给 sync 加预算+互斥）。
 - **引导卡整块画布冻结**（见 §3.2）待真机确认观感；若要卡片外仍可点画布，需单独屏障层。
 - **gameId** 无「新游戏数字 id」UI；只能保留 mapping 自带。**0x2001**、游戏启动（iOS 也没有 scheme）、i18n 全量（多语言）、官方宏模板、二维码分享：不做。
@@ -84,6 +85,8 @@ python3 tools/build-catalog.py --check → OK: 16 预置 / 8 索引与 .d 生成
 bash tools/dump-ios.sh --dry-run（干净树）→ exit 0；完整运行 → nib 40、objc-classes 461（196 ZW/HJ）
 grep -roE 'catch\s*\([A-Za-z0-9_]*\)\s*\{' … → 159；\.catch\( → 14（第六轮修复后 HEAD；docs/18 勘误#1 的 114/11 已作废）
 ```
+
+> 第七轮后：预置 65→70（新增同步总预算/取消纯逻辑自检 5 条）、编辑器 87→89（第六轮 saveAuto 回归）。见 [docs/27](27-round7-followup.md)。
 
 ## 6. 复现 / 复核入口
 

@@ -42,6 +42,38 @@ class SyncConst {
   static readonly MAX_PRESETS: number = 300;
   static readonly TAG: string = 'biz';
   static readonly URL_PATTERN: RegExp = /^https?:\/\/[^\s]+$/i;
+  /** 一次「检查在线配置更新」的总预算（含全部源 × 全部预置）；超时即中止，避免弱网下无界等待 */
+  static readonly TOTAL_TIMEOUT_MS: number = 60000;
+  static readonly MIN_TIMEOUT_MS: number = 1;
+}
+
+/**
+ * 同步取消令牌（可选，由调用方持有）：用户点「取消」或页面销毁时调 cancel()。
+ * cancel() 置 cancelled 并 destroy 当前在途 HTTP 请求，使 await 立即返回；sync 在下一个检查点
+ * 看到 cancelled → 返回 cancelled=true 的结果，且不写缓存。
+ */
+export class CatalogSyncCancel {
+  cancelled: boolean = false;
+  private active: http.HttpRequest | null = null;
+
+  cancel(): void {
+    if (this.cancelled) {
+      return;
+    }
+    this.cancelled = true;
+    if (this.active !== null) {
+      try {
+        this.active.destroy();
+      } catch (e) {
+        AppLog.warn(SyncConst.TAG, '取消在线检查时释放请求失败', e);
+      }
+    }
+  }
+
+  /** 仅供 CatalogSync 内部登记/清除当前在途请求（跨类访问，故为 public） */
+  attach(req: http.HttpRequest | null): void {
+    this.active = req;
+  }
 }
 
 /** 一次文本 HTTP 拉取的结果 */
@@ -68,6 +100,8 @@ export class CatalogSyncResult {
   source: string = '';
   updatedAt: string = '';
   message: string = '';
+  /** true = 用户取消（或页面销毁触发的取消）；调用方不应显示成「离线失败」 */
+  cancelled: boolean = false;
 }
 
 /** `catalog_cache/sync_meta.json` 的形状（仅本机用） */
@@ -79,6 +113,9 @@ class CatalogSyncMeta {
 }
 
 export class CatalogSync {
+  /** 防重入：同一时刻只允许一个在线检查（页面已禁重复点击，这里再兜底） */
+  private static syncRunning: boolean = false;
+
   /** 内置只读源（按顺序尝试；自定义源会排在最前） */
   static readonly SOURCES: Array<string> = [
     'https://wenbin-wb.github.io/handjoy-k3-hos/catalog',
@@ -93,11 +130,15 @@ export class CatalogSync {
    * @param etag 非空时带 `If-None-Match`；服务端 304 时 `notModified=true`
    */
   static async fetchText(url: string, connectTimeout: number = SyncConst.CONNECT_TIMEOUT_MS,
-    readTimeout: number = SyncConst.READ_TIMEOUT_MS, etag: string = ''): Promise<HttpTextResult> {
+    readTimeout: number = SyncConst.READ_TIMEOUT_MS, etag: string = '',
+    cancel: CatalogSyncCancel | null = null): Promise<HttpTextResult> {
     const out: HttpTextResult = new HttpTextResult();
     let req: http.HttpRequest | null = null;
     try {
       req = http.createHttp();
+      if (cancel !== null) {
+        cancel.attach(req);
+      }
       const header: Record<string, string> = {};
       if (etag.length > 0) {
         header['If-None-Match'] = etag;
@@ -127,10 +168,17 @@ export class CatalogSync {
         out.error = `HTTP ${out.status}`;
       }
     } catch (e) {
-      const err: BusinessError = e as BusinessError;
-      out.error = `code=${err.code} ${err.message}`;
-      AppLog.warn(SyncConst.TAG, `在线目录请求失败（${CatalogSync.safeUrl(url)}）：${out.error}`, e);
+      if (cancel !== null && cancel.cancelled) {
+        out.error = '已取消';
+      } else {
+        const err: BusinessError = e as BusinessError;
+        out.error = `code=${err.code} ${err.message}`;
+        AppLog.warn(SyncConst.TAG, `在线目录请求失败（${CatalogSync.safeUrl(url)}）：${out.error}`, e);
+      }
     } finally {
+      if (cancel !== null) {
+        cancel.attach(null);
+      }
       if (req !== null) {
         try {
           req.destroy();
@@ -217,13 +265,84 @@ export class CatalogSync {
    * 手动检查更新：按源顺序尝试，单源失败/超时立即下一源；全部失败 → ok=false，
    * message 带最后一次失败原因（调用方结合缓存情况显示「继续使用已缓存/内置」）。
    * 校验通过才写缓存；已有旧缓存时校验失败的远端不会覆盖它。
+   *
+   * 第七轮：总预算 + 取消 + 防重入。
+   * - budgetMs 默认 60s：每源每次请求的 connect/read 超时都不超过「剩余总预算」，
+   *   检查点发现耗尽即中止（不再换源），message 说明超时；
+   * - cancel 令牌由调用方持有：cancel() 会 destroy 在途 HTTP 请求，返回 cancelled=true；
+   * - 同一时刻只允许一个 sync（页面已禁重复点击，这里再兜底防重入）。
    */
-  static async sync(filesDir: string, customUrl: string = ''): Promise<CatalogSyncResult> {
+  static async sync(filesDir: string, customUrl: string = '', cancel: CatalogSyncCancel | null = null,
+    budgetMs: number = SyncConst.TOTAL_TIMEOUT_MS): Promise<CatalogSyncResult> {
+    if (CatalogSync.syncRunning) {
+      const busy: CatalogSyncResult = new CatalogSyncResult();
+      busy.message = '已有在线检查在进行中，请稍候';
+      return busy;
+    }
+    CatalogSync.syncRunning = true;
+    try {
+      return await CatalogSync.syncInner(filesDir, customUrl, cancel, budgetMs);
+    } finally {
+      CatalogSync.syncRunning = false;
+    }
+  }
+
+  /** 总预算的剩余毫秒；<=0 表示耗尽 */
+  static remainingMs(deadline: number, now: number): number {
+    const r: number = deadline - now;
+    return r > 0 ? r : 0;
+  }
+
+  /** 单次请求超时不超过剩余总预算（剩余 >0 时至少 1ms） */
+  static capTimeout(baseMs: number, remainingMs: number): number {
+    if (remainingMs <= 0) {
+      return 0;
+    }
+    const cap: number = remainingMs < baseMs ? remainingMs : baseMs;
+    return cap < SyncConst.MIN_TIMEOUT_MS ? SyncConst.MIN_TIMEOUT_MS : cap;
+  }
+
+  /** 检查点：返回 'cancel' / 'timeout' 表示应中止；空串表示继续 */
+  static stopReason(cancel: CatalogSyncCancel | null, deadline: number, now: number): string {
+    if (cancel !== null && cancel.cancelled) {
+      return 'cancel';
+    }
+    if (deadline > 0 && now >= deadline) {
+      return 'timeout';
+    }
+    return '';
+  }
+
+  /** 取消/超时的终态结果（不写缓存） */
+  private static stoppedResult(out: CatalogSyncResult, reason: string, budgetMs: number): CatalogSyncResult {
+    out.ok = false;
+    if (reason === 'cancel') {
+      out.cancelled = true;
+      out.message = '已取消在线检查';
+      AppLog.info(SyncConst.TAG, '在线目录同步已取消');
+    } else {
+      out.message = `在线检查超时（超过 ${Math.max(1, Math.round(budgetMs / 1000))} 秒），已中止`;
+      AppLog.warn(SyncConst.TAG, out.message);
+    }
+    return out;
+  }
+
+  /** 写 ETag 元数据；失败只告警（下次退化为无 ETag 的完整比对，不影响本次同步结果） */
+  private static writeSyncMetaOrWarn(root: string, source: string, etag: string, index: CatalogIndex): void {
+    if (!CatalogSync.writeSyncMeta(root, source, etag, index)) {
+      AppLog.warn(SyncConst.TAG, '写入同步元数据 sync_meta.json 失败（下次检查将重新比对完整清单）');
+    }
+  }
+
+  private static async syncInner(filesDir: string, customUrl: string, cancel: CatalogSyncCancel | null,
+    budgetMs: number): Promise<CatalogSyncResult> {
     const out: CatalogSyncResult = new CatalogSyncResult();
     if (filesDir === undefined || filesDir === null || filesDir.trim().length === 0) {
       out.message = '没有可用的缓存目录';
       return out;
     }
+    const budget: number = budgetMs > 0 ? budgetMs : SyncConst.TOTAL_TIMEOUT_MS;
+    const deadline: number = Date.now() + budget;
     const root: string = CatalogSync.cachedDir(filesDir);
     const sources: Array<string> = CatalogSync.sources(customUrl);
     const meta: CatalogSyncMeta | null = CatalogSync.readSyncMeta(root);
@@ -231,13 +350,24 @@ export class CatalogSync {
     let lastError: string = '';
 
     for (let s = 0; s < sources.length; s++) {
+      // 换源前先看总预算/取消：预算耗尽或用户取消后不应再尝试下一个源
+      let stop: string = CatalogSync.stopReason(cancel, deadline, Date.now());
+      if (stop.length > 0) {
+        return CatalogSync.stoppedResult(out, stop, budget);
+      }
       const base: string = sources[s];
       const etag: string = meta !== null && meta.source === base ? meta.etag : '';
+      let remain: number = CatalogSync.remainingMs(deadline, Date.now());
       let idxResp: HttpTextResult = await CatalogSync.fetchText(base + SyncConst.SEP + SyncConst.INDEX_FILE,
-        SyncConst.CONNECT_TIMEOUT_MS, SyncConst.READ_TIMEOUT_MS, etag);
+        CatalogSync.capTimeout(SyncConst.CONNECT_TIMEOUT_MS, remain),
+        CatalogSync.capTimeout(SyncConst.READ_TIMEOUT_MS, remain), etag, cancel);
+      stop = CatalogSync.stopReason(cancel, deadline, Date.now());
+      if (stop.length > 0) {
+        return CatalogSync.stoppedResult(out, stop, budget);
+      }
       if (idxResp.status === SyncConst.HTTP_NOT_MODIFIED) {
         if (cachedIdx !== null && CatalogSync.cacheLooksComplete(root, cachedIdx)) {
-          CatalogSync.writeSyncMeta(root, base, idxResp.etag, cachedIdx);
+          CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, cachedIdx);
           out.ok = true;
           out.upToDate = true;
           out.source = base;
@@ -248,8 +378,14 @@ export class CatalogSync {
           return out;
         }
         // 缓存不完整却拿到 304：去掉 ETag 再拉一次完整清单
+        remain = CatalogSync.remainingMs(deadline, Date.now());
         idxResp = await CatalogSync.fetchText(base + SyncConst.SEP + SyncConst.INDEX_FILE,
-          SyncConst.CONNECT_TIMEOUT_MS, SyncConst.READ_TIMEOUT_MS);
+          CatalogSync.capTimeout(SyncConst.CONNECT_TIMEOUT_MS, remain),
+          CatalogSync.capTimeout(SyncConst.READ_TIMEOUT_MS, remain), '', cancel);
+        stop = CatalogSync.stopReason(cancel, deadline, Date.now());
+        if (stop.length > 0) {
+          return CatalogSync.stoppedResult(out, stop, budget);
+        }
       }
       if (!idxResp.ok) {
         lastError = `${CatalogSync.safeUrl(base)}：${idxResp.error}`;
@@ -267,7 +403,7 @@ export class CatalogSync {
       if (cachedIdx !== null && cachedIdx.schemaVersion === remoteIndex.schemaVersion &&
         cachedIdx.updatedAt === remoteIndex.updatedAt && cachedIdx.presetsHash === remoteIndex.presetsHash &&
         cachedIdx.gamesHash === remoteIndex.gamesHash && CatalogSync.cacheLooksComplete(root, cachedIdx)) {
-        CatalogSync.writeSyncMeta(root, base, idxResp.etag, remoteIndex);
+        CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, remoteIndex);
         out.ok = true;
         out.upToDate = true;
         out.source = base;
@@ -279,8 +415,14 @@ export class CatalogSync {
       }
 
       // 1) games.json
+      remain = CatalogSync.remainingMs(deadline, Date.now());
       const gamesResp: HttpTextResult = await CatalogSync.fetchText(base + SyncConst.SEP + SyncConst.GAMES_FILE,
-        SyncConst.CONNECT_TIMEOUT_MS, SyncConst.READ_TIMEOUT_MS);
+        CatalogSync.capTimeout(SyncConst.CONNECT_TIMEOUT_MS, remain),
+        CatalogSync.capTimeout(SyncConst.READ_TIMEOUT_MS, remain), '', cancel);
+      stop = CatalogSync.stopReason(cancel, deadline, Date.now());
+      if (stop.length > 0) {
+        return CatalogSync.stoppedResult(out, stop, budget);
+      }
       if (!gamesResp.ok) {
         lastError = `games.json 拉取失败：${gamesResp.error}`;
         AppLog.warn(SyncConst.TAG, `${lastError}（${CatalogSync.safeUrl(base)}）`);
@@ -295,9 +437,15 @@ export class CatalogSync {
       const games: CatalogGames = gamesRes.data;
 
       // 2) presets/index.json
+      remain = CatalogSync.remainingMs(deadline, Date.now());
       const listResp: HttpTextResult = await CatalogSync.fetchText(
         base + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE,
-        SyncConst.CONNECT_TIMEOUT_MS, SyncConst.READ_TIMEOUT_MS);
+        CatalogSync.capTimeout(SyncConst.CONNECT_TIMEOUT_MS, remain),
+        CatalogSync.capTimeout(SyncConst.READ_TIMEOUT_MS, remain), '', cancel);
+      stop = CatalogSync.stopReason(cancel, deadline, Date.now());
+      if (stop.length > 0) {
+        return CatalogSync.stoppedResult(out, stop, budget);
+      }
       if (!listResp.ok) {
         lastError = `presets/index.json 拉取失败：${listResp.error}`;
         AppLog.warn(SyncConst.TAG, `${lastError}（${CatalogSync.safeUrl(base)}）`);
@@ -332,15 +480,25 @@ export class CatalogSync {
       const texts: Array<string> = [];
       let failed: boolean = false;
       for (let i = 0; i < presetIndex.presets.length; i++) {
+        stop = CatalogSync.stopReason(cancel, deadline, Date.now());
+        if (stop.length > 0) {
+          return CatalogSync.stoppedResult(out, stop, budget);
+        }
         const summary: CatalogPresetSummary = presetIndex.presets[i];
         if (!CatalogModel.isSafePresetId(summary.id)) {
           lastError = `预置 id 非法：${summary.id}`;
           failed = true;
           break;
         }
+        remain = CatalogSync.remainingMs(deadline, Date.now());
         const pResp: HttpTextResult = await CatalogSync.fetchText(
           base + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + summary.id + SyncConst.SUFFIX,
-          SyncConst.CONNECT_TIMEOUT_MS, SyncConst.READ_TIMEOUT_MS);
+          CatalogSync.capTimeout(SyncConst.CONNECT_TIMEOUT_MS, remain),
+          CatalogSync.capTimeout(SyncConst.READ_TIMEOUT_MS, remain), '', cancel);
+        stop = CatalogSync.stopReason(cancel, deadline, Date.now());
+        if (stop.length > 0) {
+          return CatalogSync.stoppedResult(out, stop, budget);
+        }
         if (!pResp.ok) {
           lastError = `预置 ${summary.id} 拉取失败：${pResp.error}`;
           failed = true;
@@ -372,7 +530,7 @@ export class CatalogSync {
         AppLog.error(SyncConst.TAG, lastError);
         break;
       }
-      CatalogSync.writeSyncMeta(root, base, idxResp.etag, remoteIndex);
+      CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, remoteIndex);
       out.ok = true;
       out.updated = true;
       out.updatedAt = remoteIndex.updatedAt;
@@ -410,8 +568,13 @@ export class CatalogSync {
   }
 
   private static loadCachedGamesAt(root: string): CatalogGames {
+    return CatalogSync.parseCachedGamesText(
+      CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.GAMES_FILE));
+  }
+
+  /** 缓存 games.json 文本 → CatalogGames（同步/异步读盘共用；纯校验，不碰文件系统） */
+  private static parseCachedGamesText(text: string | null): CatalogGames {
     const empty: CatalogGames = new CatalogGames();
-    const text: string | null = CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.GAMES_FILE);
     if (text === null) {
       return empty;
     }
@@ -421,6 +584,16 @@ export class CatalogSync {
       return empty;
     }
     return res.data;
+  }
+
+  /** 异步版：读取缓存 games.json（UI 页用，避免在 UI 线程同步读盘） */
+  static async loadCachedGamesAsync(filesDir: string): Promise<CatalogGames> {
+    if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
+      return new CatalogGames();
+    }
+    const root: string = CatalogSync.cachedDir(filesDir);
+    const text: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.GAMES_FILE);
+    return CatalogSync.parseCachedGamesText(text);
   }
 
   /** 列出缓存里的在线预置摘要（带 source='online'）；缓存缺失/损坏返回空数组 */
@@ -460,35 +633,86 @@ export class CatalogSync {
       if (text === null) {
         continue;
       }
-      const chk: CatalogPresetCheck = CatalogModel.validatePreset(s.id, text, gameIds);
-      if (!chk.ok) {
-        AppLog.warn(SyncConst.TAG, `缓存预置 ${s.id} 校验失败，跳过（改用内置库同名预置）：${chk.error}`);
+      const meta: PresetMeta | null = CatalogSync.cachedPresetMeta(s, games, gameIds, text);
+      if (meta !== null) {
+        out.push(meta);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 一份缓存预置载荷 → PresetMeta（校验失败/摘要不一致返回 null；同步/异步读盘共用）。
+   * 列表阶段也校验载荷（缓存可能被外部损坏）：不合格的条目不展示，同名内置预置照常顶上。
+   */
+  private static cachedPresetMeta(s: CatalogPresetSummary, games: Array<CatalogGame>,
+    gameIds: Array<string>, text: string): PresetMeta | null {
+    const chk: CatalogPresetCheck = CatalogModel.validatePreset(s.id, text, gameIds);
+    if (!chk.ok) {
+      AppLog.warn(SyncConst.TAG, `缓存预置 ${s.id} 校验失败，跳过（改用内置库同名预置）：${chk.error}`);
+      return null;
+    }
+    if (chk.title !== s.title || chk.ratio !== s.ratio || chk.device !== s.device ||
+      chk.keyCount !== s.keyCount || chk.gameId !== s.gameId) {
+      AppLog.warn(SyncConst.TAG, `缓存预置 ${s.id} 与 presets/index.json 摘要不一致，跳过`);
+      return null;
+    }
+    const meta: PresetMeta = new PresetMeta();
+    meta.name = s.id;
+    meta.title = s.title;
+    meta.gameId = s.gameId;
+    meta.ratio = s.ratio;
+    meta.device = s.device;
+    meta.keyCount = s.keyCount;
+    meta.source = CatalogConst.SOURCE_ONLINE;
+    meta.description = s.description;
+    meta.author = s.author;
+    for (let t = 0; t < s.tags.length; t++) {
+      meta.tags.push(s.tags[t]);
+    }
+    const g: CatalogGame | null = CatalogModel.findGame(games, s.gameId);
+    if (g !== null) {
+      meta.gameName = g.name;
+      meta.game = g.androidPackages.length > 0 ? g.androidPackages[0] : '';
+    }
+    return meta;
+  }
+
+  /** 异步版：列出缓存里的在线预置摘要（UI 页用，避免在 UI 线程同步读盘/逐份校验） */
+  static async listCachedPresetsAsync(filesDir: string): Promise<Array<PresetMeta>> {
+    const out: Array<PresetMeta> = [];
+    if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
+      return out;
+    }
+    const root: string = CatalogSync.cachedDir(filesDir);
+    const listText: string | null = await CatalogSync.readTextFileAsync(
+      root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE);
+    if (listText === null) {
+      return out;
+    }
+    const listRes: CatalogPresetIndexResult = CatalogModel.parsePresetIndex(listText);
+    if (!listRes.ok) {
+      AppLog.warn(SyncConst.TAG, `缓存 presets/index.json 校验失败，回退内置库：${listRes.error}`);
+      return out;
+    }
+    const gamesText: string | null = await CatalogSync.readTextFileAsync(
+      root + SyncConst.SEP + SyncConst.GAMES_FILE);
+    const games: Array<CatalogGame> = CatalogSync.parseCachedGamesText(gamesText).games;
+    const gameIds: Array<string> = CatalogModel.gameIds(games);
+    for (let i = 0; i < listRes.data.presets.length; i++) {
+      const s: CatalogPresetSummary = listRes.data.presets[i];
+      if (!CatalogModel.isSafePresetId(s.id)) {
         continue;
       }
-      if (chk.title !== s.title || chk.ratio !== s.ratio || chk.device !== s.device ||
-        chk.keyCount !== s.keyCount || chk.gameId !== s.gameId) {
-        AppLog.warn(SyncConst.TAG, `缓存预置 ${s.id} 与 presets/index.json 摘要不一致，跳过`);
+      const text: string | null = await CatalogSync.readTextFileAsync(
+        root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + s.id + SyncConst.SUFFIX);
+      if (text === null) {
         continue;
       }
-      const meta: PresetMeta = new PresetMeta();
-      meta.name = s.id;
-      meta.title = s.title;
-      meta.gameId = s.gameId;
-      meta.ratio = s.ratio;
-      meta.device = s.device;
-      meta.keyCount = s.keyCount;
-      meta.source = CatalogConst.SOURCE_ONLINE;
-      meta.description = s.description;
-      meta.author = s.author;
-      for (let t = 0; t < s.tags.length; t++) {
-        meta.tags.push(s.tags[t]);
+      const meta: PresetMeta | null = CatalogSync.cachedPresetMeta(s, games, gameIds, text);
+      if (meta !== null) {
+        out.push(meta);
       }
-      const g: CatalogGame | null = CatalogModel.findGame(games, s.gameId);
-      if (g !== null) {
-        meta.gameName = g.name;
-        meta.game = g.androidPackages.length > 0 ? g.androidPackages[0] : '';
-      }
-      out.push(meta);
     }
     return out;
   }
@@ -505,13 +729,13 @@ export class CatalogSync {
       return r;
     }
     const root: string = CatalogSync.cachedDir(filesDir);
-    const text: string | null = CatalogSync.readTextFile(
+    const text: string | null = await CatalogSync.readTextFileAsync(
       root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + id + SyncConst.SUFFIX);
     if (text === null) {
       r.error = `在线预置不存在或不可读：${id}`;
       return r;
     }
-    const games: Array<CatalogGame> = CatalogSync.loadCachedGames(filesDir).games;
+    const games: Array<CatalogGame> = (await CatalogSync.loadCachedGamesAsync(filesDir)).games;
     const chk: CatalogPresetCheck = CatalogModel.validatePreset(id, text, CatalogModel.gameIds(games));
     if (!chk.ok) {
       r.error = `在线预置校验失败：${chk.error}`;
@@ -570,13 +794,13 @@ export class CatalogSync {
     }
   }
 
-  private static writeSyncMeta(root: string, source: string, etag: string, index: CatalogIndex): void {
+  private static writeSyncMeta(root: string, source: string, etag: string, index: CatalogIndex): boolean {
     const m: CatalogSyncMeta = new CatalogSyncMeta();
     m.etag = etag;
     m.source = source;
     m.updatedAt = index.updatedAt;
     m.presetsHash = index.presetsHash;
-    CatalogSync.writeTextFile(root + SyncConst.SEP + SyncConst.SYNC_META_FILE, JSON.stringify(m));
+    return CatalogSync.writeTextFile(root + SyncConst.SEP + SyncConst.SYNC_META_FILE, JSON.stringify(m));
   }
 
   /**
@@ -692,6 +916,20 @@ export class CatalogSync {
         return null;
       }
       return fs.readTextSync(path);
+    } catch (e) {
+      AppLog.warn(SyncConst.TAG, '读取缓存文件失败', e);
+      return null;
+    }
+  }
+
+  /** 异步读文本（UI 页用）：不存在/失败返回 null（不抛异常） */
+  private static async readTextFileAsync(path: string): Promise<string | null> {
+    try {
+      const exists: boolean = await fs.access(path);
+      if (!exists) {
+        return null;
+      }
+      return await fs.readText(path);
     } catch (e) {
       AppLog.warn(SyncConst.TAG, '读取缓存文件失败', e);
       return null;
