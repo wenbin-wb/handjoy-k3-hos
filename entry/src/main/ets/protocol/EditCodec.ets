@@ -442,9 +442,12 @@ export class EditCodec {
     if (!Number.isFinite(m.gameId) || m.gameId < 0 || m.gameId > EditConst.GAME_ID_MAX) {
       issues.push(`gameId 越界：${m.gameId}（合法 0..${EditConst.GAME_ID_MAX}）`);
     }
-    if (!Number.isFinite(m.deviceType) || m.deviceType < MappingConst.DEVICE_MIN ||
-      m.deviceType > MappingConst.DEVICE_MAX) {
-      issues.push(`设备型号越界：deviceType=${m.deviceType}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}）`);
+    // 幽眼 USB：deviceType = 259 = 3 | 256（Android `HJDevice(ajp)` 固定 259；`isUsbDevice()` 看 256 位）。
+    // 1..8 是 BLE 型号号段；USB 位在 `XiaoyaoCodec.encode` 里决定追加 F0 00 尾，因此这里放行 259。
+    const usbDevice: boolean = (m.deviceType & 256) !== 0;
+    if (!Number.isFinite(m.deviceType) || (m.deviceType < MappingConst.DEVICE_MIN ||
+      m.deviceType > MappingConst.DEVICE_MAX) && !usbDevice) {
+      issues.push(`设备型号越界：deviceType=${m.deviceType}（合法 ${MappingConst.DEVICE_MIN}..${MappingConst.DEVICE_MAX}，或 USB 259）`);
     } else if (m.deviceType === EditConst.DEVICE_TYPE_NO_MOUSE && m.mouse !== null) {
       issues.push('deviceType=4：编码器整段不写鼠标段，当前 mouse 控件会被丢弃');
     }

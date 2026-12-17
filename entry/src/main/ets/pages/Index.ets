@@ -24,6 +24,7 @@ import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { HelpPage } from './HelpPage';
+import { YouyanPage } from './YouyanPage';
 
 /** #86：首次连接 3 步引导的「不再提示」标记（AppStorage，进程内记住） */
 const HOME_GUIDE_KEY: string = 'homeGuideDismissed';
@@ -253,6 +254,8 @@ struct Index {
       AboutPage()
     } else if (name === RouteName.HELP) {
       HelpPage()
+    } else if (name === RouteName.YOUYAN) {
+      YouyanPage()
     }
   }
 
@@ -308,6 +311,7 @@ struct Index {
       this.connectCard()
       // #86：使用必看 / 快捷键速查入口（连接卡下方，显眼但克制）
       this.helpEntry()
+      this.usbEntry()
     }
     // 扫描结果（安卓主界面主体就是设备列表）。
     // 渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况，否则空态永不求值
@@ -318,6 +322,7 @@ struct Index {
     if (this.snap.connected) {
       this.connectedCard()
       this.helpEntry()
+      this.usbEntry()
     }
     // #86：RSSI / 设备地址 / 协议编号只收进专业模式（设备详情页也保留一份）
     if (this.snap.connected && this.snap.developerMode) {
@@ -684,6 +689,48 @@ struct Index {
   }
 
   /** #86：使用必看 / 快捷键速查入口（显眼但克制：一行卡片，不抢主操作） */
+  /** 第八轮：USB 幽眼（D4 / K5 / K6 / New K5）入口；与 K3 BLE 独立 */
+  @Builder
+  usbEntry(): void {
+    Row({ space: 10 }) {
+      Text('USB')
+        .fontSize(10)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.brand_text'))
+        .width(28)
+        .height(28)
+        .textAlign(TextAlign.Center)
+        .backgroundColor($r('app.color.brand_soft'))
+        .borderRadius(14)
+      Column({ space: 1 }) {
+        Text('USB 幽眼')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Text('D4 / K5 / K6 / New K5 · 有线连接与设置')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Text('进入')
+        .fontSize(12)
+        .fontColor($r('app.color.brand_text'))
+    }
+    .width('100%')
+    .constraintSize({ minHeight: $r('app.float.touch_min') })
+    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius($r('app.float.radius_card'))
+    .onClick(() => {
+      this.pathStack.pushPath({ name: RouteName.YOUYAN });
+    })
+    .accessibilityText('打开 USB 幽眼页面')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+  }
+
   @Builder
   helpEntry(): void {
     Row({ space: 10 }) {

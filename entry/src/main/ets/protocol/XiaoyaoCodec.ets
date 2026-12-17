@@ -669,7 +669,7 @@ export class XiaoyaoCodec {
   private static encodeUnchecked(cfg: XyConfig, screenMin: number): Uint8Array {
     const out: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PACKET_CAP); // abw.java:50
     // abw.java:51：包头必须恰为 38 字节（acc.java 固定 38；FIXED_LEN=HEADER_LEN+3 的前提）
-    const headerBytes: Uint8Array = XiaoyaoCodec.header(cfg.slot, cfg.gameId);
+    const headerBytes: Uint8Array = XiaoyaoCodec.header(cfg.slot, cfg.gameId, XiaoyaoCodec.headerVersion(cfg.device));
     if (headerBytes.length !== XiaoyaoCodec.HEADER_LEN) {
       throw new Error(`包头长度异常：${headerBytes.length} ≠ ${XiaoyaoCodec.HEADER_LEN}（acc.java 固定 38 字节）`);
     }
@@ -725,14 +725,38 @@ export class XiaoyaoCodec {
   }
 
   /** 包头（`acc.java#a()`） */
-  private static header(slot: number, gameId: number): Uint8Array {
-    const w: XyByteWriter = new XyByteWriter(XiaoyaoCodec.HEADER_CAP); // acc.java:17
-    w.u16(0x0102); // acc.java:18 aej.b(258) → 02 01
-    w.u8(XyOp.MARK_TWO); // :19
-    w.u8(slot); // :20
-    w.u8(XyOp.MARK_TWO); // :21
-    w.u8(gameId); // :22
-    w.raw(HEADER_DESCRIPTION); // :23
+  /**
+   * 包头偏移 2 的版本字节（新基准 `z1/zb.java` = old `HeaderConverter`）：
+   * - 4：K6/K7（388/389）≥ 31.10.178，或 K5（387）≥ 31.10.496（`hjdevice/c.c(HJDevice)`）；
+   * - 3：其余 USB 设备且固件 ≥ 8.10.10；
+   * - 2：其它（含全部 BLE 设备：K3/D3/D4/Tmax）。
+   * 新包 `zb.java` 的 `aajVar.b(258); ... aajVar.a(ver); aajVar.a(slot); aajVar.a(2); aajVar.a(gameId)`。
+   */
+  static headerVersion(dev: XyDeviceProfile): number {
+    if ((dev.deviceType & 256) === 0) {
+      return 2;
+    }
+    const k6k7: boolean = dev.deviceType === 388 || dev.deviceType === 389;
+    if (k6k7 && XiaoyaoCodec.compareVersion(dev, 31, 10, 178) >= 0) {
+      return 4;
+    }
+    if (dev.deviceType === 387 && XiaoyaoCodec.compareVersion(dev, 31, 10, 496) >= 0) {
+      return 4;
+    }
+    if (XiaoyaoCodec.compareVersion(dev, 8, 10, 10) >= 0) {
+      return 3;
+    }
+    return 2;
+  }
+
+  private static header(slot: number, gameId: number, versionByte: number = 2): Uint8Array {
+    const w: XyByteWriter = new XyByteWriter(XiaoyaoCodec.HEADER_CAP); // zb.java:17
+    w.u16(0x0102); // zb.java:18 aaj.b(258) → 02 01
+    w.u8(versionByte); // zb.java:19-25：2（默认/全部 BLE）/ 3（USB ≥8.10.10）/ 4（K5 ≥31.10.496 或 K6/K7 ≥31.10.178）
+    w.u8(slot); // :26
+    w.u8(XyOp.MARK_TWO); // :27
+    w.u8(gameId); // :28
+    w.raw(HEADER_DESCRIPTION); // :29
     return w.slice();
   }
 
@@ -1117,7 +1141,8 @@ export class XiaoyaoCodec {
       h.reason = `长度不足：${bytes.length} < ${XiaoyaoCodec.FIXED_LEN}`;
       return h;
     }
-    if (bytes[0] !== 2 || bytes[1] !== 1 || bytes[2] !== XiaoyaoCodec.MARK_ORIGIN ||
+    if (bytes[0] !== 2 || bytes[1] !== 1 ||
+      (bytes[2] !== XiaoyaoCodec.MARK_ORIGIN && bytes[2] !== 3 && bytes[2] !== 4) ||
       bytes[4] !== XiaoyaoCodec.MARK_ORIGIN) {
       h.reason = '包头前导不符';
       return h;
@@ -1135,9 +1160,10 @@ export class XiaoyaoCodec {
       cfg.decodeError = `长度不足：${bytes.length} < ${XiaoyaoCodec.FIXED_LEN}`;
       return cfg;
     }
-    if (bytes[0] !== 2 || bytes[1] !== 1 || bytes[2] !== XiaoyaoCodec.MARK_ORIGIN ||
+    if (bytes[0] !== 2 || bytes[1] !== 1 ||
+      (bytes[2] !== XiaoyaoCodec.MARK_ORIGIN && bytes[2] !== 3 && bytes[2] !== 4) ||
       bytes[4] !== XiaoyaoCodec.MARK_ORIGIN) {
-      cfg.decodeError = '包头前导不符（期望 02 01 02 ?? 02 ??）';
+      cfg.decodeError = '包头前导不符（期望 02 01 02/03/04 ?? 02 ??）';
     }
     cfg.slot = bytes[3];
     cfg.gameId = bytes[5];

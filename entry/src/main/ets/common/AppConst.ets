@@ -26,6 +26,8 @@ export class RouteName {
   static readonly ABOUT: string = 'about';
   /** #86：使用必看 / 快捷键速查（首页与设置页共用） */
   static readonly HELP: string = 'help';
+  /** 第八轮：USB 幽眼（D4 / K5 / K6 / New K5） */
+  static readonly YOUYAN: string = 'youyan';
 }
 
 /** 持久化键（@ohos.data.preferences） */
