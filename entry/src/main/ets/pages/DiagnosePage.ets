@@ -13,6 +13,7 @@ import { runXiaoyaoSelfTest, XyTestItem } from '../protocol/XiaoyaoSelfTest';
 import { runXyBridgeTest, XyBridgeTestItem } from '../protocol/XyPresetBridgeTest';
 import { runMacroSelfTest, MacroTestItem } from '../protocol/MacroSelfTest';
 import { runEditSelfTest, EditTestItem } from '../protocol/EditSelfTest';
+import { runYouyanSelfTest, YouyanTestItem } from '../protocol/YouyanSelfTest';
 import { resourceManager } from '@kit.LocalizationKit';
 import { common } from '@kit.AbilityKit';
 import { AppLog, LogEntry } from '../common/AppLog';
@@ -33,6 +34,7 @@ export struct DiagnosePage {
   @State bridgeItems: Array<XyBridgeTestItem> = [];
   @State macroItems: Array<MacroTestItem> = [];
   @State editItems: Array<EditTestItem> = [];
+  @State youyanItems: Array<YouyanTestItem> = [];
   @State onlyError: boolean = false;
   /** #34：自检延后到首帧之后执行，并显示 loading，避免进页面卡首帧 */
   @State selfTestLoading: boolean = true;
@@ -116,6 +118,7 @@ export struct DiagnosePage {
     this.bridgeItems = runXyBridgeTest();
     this.macroItems = runMacroSelfTest();
     this.editItems = runEditSelfTest();
+    this.youyanItems = runYouyanSelfTest();
     await this.runLibrarySelfTest();
   }
 
@@ -146,6 +149,7 @@ export struct DiagnosePage {
         this.bridgeTestCard()
         this.macroTestCard()
         this.editTestCard()
+        this.youyanTestCard()
         this.envCard()
         this.logCard()
       }
@@ -358,6 +362,41 @@ export struct DiagnosePage {
             }
             .width('100%')
           }, (item: EditTestItem, idx: number) => `ed-${idx}-${item.name}`)
+        }
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  youyanTestCard(): void {
+    SectionCard({
+      title: '幽眼 USB 协议自检',
+      subtitle: `${this.youyanItems.filter((i: YouyanTestItem) => i.pass).length}/${this.youyanItems.length}`
+    }) {
+      Column({ space: 3 }) {
+        Text('幽眼 USB 帧格式 / 命令负载 / 解析（新基准 1.30.3.3326）；纯逻辑，不需要连接设备。')
+          .fontSize(10)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+        if (this.youyanItems.length === 0) {
+          EmptyTip('暂无自检项')
+        } else {
+          ForEach(this.youyanItems, (item: YouyanTestItem) => {
+            Row({ space: 8 }) {
+              Text(item.pass ? '✓' : '✗')
+                .fontSize(12)
+                .fontColor(item.pass ? $r('app.color.success') : $r('app.color.danger'))
+              Text(item.name)
+                .fontSize(10)
+                .fontColor($r('app.color.text_primary'))
+                .layoutWeight(1)
+              Text(item.pass ? '' : `${item.expected} ≠ ${item.actual}`)
+                .fontSize(9)
+                .fontColor($r('app.color.danger'))
+            }
+            .width('100%')
+          }, (item: YouyanTestItem, idx: number) => `yy-${idx}-${item.name}`)
         }
       }
       .width('100%')

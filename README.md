@@ -29,6 +29,7 @@
 | 设备侧设置（触摸板模式 / 键位槽读写） | ✅ 按型号 | K3 支持键位槽**读取 + 录制写入**；不支持触摸板模式；不支持项置灰并说明原因 |
 | 实时输入测试（键盘高亮 / 鼠标 / 摇杆 / 触摸板 / 事件流 / 原始帧 / 演示数据） | ✅ | 无硬件可用「演示数据」按钮验证解析链路 |
 | 映射预置（16 份出厂预置 / 8 款游戏，解析 / 校验 / 导入 / 导出 `.d`） | ✅ | 与原版配置格式互通；内置 games.json 静态游戏库（8 游戏/28 安卓包名）+ `catalog/` 仓库与手动在线同步（超时/ETag/校验后写缓存/离线兜底）；`PresetPage` 分组搜索、一键写入键盘 |
+| USB 幽眼（D4 / K5 / K6 / New K5） | ✅ 新增 | 首页「USB 幽眼」入口：USB 配件（AOA）或 USB Host 自动识别；固件/压枪/工作间隔/音频/随机/回中延迟/flash log/本地存档映射+宏写入；真机待验（docs/31） |
 | 使用必看 / 快捷键速查 / 新手引导 | ✅ | `pages/HelpPage.ets` + Index/Settings 入口；编辑器 3 步对齐引导卡、显眼导入截图、使用帮助浮层 |
 | 横屏异形屏避让 | ✅ 静态 | `editor/EditorSafeArea.ets` + `view/SafeArea.ets`（AvoidArea CUTOUT/SYSTEM/NAVIGATION_INDICATOR，px→vp，画布全屏不内缩）；真机横屏截图待验 |
 | 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（见 `docs/archive/08-firmware-oad.md`），写入需真机联调后才开放 |
@@ -92,6 +93,10 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 | [docs/25-round6-audit-fixes.md](docs/25-round6-audit-fixes.md) | 第六轮整体审查（代码/体验/工程/iOS）与修复（自动存档回归、重连计数等；无 Issue 巡检轮） |
 | [docs/26-ios-only-protocol-review.md](docs/26-ios-only-protocol-review.md) | iOS 独有协议项（发包间隔/音频/随机点击/辅助触控/回中延迟等）逐项评估：是什么、K3 适不适用、该不该实现 |
 | [docs/27-round7-followup.md](docs/27-round7-followup.md) | 第七轮收尾：在线同步总超时/取消、缓存异步读、诊断文案分层、死代码清理与验证 |
+| [docs/28-youyan-usb-android-baseline.md](docs/28-youyan-usb-android-baseline.md) | 幽眼 USB Android 基线调研（旧包 1.30.2；类名/行号历史对照） |
+| [docs/29-youyan-ios-k5-features.md](docs/29-youyan-ios-k5-features.md) | iOS K5（幽眼）USB/MFi 能力与负载（工作间隔/音频/随机/回中延迟/K5 压枪） |
+| [docs/30-harmonyos-usb-accessory.md](docs/30-harmonyos-usb-accessory.md) | 鸿蒙 USB Accessory / Host API、权限、读写与热插拔调研 |
+| [docs/31-round8-youyan-usb.md](docs/31-round8-youyan-usb.md) | 第八轮：幽眼 USB 支持（D4 AOA + K5/K6/New K5 USB Host）+ 新基准 1.30.3.3326 复核 |
 | [docs/28-apk-1.30.3.3326-diff.md](docs/28-apk-1.30.3.3326-diff.md) | **基准升级至 `1.30.3.3326` 对比报告**：协议差异、新增 USB 设备（K5/K6/New K5）、D4 幽眼专项说明与新旧类名映射 |
 
 ### 协议与实现参考
