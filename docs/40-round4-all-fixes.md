@@ -82,6 +82,7 @@
 - #131 未全仓铺开字面量字号/重点按钮；#140 catch 未全仓改；#141 分层重构未做（view 业务/DeviceHub 拆分）。
 - #139 CI workflow 未改（仅本地门禁工具）；`check.ps1` 本机无 pwsh 未实测。
 - 自检为 Node 纯逻辑（无设备），不等于真机验证。
+- **#165**：#146 新增的 `offerGameLaunch`（一键直达游戏）与 `module.json5` 的 `GET_BUNDLE_INFO` 权限，当前对内置全部 8 款游戏均不生效——`catalog/games.json`、`rawfile/games.json` 的 `hosBundles` 字段全部为 `[]`（共 16 处），`offerGameLaunch` 在 `hosBundles.length === 0` 时直接 return。即该权限声明的能力在当前数据源下不可达，待人工核实各游戏的鸿蒙原生包名并填入 `hosBundles` 后才会生效。
 
 ## 5. 相关文档
 

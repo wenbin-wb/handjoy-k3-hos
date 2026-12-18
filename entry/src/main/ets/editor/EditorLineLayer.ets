@@ -35,6 +35,20 @@ export struct EditorLineLayer {
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
 
+  /**
+   * #164：Canvas 2D 的 strokeStyle 只接受字面量颜色字符串，不能直接传 $r() 资源对象；
+   * 本文件未混入 UI 资源解析（无已验证的 getContext(this)/resourceManager 调用先例，
+   * 仓库里另两处注释明确写了「非 UI 文件不能用 getContext(this)」），贸然引入有风险，
+   * 按任务要求走最小风险方案：保留字面量常量，但与 app.color 令牌值对齐并加显式对照注释，
+   * 两个值改动令牌时必须同步改这里（已评审例外，非未注意的硬编码）。
+   */
+  /** 对应 $r('app.color.editor_text_primary')，当前取值 #FFFFFF（base/dark 皆同） */
+  private static readonly COLOR_GUIDE: string = '#FFFFFF';
+  /** 对应 $r('app.color.editor_highlight')，当前取值 #FFD0C0（base/dark 皆同） */
+  private static readonly COLOR_LINK_HIGHLIGHT: string = '#FFD0C0';
+  /** 对应 $r('app.color.editor_text_primary')，归属连线未高亮态复用同一个主文字色 */
+  private static readonly COLOR_LINK_NORMAL: string = '#FFFFFF';
+
   build() {
     Canvas(this.ctx)
       .width('100%')
@@ -66,12 +80,12 @@ export struct EditorLineLayer {
         ctx.setLineDash([]);
         ctx.lineWidth = 1;
         ctx.globalAlpha = 0.35;
-        ctx.strokeStyle = '#FFFFFF';
+        ctx.strokeStyle = EditorLineLayer.COLOR_GUIDE;
       } else {
         ctx.setLineDash([4, 4]);
         ctx.lineWidth = l.highlight ? 1.6 : 1;
         ctx.globalAlpha = l.highlight ? 0.95 : 0.45;
-        ctx.strokeStyle = l.highlight ? '#FFD0C0' : '#FFFFFF';
+        ctx.strokeStyle = l.highlight ? EditorLineLayer.COLOR_LINK_HIGHLIGHT : EditorLineLayer.COLOR_LINK_NORMAL;
       }
       ctx.stroke();
     }

@@ -489,4 +489,55 @@ export class SettingsStore {
     SettingsStore.put(StoreKey.DEVICE_MIRROR_NAME_PREFIX + key,
       name === undefined || name === null ? '' : name);
   }
+
+  /**
+   * #157：用户在「我的配置」里重命名本地档后，把所有指向旧文件名的设备镜像指针
+   * （legacy `<type>[_serial]` 与按游戏隔离的 `..._g_<game>` 槽位）同步改成新名。
+   * 不枚举具体设备 key，而是扫描全部 preferences 中以 DEVICE_MIRROR_NAME_PREFIX 开头的条目。
+   * @returns 实际改写的指针个数
+   */
+  static renameDeviceMirrorPointers(oldName: string, newName: string): number {
+    if (oldName.length === 0 || newName.length === 0) {
+      return 0;
+    }
+    return SettingsStore.replaceDeviceMirrorPointers(oldName, newName);
+  }
+
+  /**
+   * #157：本地档被删除后，清掉所有指向该名字的设备镜像指针，
+   * 避免「微调当前键位」继续指向已不存在的文件（`doLoad` 会提示「加载失败」）。
+   * @returns 实际清掉的指针个数
+   */
+  static clearDeviceMirrorPointers(name: string): number {
+    if (name.length === 0) {
+      return 0;
+    }
+    return SettingsStore.replaceDeviceMirrorPointers(name, '');
+  }
+
+  /** 把所有值等于 oldName 的设备镜像指针改写为 newName（newName 为空串即清除） */
+  private static replaceDeviceMirrorPointers(oldName: string, newName: string): number {
+    const s: preferences.Preferences | undefined = SettingsStore.store;
+    if (s === undefined) {
+      return 0;
+    }
+    let updated: number = 0;
+    try {
+      const all: Record<string, preferences.ValueType> = s.getAllSync() as Record<string, preferences.ValueType>;
+      const keys: Array<string> = Object.keys(all);
+      for (let i = 0; i < keys.length; i++) {
+        const key: string = keys[i];
+        if (key.indexOf(StoreKey.DEVICE_MIRROR_NAME_PREFIX) !== 0) {
+          continue;
+        }
+        if (all[key] === oldName) {
+          SettingsStore.put(key, newName);
+          updated++;
+        }
+      }
+    } catch (e) {
+      AppLog.warn('biz', '同步设备本地副本指针失败', e);
+    }
+    return updated;
+  }
 }

@@ -324,25 +324,271 @@ export class CatalogSync {
   }
 
   /**
-   * #137A：`https://` URL 是否安全可用作配置源——
-   * authority 不含 userinfo（`user:pass@`），主机不是环回/私网/链路本地地址。
+   * #137A / #151（新审计）：`https://` URL 是否安全可用作配置源——
+   * authority 不含 userinfo（`user:pass@`），主机规范化后不是环回/私网/链路本地地址。
+   *
+   * #151 修复：原实现只对 host 做字符串前缀黑名单，未规范化就比对，可被等价编码绕过
+   * （`[::ffff:127.0.0.1]`、`2130706433`、`0x7f000001`、`127%2E0%2E0%2E1`、`localhost.` 等
+   * 均被误判为合法）。现在先把 hostOf() 取出的主机做 decodeURIComponent 解码 + 转小写 +
+   * 去尾点，再交给 isLoopbackOrPrivateHost 判定；该函数内部再识别纯数字/0x 主机、
+   * IPv4-映射 IPv6（`::ffff:a.b.c.d` 与十六进制形式 `::ffff:7f00:1`）、IPv6 ULA
+   * （`fc00::/7`）与链路本地（`fe80::/10`，按数值位判断而非字符串前缀，覆盖 fe80~febf 全段）。
+   * decodeURIComponent 解码失败（畸形 %XX 序列）按不安全处理（拒绝），不做二次猜测。
    */
   private static isSafeHttpsUrl(httpsUrl: string): boolean {
     const authority: string = CatalogSync.authorityOf(httpsUrl);
     if (authority.length === 0 || authority.indexOf('@') >= 0) {
       return false;
     }
-    const host: string = CatalogSync.hostOf(authority).toLowerCase();
+    const decoded: string | null = CatalogSync.tryDecodeHost(CatalogSync.hostOf(authority));
+    if (decoded === null) {
+      return false;
+    }
+    let host: string = decoded.toLowerCase();
+    while (host.length > 0 && host.charAt(host.length - 1) === '.') {
+      host = host.substring(0, host.length - 1);
+    }
     return host.length > 0 && !CatalogSync.isLoopbackOrPrivateHost(host);
   }
 
-  /** 环回 / IPv4 私网 / 链路本地 / IPv6 等价地址判定（host 已转小写） */
+  /** decodeURIComponent 的安全包装：解码失败（非法 %XX 序列）返回 null，调用方按不安全处理 */
+  private static tryDecodeHost(raw: string): string | null {
+    try {
+      return decodeURIComponent(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * 若 host 是 IPv4-映射 IPv6（`::ffff:a.b.c.d` 点分十进制，或 `::ffff:7f00:1` 两组十六进制），
+   * 返回内嵌的点分十进制 IPv4；不是该形态则返回空串。host 需已转小写。
+   */
+  private static embeddedIpv4OfMapped(host: string): string {
+    const prefix: string = '::ffff:';
+    if (host.indexOf(prefix) !== 0) {
+      return '';
+    }
+    const tail: string = host.substring(prefix.length);
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) {
+      return tail;
+    }
+    const parts: Array<string> = tail.split(':');
+    if (parts.length === 2 && /^[0-9a-f]{1,4}$/.test(parts[0]) && /^[0-9a-f]{1,4}$/.test(parts[1])) {
+      const hi: number = parseInt(parts[0], 16);
+      const lo: number = parseInt(parts[1], 16);
+      if (!isNaN(hi) && !isNaN(lo)) {
+        const b0: number = (hi >> 8) & 0xff;
+        const b1: number = hi & 0xff;
+        const b2: number = (lo >> 8) & 0xff;
+        const b3: number = lo & 0xff;
+        return `${b0}.${b1}.${b2}.${b3}`;
+      }
+    }
+    return '';
+  }
+
+  /** 单个 IPv6 十六进制组 → 0..65535；非法返回 -1 */
+  private static ipv6GroupValue(g: string): number {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) {
+      return -1;
+    }
+    const v: number = parseInt(g, 16);
+    return isNaN(v) ? -1 : v;
+  }
+
+  /**
+   * #151（复核 B1）：把 IPv6 字面量展开成 8 个 16 位组。支持 `::` 压缩与末尾内嵌 IPv4
+   * （`::ffff:127.0.0.1`）。非法、带 zone id（`%`）或形式不规范返回 null。
+   * 非法字面量按「不安全」处理（拒绝），避免漏网。host 需已小写。
+   */
+  private static parseIpv6Groups(host: string): Array<number> | null {
+    if (host.indexOf(':') < 0 || host.indexOf('%') >= 0) {
+      return null;
+    }
+    let s: string = host;
+    const lastColon: number = s.lastIndexOf(':');
+    if (lastColon >= 0) {
+      const tail: string = s.substring(lastColon + 1);
+      if (tail.indexOf('.') >= 0) {
+        const v4: number | null = CatalogSync.parseIpv4NumberHost(tail);
+        if (v4 === null) {
+          return null;
+        }
+        const hi: number = Math.floor(v4 / 65536);
+        const lo: number = v4 % 65536;
+        s = s.substring(0, lastColon + 1) + hi.toString(16) + ':' + lo.toString(16);
+      }
+    }
+    const dbl: number = s.indexOf('::');
+    if (dbl >= 0 && s.indexOf('::', dbl + 2) >= 0) {
+      return null;
+    }
+    const head: Array<string> = dbl >= 0
+      ? (dbl > 0 ? s.substring(0, dbl).split(':') : [])
+      : s.split(':');
+    const tail: Array<string> = dbl >= 0
+      ? (dbl + 2 < s.length ? s.substring(dbl + 2).split(':') : [])
+      : [];
+    if (dbl >= 0 ? (head.length + tail.length >= 8) : (head.length !== 8)) {
+      return null;
+    }
+    const groups: Array<number> = [];
+    for (let i = 0; i < head.length; i++) {
+      const v: number = CatalogSync.ipv6GroupValue(head[i]);
+      if (v < 0) {
+        return null;
+      }
+      groups.push(v);
+    }
+    const missing: number = 8 - head.length - tail.length;
+    for (let i = 0; i < missing; i++) {
+      groups.push(0);
+    }
+    for (let i = 0; i < tail.length; i++) {
+      const v: number = CatalogSync.ipv6GroupValue(tail[i]);
+      if (v < 0) {
+        return null;
+      }
+      groups.push(v);
+    }
+    return groups.length === 8 ? groups : null;
+  }
+
+  /**
+   * #151（复核 B1）：按 WHATWG 的 "ends in a number" 规则解析 IPv4 数值主机
+   * （支持十进制、`0x` 十六进制、前导 0 八进制；1~4 段，末段可填满剩余字节：
+   * `2130706433`、`0x7f000001`、`0x7f.0.0.1`、`0177.0.0.1`、`127.1`）。
+   * 返回 0..0xFFFFFFFF 的数值；不是合法 IPv4 数值形式返回 null。
+   */
+  private static parseIpv4NumberHost(host: string): number | null {
+    const parts: Array<string> = host.split('.');
+    if (parts.length < 1 || parts.length > 4) {
+      return null;
+    }
+    const nums: Array<number> = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i];
+      if (p.length === 0) {
+        return null;
+      }
+      let v: number;
+      if (p.length >= 2 && p.charAt(0) === '0' && (p.charAt(1) === 'x' || p.charAt(1) === 'X')) {
+        const digits: string = p.substring(2);
+        if (digits.length === 0 || !/^[0-9a-f]+$/.test(digits)) {
+          return null;
+        }
+        v = parseInt(digits, 16);
+      } else if (p.length >= 2 && p.charAt(0) === '0') {
+        if (!/^[0-7]+$/.test(p)) {
+          return null;
+        }
+        v = parseInt(p, 8);
+      } else if (/^[0-9]+$/.test(p)) {
+        v = parseInt(p, 10);
+      } else {
+        return null;
+      }
+      if (isNaN(v) || v < 0) {
+        return null;
+      }
+      nums.push(v);
+    }
+    let ip: number = 0;
+    for (let i = 0; i < nums.length; i++) {
+      if (i < nums.length - 1) {
+        if (nums[i] > 255) {
+          return null;
+        }
+        ip += nums[i] * Math.pow(256, 3 - i);
+      } else {
+        const max: number = Math.pow(256, 5 - nums.length) - 1;
+        if (nums[i] > max) {
+          return null;
+        }
+        ip += nums[i];
+      }
+    }
+    return ip;
+  }
+
+  /** #151：按字节判断 IPv4 数值是否属于环回/私网/链路本地/CGNAT/0 网段 */
+  private static isPrivateIpv4Number(ip: number): boolean {
+    if (isNaN(ip) || ip < 0 || ip > 0xffffffff) {
+      return true;
+    }
+    const a: number = Math.floor(ip / 16777216) % 256;
+    const b: number = Math.floor(ip / 65536) % 256;
+    if (a === 0 || a === 10 || a === 127) {
+      return true;
+    }
+    if (a === 172 && b >= 16 && b <= 31) {
+      return true;
+    }
+    if (a === 192 && b === 168) {
+      return true;
+    }
+    if (a === 169 && b === 254) {
+      return true;
+    }
+    if (a === 100 && b >= 64 && b <= 127) {
+      return true;
+    }
+    return false;
+  }
+
+  /** 环回 / IPv4 私网 / 链路本地 / IPv6 等价地址判定（host 已规范化：解码 + 转小写 + 去尾点） */
   private static isLoopbackOrPrivateHost(host: string): boolean {
     if (host === 'localhost' || host === '0.0.0.0' || host === '::1' || host === '::') {
       return true;
     }
-    if (host.indexOf('fe80') === 0) {
+    // #151：纯数字（十进制 IP 记号，如 2130706433）/ 0x 前缀十六进制主机一律直接拒
+    if (/^[0-9]+$/.test(host) || /^0x[0-9a-f]+$/.test(host)) {
       return true;
+    }
+    // #151：IPv4-映射 IPv6（::ffff:a.b.c.d / ::ffff:7f00:1）→ 还原内嵌 IPv4 后递归判定
+    const mapped: string = CatalogSync.embeddedIpv4OfMapped(host);
+    if (mapped.length > 0) {
+      return CatalogSync.isLoopbackOrPrivateHost(mapped);
+    }
+    if (host.indexOf(':') >= 0) {
+      // #151（复核 B1）：补齐非规范 IPv6 写法（0:0:0:0:0:0:0:1 等）——必须先把字面量展开成 8 组再判。
+      const groups: Array<number> | null = CatalogSync.parseIpv6Groups(host);
+      if (groups === null) {
+        return true; // 无法解析的 IPv6 字面量按不安全拒绝
+      }
+      let zeroPrefix: boolean = true;
+      for (let i = 0; i < 7; i++) {
+        if (groups[i] !== 0) {
+          zeroPrefix = false;
+        }
+      }
+      if (zeroPrefix && (groups[7] === 0 || groups[7] === 1)) {
+        return true; // :: 与 ::1 的任意等价写法
+      }
+      const firstFiveZero: boolean = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 &&
+        groups[3] === 0 && groups[4] === 0;
+      if (firstFiveZero && (groups[5] === 0xffff || groups[5] === 0)) {
+        // ::ffff:a.b.c.d（任意写法）或 IPv4-compatible ::a.b.c.d
+        const v4num: number = groups[6] * 65536 + groups[7];
+        return CatalogSync.isPrivateIpv4Number(v4num);
+      }
+      // IPv6 链路本地（fe80::/10）/ ULA（fc00::/7）按首个 16 位组掩码判断
+      if ((groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xfe00) === 0xfc00) {
+        return true;
+      }
+      return false;
+    }
+    // #151（复核 B1）：WHATWG “ends in a number” —— 末段为数字/0x 的主机按 IPv4 数值形式解析后再判，
+    // 覆盖 `0x7f.0.0.1`、`0177.0.0.1`、`127.1`、`2130706433` 等非常规写法。
+    const lastDot: number = host.lastIndexOf('.');
+    const lastLabel: string = lastDot >= 0 ? host.substring(lastDot + 1) : host;
+    if (/^(0x[0-9a-f]+|[0-9]+)$/.test(lastLabel)) {
+      const ipNum: number | null = CatalogSync.parseIpv4NumberHost(host);
+      if (ipNum === null) {
+        return true;
+      }
+      return CatalogSync.isPrivateIpv4Number(ipNum);
     }
     if (host.indexOf('127.') === 0 || host.indexOf('10.') === 0 || host.indexOf('192.168.') === 0 ||
       host.indexOf('169.254.') === 0) {

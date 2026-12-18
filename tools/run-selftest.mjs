@@ -41,7 +41,10 @@ const GROUPS = [
   { name: 'XyPresetBridge', file: 'protocol/XyPresetBridgeTest.ets', fn: 'runXyBridgeTest' },
   { name: 'Preset', file: 'mapping/PresetSelfTest.ets', fn: 'runPresetSelfTest' },
   { name: 'Catalog', file: 'mapping/PresetSelfTest.ets', fn: 'runCatalogSelfTest' },
+  { name: 'CatalogUrlSafety', file: 'mapping/CatalogSelfTest.ets', fn: 'runCatalogUrlSafetySelfTest' },
   { name: 'DeviceHub', file: 'common/DeviceHubSelfTest.ets', fn: 'runDeviceHubSelfTest' },
+  { name: 'DeviceHubReconcile', file: 'common/DeviceHubSelfTest.ets', fn: 'runDeviceHubReconcileRaceSelfTestWrapped' },
+  { name: 'AppLog', file: 'common/AppLogSelfTest.ets', fn: 'runAppLogSelfTest' },
   { name: 'Hj(deviceType=3)', file: 'protocol/HjSelfTest.ets', fn: 'runHjSelfTest', arg: 3 },
 ];
 

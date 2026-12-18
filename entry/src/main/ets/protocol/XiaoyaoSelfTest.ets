@@ -697,6 +697,33 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   check(items, '指令流 264B（整包 305B）抛错且 lastEncodeTruncated=true（不返回截断包）',
     'threw=true/flag=true/含=true', `threw=${overThrew}/flag=${overFlag}/含=${overMsg.indexOf('缓冲区溢出') >= 0}`);
 
+  // #166 [中]：records>255 时包头 `out.u8(records)` 按 `v & 0xFF` 回绕（与 Java aej.a(int) 同语义，
+  // 不改变回绕后的字节），但上层必须能看见——借 lastEncodeTruncated 通道标记。用大 packetCap 绕开
+  // 259B 指令流上限，单独触发「记录数回绕」这一种情况（不与 #12 的缓冲溢出抛错混在一起）。
+  const limWide: XyEncodeLimits = new XyEncodeLimits();
+  limWide.packetCap = 3000;
+  const overflow256: XyConfig = baseCfg();
+  for (let i = 0; i < 256; i++) {
+    overflow256.keys.push(mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)); // 每键 1 记录，256 条→回绕到 0
+  }
+  const overflowBytes: Uint8Array = XiaoyaoCodec.encode(overflow256, SCREEN_MIN, limWide);
+  check(items, '#166 256 条记录回绕：包头记录数字节=0（256&0xFF），lastEncodeTruncated=true',
+    '0/true', `${overflowBytes[XiaoyaoCodec.RECORD_COUNT_INDEX]}/${XiaoyaoCodec.lastEncodeTruncated}`);
+  const overflow300: XyConfig = baseCfg();
+  for (let i = 0; i < 300; i++) {
+    overflow300.keys.push(mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000));
+  }
+  const overflow300Bytes: Uint8Array = XiaoyaoCodec.encode(overflow300, SCREEN_MIN, limWide);
+  check(items, '#166 300 条记录回绕：包头记录数字节=44（300&0xFF），lastEncodeTruncated=true（审计探针原始用例）',
+    '44/true', `${overflow300Bytes[XiaoyaoCodec.RECORD_COUNT_INDEX]}/${XiaoyaoCodec.lastEncodeTruncated}`);
+  const fine255: XyConfig = baseCfg();
+  for (let i = 0; i < 255; i++) {
+    fine255.keys.push(mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000));
+  }
+  const fine255Bytes: Uint8Array = XiaoyaoCodec.encode(fine255, SCREEN_MIN, limWide);
+  check(items, '#166 255 条记录未回绕：包头记录数字节=255，lastEncodeTruncated=false（边界下沿）',
+    '255/false', `${fine255Bytes[XiaoyaoCodec.RECORD_COUNT_INDEX]}/${XiaoyaoCodec.lastEncodeTruncated}`);
+
   // 30. #3 真机 225B 回读夹具：decode→encode 逐字节相等
   //     画像：K3（deviceType=6）+ 8.5.884 + Utman 0（夹具 type20 是 mode3，需要 supportRepeatSupport=true）；screenMin=1080
   const fixture: Uint8Array = hexToBytes(REAL_225B_HEX);
@@ -918,6 +945,25 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   const sfRt: Uint8Array = XiaoyaoCodec.encode(sfDec, SCREEN_MIN);
   check(items, '#101 全局尾 decode→encode 字节一致（不挂到 type20）', hex(XiaoyaoCodec.encode(sf, SCREEN_MIN)), hex(sfRt));
 
+  // #152 [高]：supportFireSwitch 鼠标形态尾（81 01 devByte 84）解码必须用 mouseButtonKey 反查，
+  // 不能用键盘优先表 keyFromDevice（devByte=4..8 会被键盘键劫持，参见 n.java/k.java 的设备 usage 复用）。
+  // EX1..EX5（内部码 34..38）覆盖整个鼠标形态尾（zc.java:534-538 `this.e.b(k)` 为真的分支）。
+  for (let ex = 0; ex < 5; ex++) {
+    const exCode: number = 34 + ex; // K.HJMOUSE_EX1..EX5
+    const sfEx: XyConfig = baseCfg();
+    sfEx.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
+    sfEx.supportFireSwitch = exCode;
+    sfEx.device.versionMinor = 11; sfEx.device.versionGit = 0; // ≥8.1.777
+    const exBytes: Uint8Array = XiaoyaoCodec.encode(sfEx, SCREEN_MIN);
+    const exDec: XyConfig = XiaoyaoCodec.decode(exBytes);
+    exDec.device = sfEx.device;
+    const exRt: Uint8Array = XiaoyaoCodec.encode(exDec, SCREEN_MIN);
+    check(items, `#152 supportFireSwitch=EX${ex + 1}(${exCode}) decode 回原键（不被键盘表劫持）`,
+      `${exCode}`, `${exDec.supportFireSwitch}`);
+    check(items, `#152 supportFireSwitch=EX${ex + 1}(${exCode}) encode→decode→encode 字节一致`,
+      hex(exBytes), hex(exRt));
+  }
+
   // #102 MOBA type3 记录数：K3/D4/K5 三档（统一 +1；K5 c.c(h)=true 的 AI 分支未建模属性时无字节）
   const t3k3: XyConfig = baseCfg();
   t3k3.keys = [mkKey(XyOp.TYPE_MOBA_NORMAL, 110, 1000, 2000)];
@@ -1000,6 +1046,21 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
     '120,121,122,123,124,115,116,117,118,119', b1map.join(','));
   check(items, 'B1 HjKeyCode.nameOf(176/177)=H1/H2（ajo.java:351-354）',
     'H1/H2', `${HjKeyCode.nameOf(176)}/${HjKeyCode.nameOf(177)}`);
+
+  // #153 [高]：H1/H2（内部码 176/177）keyToDevice 为有符号值 -115/-116，写入 XyByteWriter.u8
+  // 按 `v & 0xFF` 得到无符号 141/140；反查表 buildDeviceToKey 过去用未遮罩的负值建 key，
+  // decode 侧 rd.u8() 读到的无符号 141/140 永远查不到 → 键丢失。断言 176/177 encode→decode→encode 全等。
+  for (const h of [176, 177]) {
+    const hCfg: XyConfig = baseCfg();
+    hCfg.keys = [mkKey(XyOp.TYPE_NORMAL, h, 1000, 2000)];
+    const hBytes: Uint8Array = XiaoyaoCodec.encode(hCfg, SCREEN_MIN);
+    const hDec: XyConfig = XiaoyaoCodec.decode(hBytes);
+    const hRt: Uint8Array = XiaoyaoCodec.encode(hDec, SCREEN_MIN);
+    check(items, `#153 keyCode=${h}（H${h === 176 ? 1 : 2}）decode 回原键（不丢键）`,
+      `${h}`, `${hDec.keys.length > 0 ? hDec.keys[0].keyCode : -1}`);
+    check(items, `#153 keyCode=${h}（H${h === 176 ? 1 : 2}）encode→decode→encode 字节一致`,
+      hex(hBytes), hex(hRt));
+  }
 
   // B2 #100/#101：尾顺序 keys → supportFireSwitch → repeatClickSwitch → USB
   const bothTail: XyConfig = baseCfg();

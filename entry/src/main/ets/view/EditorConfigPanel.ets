@@ -408,6 +408,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           }
           .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
           .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .focusable(true).tabIndex(0)
           .accessibilityText('向左微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick(() => { params.host.onNudge(-1, 0); })
           Stack({ alignContent: Alignment.Center }) {
@@ -415,6 +416,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           }
           .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
           .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .focusable(true).tabIndex(0)
           .accessibilityText('向上微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick(() => { params.host.onNudge(0, -1); })
           Stack({ alignContent: Alignment.Center }) {
@@ -422,6 +424,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           }
           .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
           .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .focusable(true).tabIndex(0)
           .accessibilityText('向下微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick(() => { params.host.onNudge(0, 1); })
           Stack({ alignContent: Alignment.Center }) {
@@ -429,6 +432,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           }
           .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
           .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .focusable(true).tabIndex(0)
           .accessibilityText('向右微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick(() => { params.host.onNudge(1, 0); })
         }

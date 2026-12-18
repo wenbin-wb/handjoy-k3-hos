@@ -23,8 +23,11 @@ export class CatalogConst {
   /** 预置来源：`PresetMeta.source` 取值 */
   static readonly SOURCE_BUILTIN: string = 'builtin';
   static readonly SOURCE_ONLINE: string = 'online';
+  // #156：补 24（TYPE_MACRO_STOP）/26（TYPE_FIREKEY_CHANGE）/27（TYPE_MOBA_CANCEL）三类，与协议层 #103 扩展的编码分支对齐
+  // （真源见 protocol/XiaoyaoCodec.ets、protocol/EditModel.ets 的 #103 注释；此处未做跨层常量复用，
+  // 以最小改动为先——后续如协议层导出统一类型常量，这里应改为引用）。
   static readonly KEY_TYPES_ALLOWED: Array<number> = [
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 1004, 1005
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 1004, 1005
   ];
 }
 

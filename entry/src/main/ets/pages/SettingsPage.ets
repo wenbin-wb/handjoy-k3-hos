@@ -26,6 +26,9 @@ import { showToast } from '../view/Toast';
 
 /** AppStorage 键：须与 Index/EditorPage 使用的键一致；EntryAbility 启动时已绑定持久化 */
 const HOME_GUIDE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED;
+// #160：首页引导已按连接方式拆分两个 key（BLE/USB），重置必须一起清，否则换设备后不再提示
+const HOME_GUIDE_BLE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED_BLE;
+const HOME_GUIDE_USB_KEY: string = StoreKey.HOME_GUIDE_DISMISSED_USB;
 const EDITOR_GUIDE_KEY: string = StoreKey.EDITOR_GUIDE_DISMISSED;
 const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
 
@@ -682,6 +685,8 @@ export struct SettingsPage {
     AppStorage.setOrCreate<string>(LAST_APPLIED_PRESET_KEY, '');
     // ux 中-8：重置本地设置也要清引导标记；两键已绑定 PersistentStorage，setOrCreate 会同步清持久值。
     AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
+    AppStorage.setOrCreate<boolean>(HOME_GUIDE_BLE_KEY, false);
+    AppStorage.setOrCreate<boolean>(HOME_GUIDE_USB_KEY, false);
     AppStorage.setOrCreate<boolean>(EDITOR_GUIDE_KEY, false);
     let removedCount: number = 0;
     try {
