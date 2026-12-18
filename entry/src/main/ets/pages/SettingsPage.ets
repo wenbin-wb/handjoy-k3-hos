@@ -3,6 +3,7 @@
  * 规范：所有开关即时生效并持久化；危险操作二次确认；隐私声明可随时重看。
  */
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -660,6 +661,9 @@ export struct SettingsPage {
     } catch (e) {
       AppLog.warn('ui', `清除本地存档失败：${(e as BusinessError).code}`, e);
     }
+    // #94：重置还要清掉沙箱里的对齐截图（editor_bg_<game>.png / editor_bg.png，每张 1–2MB）。
+    const bgRemoved: number = this.clearEditorBackgroundFiles();
+    AppLog.info('ui', `重置本地设置：已删除本地对齐截图 ${bgRemoved} 张`);
     AppLog.info('ui', `重置本地设置：已删除本地存档 ${removedCount} 份与自动存档`);
     this.modelOverride = -1;
     this.modelOverrideName = '自动识别';
@@ -671,11 +675,37 @@ export struct SettingsPage {
     DeviceHub.get().setDeveloperMode(false);
     HjSession.get().autoReconnect = true;
     DeviceHub.get().setConfigModeRequired(false);
-    KeepAlive.setEnabled(true);
-    KeepAlive.start();
+    // #94：隐私同意已清空 → 关闭保活（同时置 enabled=false，避免 BLE 重连的 setConnected→start 绕过抑制）。
+    // 用户重新同意隐私后由首页同意按钮按偏好 setEnabled + start 恢复。
+    KeepAlive.setEnabled(false);
+    KeepAlive.stop();
     // 主题真正跟随系统（旧实现只改状态，不调用 setColorMode）
     this.setColorMode(0);
-    showToast(this.getUIContext(), '已重置本地设置与存档，重新进入应用生效', AppConst.TOAST_LONG_MS);
+    showToast(this.getUIContext(), '已重置本地设置与存档，请阅读并同意隐私声明后继续', AppConst.TOAST_LONG_MS);
+  }
+
+  /** #94：删除沙箱内按游戏保存的对齐截图（editor_bg.png 与 editor_bg_*.png），返回删除张数 */
+  private clearEditorBackgroundFiles(): number {
+    let removed: number = 0;
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const names: Array<string> = fileIo.listFileSync(ctx.filesDir);
+      for (let i = 0; i < names.length; i++) {
+        const n: string = names[i];
+        if (n !== 'editor_bg.png' && !(n.startsWith('editor_bg_') && n.endsWith('.png'))) {
+          continue;
+        }
+        try {
+          fileIo.unlinkSync(ctx.filesDir + '/' + n);
+          removed++;
+        } catch (e) {
+          AppLog.warn('ui', `删除对齐截图失败：${n}`, e);
+        }
+      }
+    } catch (e) {
+      AppLog.warn('ui', '列出对齐截图失败', e);
+    }
+    return removed;
   }
 
   private setColorMode(mode: number): void {

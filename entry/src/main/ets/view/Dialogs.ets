@@ -91,7 +91,7 @@ export struct GameNameDialog {
 
   build() {
     Column({ space: 14 }) {
-      Text(`游戏名称（编号 ${this.gameId}）`)
+      Text(`游戏编号显示名（编号 ${this.gameId}）`)
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
@@ -112,6 +112,12 @@ export struct GameNameDialog {
           .width('100%')
       }
       Text('留空并保存 = 清除名称（读取时显示「其他」）')
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+        .lineHeight(18)
+      Text('这里只改硬件游戏编号的显示名，不会把配置归到某个游戏；' +
+        '「我的配置」的所属游戏请在「选择方案 → 我的配置 → 更改所属游戏」里设置。')
         .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')

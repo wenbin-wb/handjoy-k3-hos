@@ -50,7 +50,7 @@ export class ConfigShare {
     lines.push(`适用：${device} · ${preset.ratio.length > 0 ? preset.ratio : '未标比例'} · ${preset.keys.length} 个按键`);
     lines.push('格式：HandJoy .d（安卓原版兼容）');
     lines.push('');
-    lines.push('把整段文字发给好友，在「预设 → 导入 / 接收」粘贴识别。');
+    lines.push('把整段文字发给好友，在「选择方案 → 导入 / 接收配置」粘贴识别。');
     lines.push(preset.hasRatio
       ? '分隔线内是四段 .d 正文（default.d 格式）；原版 App 的二维码/口令分享依赖官方登录云服务，本应用不伪造。'
       : '分隔线内是三段 .d 正文（custom.d 格式）；原版 App 的二维码/口令分享依赖官方登录云服务，本应用不伪造。');

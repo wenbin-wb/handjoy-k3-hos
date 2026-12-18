@@ -4,6 +4,7 @@
  * 覆盖：D4 4 档压枪、工作间隔/鼠标回中延迟、K5 系列设置、flash log、本地配置写入（先宏后参数）。
  */
 import { display } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { AppConst } from '../common/AppConst';
 import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
@@ -19,6 +20,8 @@ import { YouyanModels } from '../ble/YouyanUsb';
 import { YouyanSnapshot } from '../ble/YouyanSession';
 import { EmptyTip, SectionCard } from './Widgets';
 import { showToast } from './Toast';
+import { CatalogGame, CatalogModel } from '../mapping/CatalogModel';
+import { PresetLibrary } from '../mapping/PresetLibrary';
 
 /**
  * USB 数值输入行：必须是 @Component + @Prop（原 @Builder 按值传参在回读刷新时不更新，docs/34 §13）。
@@ -56,7 +59,10 @@ struct UsbNumField {
 @Component
 export struct UsbDevicePanel {
   @Prop tier: number = ScreenTier.COMPACT;
+  /** #93：DevicePage.onShown 递增 → 重新读取存档列表（从 Preset/Editor 返回后不刷新） */
+  @Prop @Watch('onRefreshTick') refreshTick: number = 0;
   @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  @State games: Array<CatalogGame> = [];
   @State devIntervalText: string = '';
   @State mouseIntervalText: string = '';
   @State resetTimeText: string = '';
@@ -79,6 +85,7 @@ export struct UsbDevicePanel {
     this.hubSnap = this.hub.snapshot();
     this.syncDrafts(this.hubSnap.usb, false);
     this.loadSaved();
+    this.loadGames();
   }
 
   aboutToDisappear(): void {
@@ -92,6 +99,42 @@ export struct UsbDevicePanel {
       this.savedList = [];
       AppLog.warn('usb', '读取本地存档列表失败', e);
     }
+  }
+
+  private onRefreshTick(): void {
+    this.loadSaved();
+  }
+
+  /** #93：把存档的 game 包名显示为中文游戏名（读不到时退回原包名） */
+  private loadGames(): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      PresetLibrary.loadGames(ctx.resourceManager).then((r): void => {
+        this.games = r.games;
+      }).catch((e: Error): void => {
+        AppLog.warn('usb', '读取游戏目录失败（存档游戏名退回包名）', e);
+      });
+    } catch (e) {
+      AppLog.warn('usb', '读取游戏目录异常（存档游戏名退回包名）', e);
+    }
+  }
+
+  private gameNameFor(pkg: string): string {
+    const raw: string = pkg.trim();
+    if (raw.length === 0) {
+      return '';
+    }
+    const byPkg: CatalogGame | null = CatalogModel.findGameByPackage(this.games, raw);
+    if (byPkg !== null) {
+      return byPkg.name;
+    }
+    const byId: CatalogGame | null = CatalogModel.findGame(this.games, raw);
+    return byId !== null ? byId.name : '';
+  }
+
+  private gameLabelFor(pkg: string): string {
+    const name: string = this.gameNameFor(pkg);
+    return name.length > 0 ? name : pkg;
   }
 
   private toast(msg: string): void {
@@ -355,6 +398,9 @@ export struct UsbDevicePanel {
         this.toastLong(result.message);
       }
       if (result.ok) {
+        // #93：写入成功要同步首页「当前生效方案」（与 PresetPage / EditorPage 同一设备维度入口）
+        const label: string = `${meta.title.length > 0 ? meta.title : meta.name} · ${this.modelName()}`;
+        this.hub.rememberAppliedPlan(label);
         this.loadSaved();
       }
     } finally {
@@ -700,7 +746,7 @@ export struct UsbDevicePanel {
                 .width('100%')
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(`${m.controls} 个按键` + (m.game.length > 0 ? ` · ${m.game}` : '') +
+              Text(`${m.controls} 个按键` + (m.game.length > 0 ? ` · ${this.gameLabelFor(m.game)}` : '') +
                 (this.savedApplicable(m) ? '' : ' · 不适用于当前设备'))
                 .fontSize(10)
                 .fontColor(this.savedApplicable(m) ? $r('app.color.text_tertiary') : $r('app.color.danger'))

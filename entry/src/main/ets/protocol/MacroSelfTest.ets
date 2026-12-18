@@ -15,6 +15,8 @@
  */
 
 import {
+  MACRO_RUN_LOOP,
+  MACRO_RUN_SINGLE,
   MACRO_SLOT_MAX,
   MACRO_TIME_UNIT_MS,
   MACRO_TYPE_CLICK,
@@ -470,8 +472,34 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   const vx1: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapV, 1080), 1080);
   vm.runMode = 2;
   const vx2: Uint8Array = XiaoyaoCodec.encode(EditCodec.toXy(mapV, 1080), 1080);
-  checkBool(items, '#82 runMode 仅 UI 元数据：单次(1)↔循环(2) 编码字节完全一致（aby 不读）', true,
+  // #96：1.30.3.3326 z1/yx.java:45-51 → 循环宏 yx 会编进 0x2100 字节（旧 aby 不读 runMode 已过期）。
+  // 注意 XiaoyaoCodec.encode 不出宏字节（宏走 0x2100 单独下发），这里要断言 MacroCodec.encode。
+  checkBool(items, '#96 回归：XiaoyaoCodec 映射包仍不含宏字节（runMode 不改映射包）', true,
     hex(vx1) === hex(vx2));
+  vm.runMode = MACRO_RUN_SINGLE;
+  check(items, '#96 循环宏：单次 1 个点击动作为 6+1 字节（aby/yx 首遍）',
+    '01 D8 04 E8 03 03 00', hex(MacroCodec.encode(vm, 1080)));
+  vm.runMode = MACRO_RUN_LOOP;
+  check(items, '#96 循环宏（runMode=2）：首遍 + 过滤后第二遍 + [22][06] + [00]（yx.java:45-51）',
+    '01 D8 04 E8 03 03 01 D8 04 E8 03 03 22 06 00', hex(MacroCodec.encode(vm, 1080)));
+  checkNum(items, '#96 循环宏 encodedLength=15（首遍7 + 二遍6 + 22 06）', 15,
+    MacroCodec.encodedLength(vm));
+  vm.actions[0].cancelRepeat = true;
+  check(items, '#96 循环宏过滤 cancelRepeat：唯一动作被过滤 → 不追加第二遍/[22]（等于单次字节）',
+    '01 D8 04 E8 03 03 00', hex(MacroCodec.encode(vm, 1080)));
+  vm.actions[0].cancelRepeat = false;
+  // 循环宏缓冲上限：USB 500B 缓冲下可编码的循环宏（>300B）不再截断
+  const loopLong: MacroDef = new MacroDef();
+  loopLong.runMode = MACRO_RUN_LOOP;
+  for (let i = 0; i < 30; i++) {
+    loopLong.actions.push(mkClick(1000, 2000, 0, 0)); // 每遍 6*30=180B；两遍 360 + 2 + 1 = 363B
+  }
+  const loopLongBytes: Uint8Array = MacroCodec.encode(loopLong, 1080, 500);
+  checkNum(items, '#96 循环宏 363B 在 USB 500B 缓冲可编码且不截断', 363,
+    loopLongBytes.length);
+  MacroCodec.encode(loopLong, 1080, 300);
+  checkBool(items, '#96 循环宏 363B 用旧 300B 缓冲会截断（truncated=true）', true,
+    MacroCodec.lastEncodeTruncated);
   const vBad: MacroDef = MacroStore.cloneMacro(vm);
   vBad.actions[0].type = MACRO_TYPE_SLIDE;
   vBad.actions[0].slideDurationMs = 0;
@@ -545,6 +573,38 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
     `${nRel},${nMapR.controls.length === 2 ? nMapR.controls[0].macroId : -1},` +
       `${nMapR.controls.length === 2 ? nMapR.controls[1].macroId : -1}`);
 
+  // ══════════ #96 USB 10 槽贯穿 MacroStore（collect → orderForDevice → plansForWrite）
+  const map10: EditMapping = EditCodec.blank();
+  let lastMacroId: number = 0;
+  for (let i = 0; i < 10; i++) {
+    const dm: MacroDef = MacroStore.addMacro(map10.macros);
+    dm.actions.push(mkClick(1000, 2000, 0, 0));
+    lastMacroId = dm.macroId;
+    const c10: EditControl = EditCodec.addControl(map10, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
+    c10.keyRaw = 107;
+    c10.macroId = dm.macroId;
+    c10.macroValid = true;
+    c10.macroIndex = -1;
+  }
+  MacroStore.syncBindings(map10);
+  check(items, '#96 collectDeviceMacros 默认 5 槽 / 传 10 槽 → 5|10',
+    '5|10', `${MacroStore.collectDeviceMacros(map10).length}|` +
+      `${MacroStore.collectDeviceMacros(map10, 10).length}`);
+  const plans10: Array<MacroWritePlan> = MacroStore.plansForWrite(map10, 1080, 10, 500);
+  let planSlots: string = '';
+  for (let i = 0; i < plans10.length; i++) {
+    planSlots += (i > 0 ? ',' : '') + `${plans10[i].slot}`;
+  }
+  check(items, '#96 plansForWrite(10 槽/500B) → 10 个计划，槽位 0..9', '0,1,2,3,4,5,6,7,8,9', planSlots);
+  check(items, '#96 slotOfMacro 默认 5 槽找不到第 10 个宏 / 传 10 槽 → 9',
+    '-1|9', `${MacroStore.slotOfMacro(map10, lastMacroId)}|${MacroStore.slotOfMacro(map10, lastMacroId, 10)}`);
+  const set10: MacroSet = new MacroSet();
+  set10.macros = map10.macros;
+  check(items, '#96 orderForDevice(set,10) → 10 个（旧 MAX_MACROS=5 会砍到 5 个）',
+    '10', `${MacroCodec.orderForDevice(set10, 10).length}`);
+  MacroStore.normalizeLibraryOrder(map10, 10);
+  check(items, '#96 normalizeLibraryOrder(10 槽) 不丢第 6–10 个宏', '10',
+    `${map10.macros.length}`);
+
   return items;
 }
-

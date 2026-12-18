@@ -29,11 +29,10 @@ import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { HelpPage } from './HelpPage';
+import { KeepAlive } from '../service/KeepAlive';
 
 /** #86：首次连接 3 步引导的「不再提示」标记（启动时已由 EntryAbility 绑定持久化） */
 const HOME_GUIDE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED;
-/** #86：PresetPage 一键应用成功后写入的方案显示名（读不到时回退配置 1） */
-const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
 const FALLBACK_PLAN_NAME: string = '配置 1（常用 / 自动）';
 
 @Entry
@@ -43,6 +42,8 @@ struct Index {
   @State tier: number = ScreenTier.COMPACT;
   /** 统一“当前设备”快照：首页所有设备卡只认它（不再同时看 BLE / USB 两套） */
   @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  /** #94：全局写入信号（值不用于展示；用于在 PresetPage/EditorPage 写成功后触发首页重算） */
+  @StorageProp('last_applied_preset') appliedSignal: string = '';
   @State snap: ConnSnapshot = new ConnSnapshot();
   @State scanItems: Array<HjScanItem> = [];
   @State privacyVisible: boolean = false;
@@ -59,12 +60,15 @@ struct Index {
   /** #83：固定 header 的左右避让内缩（滚动区由 PageContainer 自己处理） */
   @State headerInsetLeft: number = 0;
   @State headerInsetRight: number = 0;
+  @State headerInsetBottom: number = 0;
   /** USB 幽眼自动检测快照（home 生命周期内前台轮询，无配件热插拔 API可用） */
   @State usbSnap: YouyanSnapshot = new YouyanSnapshot();
   @State deviceSwitcherVisible: boolean = false;
 
   private hub: DeviceHub = DeviceHub.get();
   private hubListener: DeviceListener = new DeviceListener();
+  /** #94：应用是否在后台（后台时暂停 2s USB 枚举轮询） */
+  private appInBackground: boolean = false;
   private usbPollId: number = -1;
   private usbWatchStarted: boolean = false;
   private static readonly USB_POLL_MS: number = 2000;
@@ -76,12 +80,7 @@ struct Index {
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    // #86：上次应用方案名（与 r5-catalog 的 PresetPage 约定同名的 AppStorage 键）；持久化以便重启后仍显示
-    try {
-      PersistentStorage.persistProp<string>(LAST_APPLIED_PRESET_KEY, '');
-    } catch (e) {
-      AppLog.warn('ui', '持久化「上次应用方案」失败', e);
-    }
+    // #94：当前生效方案已按设备维度存 SettingsStore；AppStorage 的 last_applied_preset 仅作写入信号。
     // 引导标记的持久化已在 EntryAbility.onCreate 完成，这里只读取。
     const guideSeen: boolean | undefined = AppStorage.get<boolean>(HOME_GUIDE_KEY);
     if (guideSeen === undefined) {
@@ -109,6 +108,17 @@ struct Index {
     this.hubListener.onError = (msg: string): void => {
       this.lastError = msg;
       showToast(this.getUIContext(), msg, AppConst.TOAST_LONG_MS);
+    };
+    this.hubListener.onAppBackground = (): void => {
+      this.appInBackground = true;
+      this.stopUsbWatch();
+    };
+    this.hubListener.onAppForeground = (): void => {
+      this.appInBackground = false;
+      if (this.privacyAgreed) {
+        this.ensureUsbWatch();
+        this.hub.refreshUsbAccessory();
+      }
     };
     this.hub.addListener(this.hubListener);
     this.hubSnap = this.hub.snapshot();
@@ -147,6 +157,7 @@ struct Index {
       this.headerSafeWatcher.start(winCtx, (insets: SafeInsets): void => {
         this.headerInsetLeft = insets.left;
         this.headerInsetRight = insets.right;
+        this.headerInsetBottom = insets.bottom;
       }, (px: number): number => this.getUIContext().px2vp(px));
     } catch (e) {
       AppLog.warn('ui', '首页 header 安全区初始化失败（保持原边距）', e);
@@ -200,6 +211,10 @@ struct Index {
     this.hub.refreshUsbAccessory();
     this.usbPollId = setInterval((): void => {
       // Home 在前台期间常驻轮询配件：USB 没有热插拔事件（docs/30 §4），设备页也复用这一份状态。
+      // #94：后台已 stopUsbWatch；切到别的路由（Preset/Editor/Device/Input…）时首页被盖住，不再空跑枚举。
+      if (this.appInBackground || this.pathStack.size() > 0) {
+        return;
+      }
       this.hub.refreshUsbAccessory();
     }, Index.USB_POLL_MS);
   }
@@ -411,16 +426,21 @@ struct Index {
     AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, true);
   }
 
-  /** #86：当前生效方案。优先用 PresetPage 一键应用成功后的方案名，没有就回退配置 1 */
+  /**
+   * #94：当前生效方案，按当前设备维度读取（BLE deviceId / USB type_serial），K3 与 D4 不串显。
+   * USB 没有「配置 1/2」概念：无记录时显示「暂无记录」而不是 K3 的兜底文案。
+   */
   private currentPlanText(): string {
-    const applied: string | undefined = AppStorage.get<string>(LAST_APPLIED_PRESET_KEY);
-    if (applied !== undefined && applied.length > 0) {
-      return applied;
+    // 读取 @StorageProp 建立刷新依赖（这个全局值是写入信号，本身可能来自另一台设备，不能直接展示）
+    const signal: string = this.appliedSignal;
+    if (signal.length >= 0) {
+      const name: string = this.hub.currentAppliedPlanName();
+      if (name.length > 0) {
+        return name;
+      }
     }
-    // r5-catalog 同时把方案名写进 SettingsStore（重启后即使 AppStorage 丢失也能显示）
-    const saved: string = SettingsStore.getLastAppliedPresetName();
-    if (saved.length > 0) {
-      return saved;
+    if (this.hubSnap.isUsb()) {
+      return '暂无记录（可在下方选择方案写入）';
     }
     return FALLBACK_PLAN_NAME;
   }
@@ -657,18 +677,40 @@ struct Index {
       this.hub.stopScan();
       return;
     }
+    if (!this.blePrecheckOk()) {
+      return;
+    }
+    this.hub.scan();
+  }
+
+  /** #94：蓝牙连接/扫描前的统一预检（权限 + 蓝牙开关）——「重连上次设备」同样要走这里。 */
+  private blePrecheckOk(): boolean {
     if (this.permState !== PermState.GRANTED) {
       this.askPermission();
-      return;
+      return false;
     }
     if (!this.btOn) {
       this.refreshBluetoothState();
       if (!this.btOn) {
         showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试', AppConst.TOAST_DEFAULT_MS);
-        return;
+        return false;
       }
     }
-    this.hub.scan();
+    return true;
+  }
+
+  /** #94：重连上次设备不能绕过权限与蓝牙开关前置检查（旧实现直接 connectBle 撞底层失败）。 */
+  private reconnectLastDevice(): void {
+    if (this.snap.connecting || this.snap.scanning) {
+      return;
+    }
+    if (this.snap.lastDeviceId.length === 0) {
+      return;
+    }
+    if (!this.blePrecheckOk()) {
+      return;
+    }
+    this.hub.connectBle(this.snap.lastDeviceId, this.snap.lastDeviceName);
   }
 
   /** 轻量内联提示条：错误与提醒共用，避免裸文字漂在页面底部。 */
@@ -841,7 +883,7 @@ struct Index {
         icon: $r('sys.symbol.arrow_clockwise'),
         isEnabled: this.snap.lastDeviceId.length > 0,
         onTap: (): void => {
-          this.hub.connectBle(this.snap.lastDeviceId, this.snap.lastDeviceName);
+          this.reconnectLastDevice();
         }
       })
 
@@ -1361,6 +1403,9 @@ struct Index {
               this.privacyAgreed = true;
               this.privacyVisible = false;
               this.ensureUsbWatch();
+              // #94：重置清空隐私同意后曾停止保活；重新同意隐私再恢复（按偏好开关）。
+              KeepAlive.setEnabled(SettingsStore.getKeepAlive());
+              KeepAlive.start();
               this.askPermission();
             })
         }
@@ -1378,7 +1423,11 @@ struct Index {
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
-    .padding({ left: 20, right: 20 })
+    .padding({
+      left: 20 + this.headerInsetLeft,
+      right: 20 + this.headerInsetRight,
+      bottom: this.headerInsetBottom
+    })
     .backgroundColor($r('app.color.overlay_scrim'))
   }
 }

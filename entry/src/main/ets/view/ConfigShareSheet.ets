@@ -3,6 +3,9 @@
  * 只负责呈现与转发回调，文件系统、剪贴板与 ShareKit 调用由 PresetPage 负责。
  */
 import { ListRow, UiButton } from './DesignComponents';
+import { common } from '@kit.AbilityKit';
+import { SafeAreaWatcher, SafeInsets } from './SafeArea';
+import { AppLog } from '../common/AppLog';
 
 // @Component + @Prop 必须保留：分享方案标题/元信息随当前选中方案变化，动作经回调交回 PresetPage。
 @Component
@@ -22,6 +25,28 @@ export struct ConfigShareSheet {
   };
   onExportFile: () => void = (): void => {
   };
+  /** #95：底部弹层不在 PageContainer 内 → 自监听窗口避让区（左右挖孔 + 底部导航条） */
+  @State insetLeft: number = 0;
+  @State insetRight: number = 0;
+  @State insetBottom: number = 0;
+  private safeWatcher: SafeAreaWatcher = new SafeAreaWatcher();
+
+  aboutToAppear(): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.safeWatcher.start(ctx, (insets: SafeInsets): void => {
+        this.insetLeft = insets.left;
+        this.insetRight = insets.right;
+        this.insetBottom = insets.bottom;
+      }, (px: number): number => this.getUIContext().px2vp(px));
+    } catch (e) {
+      AppLog.warn('ui', '分享面板安全区初始化失败（保持原边距）', e);
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.safeWatcher.stop();
+  }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -140,7 +165,12 @@ export struct ConfigShareSheet {
       }
       .width('100%')
       .constraintSize({ maxWidth: 720 })
-      .padding({ left: 16, right: 16, bottom: 20, top: 4 })
+      .padding({
+        left: 16 + this.insetLeft,
+        right: 16 + this.insetRight,
+        bottom: 20 + this.insetBottom,
+        top: 4
+      })
       .backgroundColor($r('app.color.bg_card'))
       .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 })
       .onClick(() => {

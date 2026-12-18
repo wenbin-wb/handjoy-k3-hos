@@ -14,7 +14,7 @@
  * │ id        │ int id        │ 宏 id（**不是**槽位；与 KeyBean.macroId 对应）    │ MacroUtmanBean.java:15 │
  * │ isOffical │ boolean       │ 官方预设标记（只影响 UI）                         │ MacroUtmanBean.java:16 │
  * │ name      │ String        │ 宏名（只影响 UI）                                 │ MacroUtmanBean.java:17 │
- * │ runMode   │ int           │ 运行模式（循环/单次，编码不读）                   │ MacroUtmanBean.java:18 │
+ * │ runMode   │ int           │ 运行模式（1=单次 / 2=循环；新基准 yx 会编码循环跳转）│ MacroUtmanBean.java:18 │
  * │ selected  │ boolean       │ 选中态（只影响 UI）                               │ MacroUtmanBean.java:19 │
  * └───────────┴───────────────┴──────────────────────────────────────────────────┴───────────────────────┘
  * 源实现只在两个条件同时成立时才把宏写进外设：被 type23 按键引用（`KeyBean.attribute.macroAttribute.macroId`）
@@ -32,7 +32,7 @@
  * │ startDuration  │ startDurationMs  │ 按下后停留（ms），写入时 /15（仅 102）                │ MacroKeyBean.java:101-103│
  * │ endDuration    │ endDurationMs    │ 抬起前停留（ms），写入时 /15（仅 102）                │ MacroKeyBean.java:109-111│
  * │ slideDuration  │ slideDurationMs  │ 滑动总时长（ms），源码默认 90，用于算速度（仅 102）    │ MacroKeyBean.java:117-119│
- * │ cancelRepeat   │ （不建模）       │ 取消连点（编码不读）                                  │ MacroKeyBean.java:125-131│
+ * │ cancelRepeat   │ cancelRepeat     │ 取消连点（循环宏第二遍过滤此动作，yx.java:29-40）      │ MacroKeyBean.java:125-131│
  * │ totalTime      │ （不建模）       │ `transient`，Gson 不落盘                              │ MacroKeyBean.java:16   │
  * └────────────────┴──────────────────┴──────────────────────────────────────────────────────┴───────────────────────┘
  *
@@ -60,8 +60,9 @@ export const MACRO_TYPE_SLIDE: number = 102;
  * `DragViewConfigKeyRecordMacroUtman2.java:506-517` 点「单次执行」→ setRunMode(1)、
  * 点「循环执行」→ setRunMode(2)；Android 侧由手机端宏播放服务读取
  * （`touchservice/service/a.java:486`：`getRunMode() == 2` 传入 loop 标志）。
- * ⚠ `0x2100` 的 `aby.java#c()` 只编码 actions，**完全不读 runMode**（见 MacroCodec 文件头），
- * 所以本字段只是与 Android 模型对齐的 UI 元数据，不进任何设备字节。
+ * ⚠ 1.30.3.3326 `z1/yx.java:45-51`：`runMode == 2 && 过滤 cancelRepeat 后动作数 > 0` 时，
+ * 宏字节先编码原动作、再编码过滤后的动作并追加 `[34][g]`（0x22 循环跳转），最后写 `[00]`。
+ * 旧包 `aby.java#c()` 不读 runMode；本仓自 2026-12-18 第十轮（#96）按新基准编码循环宏。
  */
 export const MACRO_RUN_SINGLE: number = 1;
 /** 执行方式：循环（2，见 `MACRO_RUN_SINGLE` 注释） */
@@ -107,6 +108,11 @@ export class MacroAction {
   endDurationMs: number = 0;
   /** 滑动总时长（ms，`MacroKeyBean.slideDuration`，源码默认 90）：速度 = dist / 本值 * 15（仅 type=102） */
   slideDurationMs: number = 0;
+  /**
+   * 取消连点（`MacroKeyBean.cancelRepeat`，默认 false）。新基准 `z1/yx.java:29-40` 的 `a(list)`
+   * 过滤掉 `cancelRepeat=true` 的动作，循环宏第二遍只编码其余动作（单次宏不受它影响）。
+   */
+  cancelRepeat: boolean = false;
 }
 
 /** 一个宏（`MacroUtmanBean`）：`macroId` 与原版 `id` 对应，写入设备时映射为 0..4 槽位 */
@@ -117,7 +123,7 @@ export class MacroDef {
   name: string = '';
   /**
    * 执行方式（1=单次 / 2=循环；`MacroUtmanBean.runMode`，`MacroUtmanBean.java:18`）。
-   * 仅 UI 元数据：`aby.java#c()` 不读它，不进 0x2100 字节（见 `MACRO_RUN_SINGLE` 注释）。
+   * 新基准 `z1/yx.java:45-51`：循环(2)且过滤后动作非空 → 追加第二遍 + `[34][len]` 循环跳转。
    */
   runMode: number = MACRO_RUN_SINGLE;
   /** 动作列表（`MacroUtmanBean.getActions()`），顺序即编码顺序 */
@@ -126,7 +132,8 @@ export class MacroDef {
 
 /**
  * 一份宏集合（等价于 `macro_touch.d` 里的 `MacroUtmanBean[]`）。
- * 设备只有 5 个槽位（`acv.java:262`），所以"哪 5 个宏"由 `MacroCodec.orderForDevice()` 决定。
+ * 槽位数按设备能力（BLE 5 槽 `zo.java:48` / USB 10 槽 `zn.java:21`），
+ * 由 `MacroCodec.orderForDevice(set, limit)` 决定。
  *
  * ⚠ 移植假设（必须由调用方保证）：原版遍历的是**映射里的 type23 按键顺序**
  * （`acv.java:256-265` 的 `paramsBean.getKeys()`），本模型没有按键列表，
@@ -134,6 +141,6 @@ export class MacroDef {
  * 若顺序不同，槽位编号会与原版不同（字节格式不变，但 `[136][key][macroIndex]` 里的索引会变）。
  */
 export class MacroSet {
-  /** 宏列表，按原版收集顺序排列；只有前 5 个「有动作」的宏会被写入设备 */
+  /** 宏列表，按原版收集顺序排列；只有前 slotLimit 个「有动作」的宏会被写入设备 */
   macros: Array<MacroDef> = [];
 }

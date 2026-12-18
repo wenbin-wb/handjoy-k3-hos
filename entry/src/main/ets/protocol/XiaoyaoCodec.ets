@@ -493,6 +493,19 @@ export class XyHeaderInfo {
   reason: string = '';
 }
 
+/**
+ * 按设备能力的编码上限（2026-12-18 第十轮，#96）。
+ * Android 1.30.3.3326 `z1/yv.java:104`：USB 映射整包缓冲 500B（K6/K7 = 1000B）；
+ * `z1/zo.java:276`：宏槽位 USB=10（`z1/zn.java:21`）、BLE=5（`z1/zo.java:48`）。
+ * 缺省仍走 BLE 旧上限，保证既有调用与自检字节不变。
+ */
+export class XyEncodeLimits {
+  /** 整包缓冲上限：BLE 300 / USB D4 500 / K6/K7 1000 */
+  packetCap: number = XiaoyaoCodec.PACKET_CAP;
+  /** 宏槽位上限：BLE 5 / USB 10 */
+  macroSlotLimit: number = XiaoyaoCodec.MACRO_SLOT_MAX;
+}
+
 export class XiaoyaoCodec {
   /** 整包上限：外层缓冲 `aej(300)`（`abw.java:50`） */
   static readonly PACKET_CAP: number = 300;
@@ -651,13 +664,19 @@ export class XiaoyaoCodec {
    * - 正常返回时 `lastEncodeTruncated=false`。
    * @param cfg 映射配置
    * @param screenMin 屏幕短边像素（`BaseBean.setScreenSize` 里的 min(W,H)，`BaseBean.java:12-18`）
+   * @param limits 按设备能力的上限（#96：BLE 300B/5 槽，USB D4 500B/10 槽，K6/K7 1000B）；
+   *   省略时沿用 BLE 旧上限，既有调用与自检字节不变。
    */
-  static encode(cfg: XyConfig, screenMin: number): Uint8Array {
+  static encode(cfg: XyConfig, screenMin: number, limits?: XyEncodeLimits): Uint8Array {
     XiaoyaoCodec.lastEncodeTruncated = false;
     // abw.e()：support 的唯一权威来源是 keys（第一个 type==20 的 support1..4），调用方预填值被覆盖
     cfg.support = XiaoyaoCodec.deriveSupport(cfg.keys);
+    const cap: number = limits === undefined || limits.packetCap <= 0
+      ? XiaoyaoCodec.PACKET_CAP : limits.packetCap;
+    const slotLimit: number = limits === undefined || limits.macroSlotLimit <= 0
+      ? XiaoyaoCodec.MACRO_SLOT_MAX : limits.macroSlotLimit;
     try {
-      return XiaoyaoCodec.encodeUnchecked(cfg, screenMin);
+      return XiaoyaoCodec.encodeUnchecked(cfg, screenMin, cap, slotLimit);
     } catch (e) {
       XiaoyaoCodec.lastEncodeTruncated = true;
       const err: Error = e as Error;
@@ -666,40 +685,41 @@ export class XiaoyaoCodec {
   }
 
   /** `encode` 主体（不含失败标记；越界时由 `XyByteWriter.raw` 抛错） */
-  private static encodeUnchecked(cfg: XyConfig, screenMin: number): Uint8Array {
-    const out: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PACKET_CAP); // abw.java:50
+  private static encodeUnchecked(cfg: XyConfig, screenMin: number, cap: number,
+    slotLimit: number): Uint8Array {
+    const out: XyByteWriter = new XyByteWriter(cap); // abw.java:50；USB 500 / K6K7 1000（yv.java:104）
     // abw.java:51：包头必须恰为 38 字节（acc.java 固定 38；FIXED_LEN=HEADER_LEN+3 的前提）
     const headerBytes: Uint8Array = XiaoyaoCodec.header(cfg.slot, cfg.gameId, XiaoyaoCodec.headerVersion(cfg.device));
     if (headerBytes.length !== XiaoyaoCodec.HEADER_LEN) {
       throw new Error(`包头长度异常：${headerBytes.length} ≠ ${XiaoyaoCodec.HEADER_LEN}（acc.java 固定 38 字节）`);
     }
     out.raw(headerBytes);
-    const ins: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PACKET_CAP); // abw.java:52
+    const ins: XyByteWriter = new XyByteWriter(cap); // abw.java:52
     let records: number = 0;
 
     // abw.java:53-59 鼠标（deviceType==4 或 mouse==null 时整段跳过，且计数从 0 起）
     if (cfg.device.deviceType === XiaoyaoCodec.DEVICE_TYPE_NO_MOUSE || cfg.mouse === null) {
       records = 0;
     } else {
-      const part: XyPart = XiaoyaoCodec.mousePart(cfg.mouse);
+      const part: XyPart = XiaoyaoCodec.mousePart(cfg.mouse, cap);
       ins.raw(part.bytes);
       records = part.count + 0;
     }
     // abw.java:60-64 方向盘
     if (cfg.direction !== null) {
-      const part: XyPart = XiaoyaoCodec.directionPart(cfg.direction, screenMin);
+      const part: XyPart = XiaoyaoCodec.directionPart(cfg.direction, screenMin, cap);
       ins.raw(part.bytes);
       records += part.count;
     }
     // abw.java:65-72 摇杆集合
     if (cfg.motions.length > 0) {
-      const part: XyPart = XiaoyaoCodec.motionsPart(cfg.motions, screenMin);
+      const part: XyPart = XiaoyaoCodec.motionsPart(cfg.motions, screenMin, cap);
       ins.raw(part.bytes);
       records += part.count;
     }
     // abw.java:74-94 按键集合 + 重复点击尾
     if (cfg.keys.length > 0) {
-      const part: XyPart = XiaoyaoCodec.keysPart(cfg.keys, cfg.device, screenMin);
+      const part: XyPart = XiaoyaoCodec.keysPart(cfg.keys, cfg.device, screenMin, cap, slotLimit);
       ins.raw(part.bytes);
       records += part.count;
       const rs: number = cfg.repeatSwitch === 0 ? XiaoyaoCodec.REPEAT_SWITCH_DEFAULT : cfg.repeatSwitch;
@@ -761,9 +781,9 @@ export class XiaoyaoCodec {
   }
 
   /** 鼠标段（`acf.java#a()`），恒定 2 条记录 */
-  private static mousePart(m: XyMouse): XyPart {
+  private static mousePart(m: XyMouse, cap: number = XiaoyaoCodec.PART_CAP): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PART_CAP); // acf.java:19
+    const w: XyByteWriter = new XyByteWriter(cap); // acf.java:19
     const p: Array<number> = XiaoyaoCodec.devicePoint(m.centerX, m.centerY);
     w.u8(K.KMC_QUESTION_MARK); // acf.java:20
     w.u8(0); // :21
@@ -782,9 +802,10 @@ export class XiaoyaoCodec {
   }
 
   /** 方向盘段（`aca.java#a()`）；记录数 = 2 + (walk_on==1 ? 1 : 0) */
-  private static directionPart(d: XyDirection, screenMin: number): XyPart {
+  private static directionPart(d: XyDirection, screenMin: number,
+    cap: number = XiaoyaoCodec.PART_CAP): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PART_CAP); // aca.java:20
+    const w: XyByteWriter = new XyByteWriter(cap); // aca.java:20
     let count: number = 0;
     w.u8(K.KMC_LEFT_CTRL); // aca.java:21
     w.u8(XiaoyaoCodec.keyToDevice(d.up)); // :22
@@ -810,9 +831,10 @@ export class XiaoyaoCodec {
   }
 
   /** 摇杆集合段（`ace.java#a()`）；每个 1 条，lock_run>0 再 +1 */
-  private static motionsPart(motions: Array<XyMotion>, screenMin: number): XyPart {
+  private static motionsPart(motions: Array<XyMotion>, screenMin: number,
+    cap: number = XiaoyaoCodec.PART_CAP): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PART_CAP); // ace.java:22
+    const w: XyByteWriter = new XyByteWriter(cap); // ace.java:22
     let count: number = 0;
     for (let i = 0; i < motions.length; i++) {
       const m: XyMotion = motions[i];
@@ -835,19 +857,24 @@ export class XiaoyaoCodec {
   }
 
   /** 按键集合段（`acd.java#b():63-234`），逐分支移植 */
-  private static keysPart(keys: Array<XyKey>, dev: XyDeviceProfile, screenMin: number): XyPart {
+  private static keysPart(keys: Array<XyKey>, dev: XyDeviceProfile, screenMin: number,
+    cap: number = XiaoyaoCodec.PART_CAP, slotLimit: number = XiaoyaoCodec.MACRO_SLOT_MAX): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(XiaoyaoCodec.PART_CAP); // acd.java:64 aej(280)
+    const w: XyByteWriter = new XyByteWriter(cap); // acd.java:64 aej(280)
     let records: number = 0; // abz 计数
     let autoClick: number = 0; // acd.f：type7 的个数（决定是否写重复点击尾）
-    const macroMap: Map<number, number> = XiaoyaoCodec.macroIndexMap(keys); // acd.a + acv.java:257-269
+    const macroMap: Map<number, number> = XiaoyaoCodec.macroIndexMap(keys, slotLimit); // acd.a + acv.java:257-269
     const ver777: boolean = XiaoyaoCodec.compareVersion(dev, 8, 1, 777) >= 0; // acd.java:114
     const srp: boolean = XiaoyaoCodec.supportRepeatSupport(dev); // acd.java:106
     for (let i = 0; i < keys.length; i++) {
       const k: XyKey = keys[i];
       const b: number = XiaoyaoCodec.mouseButtonIndex(k.keyCode); // acd.java:69 b(int)
       const p: Array<number> = XiaoyaoCodec.devicePoint(k.x, k.y); // acd.java:71
-      if (b !== 0) {
+      // #96：新基准 zc.a(KeyBean,HJDevice) 的 type23 专用码 240/241（keyCode 28/29）也应走鼠标键分支；
+      // 普通其它 type 的 28/29 分类保持旧口径不动（只对 type23 生效，避免扩大改动面）。
+      const isMacroMouse: boolean = k.type === XyOp.TYPE_MACRO_UTMAN &&
+        XiaoyaoCodec.macroMouseDeviceCode(k.keyCode) !== 0;
+      if (b !== 0 || isMacroMouse) {
         // ── 鼠标键分支（acd.java:70-154）──
         if (k.type === XyOp.TYPE_NORMAL) { // acd.java:73-79
           w.u8(K.KMC_QUESTION_MARK);
@@ -910,8 +937,21 @@ export class XiaoyaoCodec {
             w.u16(pp[0]);
             w.u16(pp[1]);
           }
+        } else if (k.type === XyOp.TYPE_MACRO_UTMAN) {
+          // #96：1.30.3.3326 z1/zc.java:197-208 —— 鼠标键的 type23 仅 USB 且固件 ≥8.11 才写；
+          // 设备码不是普通鼠标分支的 1/2/4..8，而是 zc.a(KeyBean, HJDevice):584-606 的专用码。
+          // 条件不成立时原版不写任何字节（记录数仍由循环末尾的 +1 承担，与既有口径一致）。
+          if ((dev.deviceType & XiaoyaoCodec.USB_DEVICE_BIT) !== 0 &&
+            XiaoyaoCodec.compareVersion(dev, 8, 11, 0) >= 0) {
+            const idx: number = XiaoyaoCodec.macroSlot(k, macroMap);
+            if (idx >= 0) {
+              w.u8(K.KMC_RIGHT_WIN);
+              w.u8(XiaoyaoCodec.macroMouseDeviceCode(k.keyCode));
+              w.u8(idx);
+            }
+          }
         }
-        // 其它 type（13/23/3…）在鼠标键分支没有实现，原版同样不写字节
+        // 其它 type（13/3…）在鼠标键分支没有实现，原版同样不写字节
       } else {
         // ── 键盘分支（acd.java:155-224）──
         const kd: number = XiaoyaoCodec.keyToDevice(k.keyCode); // d.a(keycode)
@@ -1070,19 +1110,56 @@ export class XiaoyaoCodec {
    * - 本仓无宏库（`macro/macro_touch.d` 未接入），`macroValid` 默认 false → 无宏的 type23 不占槽、
    *   不写 `[136][key][idx]`，但记录数仍按 `acd.java:225` 恒 +1。
    */
-  private static macroIndexMap(keys: Array<XyKey>): Map<number, number> {
+  private static macroIndexMap(keys: Array<XyKey>,
+    slotLimit: number = XiaoyaoCodec.MACRO_SLOT_MAX): Map<number, number> {
     const map: Map<number, number> = new Map<number, number>();
     const order: Array<number> = [];
     for (let i = 0; i < keys.length; i++) {
       const k: XyKey = keys[i];
       if (k.type === XyOp.TYPE_MACRO_UTMAN && k.macroValid) {
         map.set(k.macroId, order.length); // acv.java:260 put(macroId, arrayList2.size())，先 put 后判上限
-        if (order.length < XiaoyaoCodec.MACRO_SLOT_MAX) {
+        if (order.length < slotLimit) {
           order.push(k.macroId); // acv.java:262
         }
       }
     }
     return map;
+  }
+
+  /**
+   * #96：`z1/zc.java:584-606` 的 `a(KeyBean, HJDevice)`：`type==23` 的鼠标键使用**专用设备码**
+   * （不是普通鼠标分支的 1/2/4..8）：25→242、26→243、28→240、29→241、34→245、35→246、
+   * 36→247、37→248、38→249；其余键码返回 0（原版 switch 无 default → 不会进入该分支分支）。
+   */
+  static macroMouseDeviceCode(internalCode: number): number {
+    switch (internalCode) {
+      case 25: return 242;
+      case 26: return 243;
+      case 28: return 240;
+      case 29: return 241;
+      case 34: return 245;
+      case 35: return 246;
+      case 36: return 247;
+      case 37: return 248;
+      case 38: return 249;
+      default: return 0;
+    }
+  }
+
+  /** #96：`macroMouseDeviceCode` 的反查（decode 的 [136][a2][slot] 回读用；240↔28/241↔29 等）。 */
+  static macroMouseKeyFromDeviceCode(deviceCode: number): number {
+    switch (deviceCode) {
+      case 242: return 25;
+      case 243: return 26;
+      case 240: return 28;
+      case 241: return 29;
+      case 245: return 34;
+      case 246: return 35;
+      case 247: return 36;
+      case 248: return 37;
+      case 249: return 38;
+      default: return 0;
+    }
   }
 
   /** `acd.java:27-49` 的私有 `b(int)`：鼠标键 → 1/2/4..8，其余 0（注意 27 不在表内） */
@@ -1401,7 +1478,13 @@ export class XiaoyaoCodec {
         rd.skip(1);
         const a: XyAtom = new XyAtom();
         a.type = XyOp.TYPE_MACRO_UTMAN;
-        a.keyCode = XiaoyaoCodec.keyFromDevice(rd.u8());
+        const devCode: number = rd.u8();
+        let kc: number = XiaoyaoCodec.keyFromDevice(devCode);
+        if (kc === 0) {
+          // #96：USB ≥8.11 的鼠标键 type23 写的是专用设备码 242–249（无 keyToDevice 反表）→ 反查回原键码
+          kc = XiaoyaoCodec.macroMouseKeyFromDeviceCode(devCode);
+        }
+        a.keyCode = kc;
         a.macroIndex = rd.u8();
         atoms.push(a);
         continue;

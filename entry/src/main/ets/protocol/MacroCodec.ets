@@ -68,6 +68,7 @@
 import {
   MACRO_BUFFER_CAP,
   MACRO_BYTES_LIMIT,
+  MACRO_RUN_LOOP,
   MACRO_SLOT_MAX,
   MACRO_TIME_UNIT_MS,
   MACRO_TIME_UNITS_MAX,
@@ -91,6 +92,8 @@ export class MacroOp {
   static readonly TOUCH_UP: number = 3;
   /** 宏结束 `aej.a(0)`（`aby.java:76`） */
   static readonly MACRO_END: number = 0;
+  /** 循环宏跳转前缀 `[34][d]`（1.30.3.3326 `z1/yx.java:49-50`；34 = 0x22） */
+  static readonly LOOP_JUMP: number = 34;
 }
 
 /**
@@ -179,58 +182,83 @@ export class MacroCodec {
    *   `BaseBean.java:52-57`）。保留该参数只为与 `XiaoyaoCodec.encode(cfg, screenMin)` 的调用习惯一致。
    * @returns 宏字节（空宏 = 长度 0）；分包/头包由 BLE 层负责（见文件头）
    */
-  static encode(macro: MacroDef, screenMin: number): Uint8Array {
+  static encode(macro: MacroDef, screenMin: number,
+    bufferCap: number = MacroCodec.BUFFER_CAP): Uint8Array {
     MacroCodec.lastEncodeTruncated = false;
     MacroCodec.lastEncodeNote = '';
     // screenMin 未参与任何字节计算（见上）；显式读一次以免被误改成"漏实现屏幕换算"。
     MacroCodec.checkScreenArg(screenMin);
-    const w: MacroByteWriter = new MacroByteWriter(MacroCodec.BUFFER_CAP);
+    const w: MacroByteWriter = new MacroByteWriter(bufferCap > 0 ? bufferCap : MacroCodec.BUFFER_CAP);
     const actions: Array<MacroAction> = macro.actions;
     for (let i = 0; i < actions.length; i++) {
-      const a: MacroAction = actions[i];
-      const start: Array<number> = MacroCodec.devicePoint(a.x, a.y);
-      if (a.delayMs > 0) { // aby.java:39
-        w.u8(MacroOp.DELAY);
-        w.u8(MacroCodec.timeUnits(a.delayMs)); // aby.java:41
-      }
-      w.u8(MacroOp.TOUCH_DOWN); // aby.java:43
-      w.u16(start[0]); // aby.java:44
-      w.u16(start[1]); // aby.java:45
-      if (a.type === MACRO_TYPE_CLICK) { // aby.java:47-54
-        if (a.durationMs > 0) {
-          w.u8(MacroOp.DELAY);
-          w.u8(MacroCodec.timeUnits(a.durationMs));
-        }
-      } else if (a.type === MACRO_TYPE_SLIDE) { // aby.java:55-71
-        if (a.startDurationMs > 0) {
-          w.u8(MacroOp.DELAY);
-          w.u8(MacroCodec.timeUnits(a.startDurationMs)); // aby.java:58
-        }
-        const end: Array<number> = MacroCodec.devicePoint(a.endX, a.endY); // aby.java:60
-        w.u8(MacroOp.SLIDE); // aby.java:61
-        if (a.slideDurationMs === 0) {
-          // 源实现在这里做 Java 整型除法，分母 0 会抛 ArithmeticException（aby.java:62）。
-          // 本移植不抛异常：写 speed=0 并把偏差记进 lastEncodeNote，validate() 也会报错。
-          MacroCodec.note('slideDurationMs=0：源实现 aby.java:62 整型除零会抛 ArithmeticException，本移植写 speed=0');
-          w.u8(0);
-        } else {
-          w.u8(MacroCodec.slideSpeed(start, end, a.slideDurationMs)); // aby.java:62
-        }
-        w.u16(end[0]); // aby.java:63
-        w.u16(end[1]); // aby.java:64
-        if (a.endDurationMs > 0) {
-          w.u8(MacroOp.DELAY);
-          w.u8(MacroCodec.timeUnits(a.endDurationMs)); // aby.java:69
+      MacroCodec.writeAction(w, actions[i]);
+    }
+    // 1.30.3.3326 `z1/yx.java:45-51` 循环宏：过滤 cancelRepeat 后若还有动作，
+    // 先记下当前长度 d → 再编码过滤后的动作 → 追加 [34][d]（0x22 循环跳转）→ 末尾 [00]。
+    if (macro.runMode === MACRO_RUN_LOOP) {
+      let repeatable: number = 0;
+      for (let i = 0; i < actions.length; i++) {
+        if (!actions[i].cancelRepeat) {
+          repeatable++;
         }
       }
-      // 其它 type：switch 无分支，原版同样只写 [1][x][y]（aby.java:46-72 无 default）
-      w.u8(MacroOp.TOUCH_UP); // aby.java:73
+      if (repeatable > 0) {
+        const d: number = w.length; // aajVar.d()
+        for (let i = 0; i < actions.length; i++) {
+          if (!actions[i].cancelRepeat) {
+            MacroCodec.writeAction(w, actions[i]);
+          }
+        }
+        w.u8(MacroOp.LOOP_JUMP); // yx.java:49
+        w.u8(d); // yx.java:50（aaj.a(int) 只写低 8 位）
+      }
     }
     if (actions.length > 0) { // aby.java:75-77
       w.u8(MacroOp.MACRO_END);
     }
     MacroCodec.lastEncodeTruncated = w.truncated;
     return w.slice();
+  }
+
+  /** 编码单个动作（`aby.java:39-73`，循环宏两遍共用同一函数，保证字节一致）。 */
+  private static writeAction(w: MacroByteWriter, a: MacroAction): void {
+    const start: Array<number> = MacroCodec.devicePoint(a.x, a.y);
+    if (a.delayMs > 0) { // aby.java:39
+      w.u8(MacroOp.DELAY);
+      w.u8(MacroCodec.timeUnits(a.delayMs)); // aby.java:41
+    }
+    w.u8(MacroOp.TOUCH_DOWN); // aby.java:43
+    w.u16(start[0]); // aby.java:44
+    w.u16(start[1]); // aby.java:45
+    if (a.type === MACRO_TYPE_CLICK) { // aby.java:47-54
+      if (a.durationMs > 0) {
+        w.u8(MacroOp.DELAY);
+        w.u8(MacroCodec.timeUnits(a.durationMs));
+      }
+    } else if (a.type === MACRO_TYPE_SLIDE) { // aby.java:55-71
+      if (a.startDurationMs > 0) {
+        w.u8(MacroOp.DELAY);
+        w.u8(MacroCodec.timeUnits(a.startDurationMs)); // aby.java:58
+      }
+      const end: Array<number> = MacroCodec.devicePoint(a.endX, a.endY); // aby.java:60
+      w.u8(MacroOp.SLIDE); // aby.java:61
+      if (a.slideDurationMs === 0) {
+        // 源实现在这里做 Java 整型除法，分母 0 会抛 ArithmeticException（aby.java:62）。
+        // 本移植不抛异常：写 speed=0 并把偏差记进 lastEncodeNote，validate() 也会报错。
+        MacroCodec.note('slideDurationMs=0：源实现 aby.java:62 整型除零会抛 ArithmeticException，本移植写 speed=0');
+        w.u8(0);
+      } else {
+        w.u8(MacroCodec.slideSpeed(start, end, a.slideDurationMs)); // aby.java:62
+      }
+      w.u16(end[0]); // aby.java:63
+      w.u16(end[1]); // aby.java:64
+      if (a.endDurationMs > 0) {
+        w.u8(MacroOp.DELAY);
+        w.u8(MacroCodec.timeUnits(a.endDurationMs)); // aby.java:69
+      }
+    }
+    // 其它 type：switch 无分支，原版同样只写 [1][x][y]（aby.java:46-72 无 default）
+    w.u8(MacroOp.TOUCH_UP); // aby.java:73
   }
 
   /**
@@ -242,29 +270,47 @@ export class MacroCodec {
     let len: number = 0;
     const actions: Array<MacroAction> = macro.actions;
     for (let i = 0; i < actions.length; i++) {
-      const a: MacroAction = actions[i];
-      if (a.delayMs > 0) {
-        len += 2; // [20][delay/15]
-      }
-      len += 5; // [01][X u16][Y u16]
-      if (a.type === MACRO_TYPE_CLICK) {
-        if (a.durationMs > 0) {
-          len += 2;
-        }
-      } else if (a.type === MACRO_TYPE_SLIDE) {
-        if (a.startDurationMs > 0) {
-          len += 2;
-        }
-        len += 6; // [02][speed][endX u16][endY u16]
-        if (a.endDurationMs > 0) {
-          len += 2;
+      len += MacroCodec.actionLength(actions[i]);
+    }
+    // #96：循环宏第二遍（过滤 cancelRepeat）+ [34][d] 两个字节
+    if (macro.runMode === MACRO_RUN_LOOP) {
+      let repeatLen: number = 0;
+      for (let i = 0; i < actions.length; i++) {
+        if (!actions[i].cancelRepeat) {
+          repeatLen += MacroCodec.actionLength(actions[i]);
         }
       }
-      len += 1; // [03]
+      if (repeatLen > 0) {
+        len += repeatLen + 2;
+      }
     }
     if (actions.length > 0) {
       len += 1; // 宏结束 [00]
     }
+    return len;
+  }
+
+  /** 单个动作的逻辑字节数（不含缓冲截断）。 */
+  private static actionLength(a: MacroAction): number {
+    let len: number = 0;
+    if (a.delayMs > 0) {
+      len += 2; // [20][delay/15]
+    }
+    len += 5; // [01][X u16][Y u16]
+    if (a.type === MACRO_TYPE_CLICK) {
+      if (a.durationMs > 0) {
+        len += 2;
+      }
+    } else if (a.type === MACRO_TYPE_SLIDE) {
+      if (a.startDurationMs > 0) {
+        len += 2;
+      }
+      len += 6; // [02][speed][endX u16][endY u16]
+      if (a.endDurationMs > 0) {
+        len += 2;
+      }
+    }
+    len += 1; // [03]
     return len;
   }
 
@@ -281,8 +327,9 @@ export class MacroCodec {
    * （`acv.java:260` 的 put 在 `size() < 5` 判断之前），随后 `acd.java:212` 会把 `5`
    * 写进指令流（指向不存在的槽位）。本方法按契约返回 -1。
    */
-  static slotIndexOf(set: MacroSet, macroId: number): number {
-    const order: Array<MacroDef> = MacroCodec.orderForDevice(set);
+  static slotIndexOf(set: MacroSet, macroId: number,
+    slotLimit: number = MacroCodec.MAX_MACROS): number {
+    const order: Array<MacroDef> = MacroCodec.orderForDevice(set, slotLimit);
     for (let i = order.length - 1; i >= 0; i--) {
       if (order[i].macroId === macroId) {
         return i;
@@ -300,10 +347,11 @@ export class MacroCodec {
    * 因此以 `set.macros` 的数组顺序代替（见 `MacroSet` 注释）。
    * 与源实现一致，**不做 macroId 去重**：同一宏被两个按键引用会占两个槽位。
    */
-  static orderForDevice(set: MacroSet): Array<MacroDef> {
+  static orderForDevice(set: MacroSet, slotLimit: number = MacroCodec.MAX_MACROS): Array<MacroDef> {
     const out: Array<MacroDef> = [];
     const macros: Array<MacroDef> = set.macros;
-    for (let i = 0; i < macros.length && out.length < MacroCodec.MAX_MACROS; i++) {
+    const limit: number = slotLimit > 0 ? slotLimit : MacroCodec.MAX_MACROS;
+    for (let i = 0; i < macros.length && out.length < limit; i++) {
       if (macros[i].actions.length > 0) {
         out.push(macros[i]);
       }
@@ -320,7 +368,8 @@ export class MacroCodec {
    * 注意：源实现**不做**这些检查（它直接写字节 / 直接抛异常 / 被 `adl` 拒绝），
    * 本方法是给 UI 层提前拦错的补充，不改变 `encode` 的字节结果。
    */
-  static validate(macro: MacroDef, byteLimit: number = MacroCodec.MAX_BYTES): Array<string> {
+  static validate(macro: MacroDef, byteLimit: number = MacroCodec.MAX_BYTES,
+    bufferCap: number = MacroCodec.BUFFER_CAP): Array<string> {
     const errs: Array<string> = [];
     const actions: Array<MacroAction> = macro.actions;
     if (actions.length === 0) {
@@ -334,8 +383,8 @@ export class MacroCodec {
     if (len > byteLimit) {
       errs.push(`编码后 ${len} 字节，超过单宏上限 ${byteLimit}：` +
         (byteLimit === MacroCodec.MAX_BYTES
-          ? 'adl.java:135-137 会返回 -3 拒绝写入' : '设备缓冲上限（USB 宏 300 字节）') +
-        `（另外 >${MacroCodec.BUFFER_CAP} 字节时 aby.java:33 的定长缓冲还会静默丢弃尾部，aej.java:23-29）`);
+          ? 'adl.java:135-137 会返回 -3 拒绝写入' : '设备宏缓冲上限（USB 宏 500 字节）') +
+        `（另外 >${bufferCap} 字节时定长缓冲还会静默丢弃尾部，yx.java:41 / aej.java:23-29）`);
     }
     return errs;
   }

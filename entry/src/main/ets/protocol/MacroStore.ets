@@ -6,7 +6,8 @@
  *   `macroId → 槽位` 写进 `acd.a`（HashMap，后写覆盖 → 同 macroId 取最后槽位），
  *   累计 <5 才追加，然后 `abyVar.a(i)` 的 **i（0 起）** 就是 0x2100 头包第 4 字节的宏索引。
  * - `acv.java:259`：只有宏存在且 `actions.size() > 0` 才占槽。
- * - `aby.java#c():32-79`：一个宏的字节流只由 actions 决定，**不读 runMode**；
+ * - 1.30.3.3326 `z1/yx.java:28-58`：一个宏的字节流 = 动作(+循环时过滤 cancelRepeat 的第二遍 + `[34][d]`)；
+ *   旧包 `aby.java#c():32-79` 不读 runMode，新基准已改（#96）；
  *   `MacroKeyBean.java:18-19` 默认 `duration=15`、`slideDuration=90`。
  *
  * 本模块不碰 BLE，也不 import UI；只做模型操作、槽位推导与写包计划（可被 MacroSelfTest 直接验证）。
@@ -109,6 +110,7 @@ export class MacroStore {
     a.startDurationMs = src.startDurationMs;
     a.endDurationMs = src.endDurationMs;
     a.slideDurationMs = src.slideDurationMs;
+    a.cancelRepeat = src.cancelRepeat;
     return a;
   }
 
@@ -197,12 +199,13 @@ export class MacroStore {
         set.macros.push(m);
       }
     }
-    return MacroCodec.orderForDevice(set);
+    return MacroCodec.orderForDevice(set, limit);
   }
 
   /** 写外设前的宏相关校验（追加在 EditCodec.validate 之后；空数组 = 通过） */
   static validateForWrite(mapping: EditMapping, slotLimit: number = MACRO_SLOT_MAX,
-    byteLimit: number = MacroCodec.MAX_BYTES): Array<string> {
+    byteLimit: number = MacroCodec.MAX_BYTES,
+    bufferCap: number = MacroCodec.BUFFER_CAP): Array<string> {
     const errs: Array<string> = [];
     const cs: Array<EditControl> = mapping.controls;
     let validType23: number = 0;
@@ -223,7 +226,7 @@ export class MacroStore {
           continue;
         }
         checked.push(m.macroId);
-        const one: Array<string> = MacroCodec.validate(m, byteLimit);
+        const one: Array<string> = MacroCodec.validate(m, byteLimit, bufferCap);
         for (let k = 0; k < one.length; k++) {
           errs.push(`宏「${m.name.length > 0 ? m.name : m.macroId}」：${one[k]}`);
         }
@@ -244,22 +247,24 @@ export class MacroStore {
 
   /** 写外设用的宏计划：按按键顺序收集并逐个编码（`MacroCodec.encode(macro, screenMin)`） */
   static plansForWrite(mapping: EditMapping, screenMin: number,
-    slotLimit: number = MACRO_SLOT_MAX): Array<MacroWritePlan> {
+    slotLimit: number = MACRO_SLOT_MAX,
+    bufferCap: number = MacroCodec.BUFFER_CAP): Array<MacroWritePlan> {
     const out: Array<MacroWritePlan> = [];
     const ms: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping, slotLimit);
     for (let i = 0; i < ms.length; i++) {
       const p: MacroWritePlan = new MacroWritePlan();
       p.macro = ms[i];
       p.slot = i; // aby.java：`abyVar.a(i)`，i 从 0 开始；adl.java:144 头包第 4 字节
-      p.bytes = MacroCodec.encode(ms[i], screenMin);
+      p.bytes = MacroCodec.encode(ms[i], screenMin, bufferCap);
       out.push(p);
     }
     return out;
   }
 
   /** 选中宏的槽位：在 `collectDeviceMacros` 结果里找 macroId 最后一次出现（HashMap 覆盖语义） */
-  static slotOfMacro(mapping: EditMapping, macroId: number): number {
-    const ms: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping);
+  static slotOfMacro(mapping: EditMapping, macroId: number,
+    slotLimit: number = MACRO_SLOT_MAX): number {
+    const ms: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping, slotLimit);
     for (let i = ms.length - 1; i >= 0; i--) {
       if (ms[i].macroId === macroId) {
         return i;
@@ -274,8 +279,8 @@ export class MacroStore {
    * 只为「设备回读只剩槽位索引」时 `relinkReadback` 能按槽位反查到正确的 macroId。
    * 保存到外设前（doWrite 开头）调用。
    */
-  static normalizeLibraryOrder(mapping: EditMapping): void {
-    const collected: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping);
+  static normalizeLibraryOrder(mapping: EditMapping, slotLimit: number = MACRO_SLOT_MAX): void {
+    const collected: Array<MacroDef> = MacroStore.collectDeviceMacros(mapping, slotLimit);
     const macros: Array<MacroDef> = mapping.macros;
     if (collected.length === 0 || macros.length === 0) {
       return;
@@ -311,7 +316,8 @@ export class MacroStore {
   }
 
   /** type23 按键绑定列表（宏面板展示 + 解绑用） */
-  static bindingInfos(mapping: EditMapping): Array<MacroBindingInfo> {
+  static bindingInfos(mapping: EditMapping,
+    slotLimit: number = MACRO_SLOT_MAX): Array<MacroBindingInfo> {
     const out: Array<MacroBindingInfo> = [];
     const cs: Array<EditControl> = mapping.controls;
     for (let i = 0; i < cs.length; i++) {
@@ -327,7 +333,7 @@ export class MacroStore {
       info.legacySlot = c.macroIndex >= 0 && c.macroId === 0 ? c.macroIndex : -1;
       const m: MacroDef | null = MacroStore.findMacro(mapping.macros, c.macroId);
       info.macroName = m === null ? '' : m.name;
-      info.slot = c.macroValid ? MacroStore.slotOfMacro(mapping, c.macroId) : -1;
+      info.slot = c.macroValid ? MacroStore.slotOfMacro(mapping, c.macroId, slotLimit) : -1;
       out.push(info);
     }
     return out;
@@ -338,7 +344,7 @@ export class MacroStore {
    * 只在**纯回读且槽位 0,1,2… 严格顺序**（上次保存顺序）时尝试，否则返回 0、不动模型：
    * 关联错宏比不关联更危险。调用方需先保留旧宏库（宏库是应用侧数据，不随设备映射回读清空）。
    */
-  static relinkReadback(mapping: EditMapping): number {
+  static relinkReadback(mapping: EditMapping, slotLimit: number = MACRO_SLOT_MAX): number {
     const cs: Array<EditControl> = mapping.controls;
     const legacy: Array<EditControl> = [];
     let expected: number = 0;
@@ -362,7 +368,7 @@ export class MacroStore {
     const set: MacroSet = new MacroSet();
     set.macros = mapping.macros;
     // 宏库按「上次保存时的槽位顺序」摆放时，前 legacy.length 个就是各槽宏；要求 id 不重复
-    const ordered: Array<MacroDef> = MacroCodec.orderForDevice(set);
+    const ordered: Array<MacroDef> = MacroCodec.orderForDevice(set, slotLimit);
     if (ordered.length < legacy.length) {
       return 0;
     }

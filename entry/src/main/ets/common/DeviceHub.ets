@@ -21,7 +21,7 @@ import { EditCodec } from '../protocol/EditCodec';
 import { EditStore } from './EditStore';
 import { MacroStore, MacroWritePlan } from '../protocol/MacroStore';
 import { MacroCodec } from '../protocol/MacroCodec';
-import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
+import { XiaoyaoCodec, XyEncodeLimits } from '../protocol/XiaoyaoCodec';
 import { XyConfig } from '../protocol/XiaoyaoModel';
 import { K5GunConfig, YouyanConst, YouyanProtocol } from '../protocol/YouyanProtocol';
 import { XyConst } from './XyUuids';
@@ -72,6 +72,14 @@ export class ActiveCapabilities {
   /** 当前设备对应的 .d 机型段（按型号筛选配置用；-1 = 未知） */
   presetFamily: number = -1;
   presetFamilyLabel: string = '';
+  /** 宏槽位上限（BLE 5 / USB 10；`zo.java:48` / `zn.java:21`，#96） */
+  macroSlotLimit: number = XiaoyaoCodec.MACRO_SLOT_MAX;
+  /** 映射整包编码缓冲上限（BLE 300 / USB D4 500 / K6K7 1000；`yv.java:104`，#96） */
+  packetCap: number = XiaoyaoCodec.PACKET_CAP;
+  /** 单宏字节上限（BLE 250 / USB 500；`adl.java:135-137` / `yx.java:41`，#96） */
+  macroByteLimit: number = MacroCodec.MAX_BYTES;
+  /** 宏编码缓冲（BLE 300 / USB 500；`aby.java:33` / `yx.java:41`，#96） */
+  macroBufferCap: number = MacroCodec.BUFFER_CAP;
 }
 
 /** 统一“当前设备”快照（整体替换，页面用 @State 持有） */
@@ -150,6 +158,11 @@ export class DeviceListener {
   onScan: (items: Array<HjScanItem>) => void = (items: Array<HjScanItem>): void => {
   };
   onError: (msg: string) => void = (msg: string): void => {
+  };
+  /** #94：应用前后台通知（Index 用来暂停/恢复 USB 2s 轮询） */
+  onAppForeground: () => void = (): void => {
+  };
+  onAppBackground: () => void = (): void => {
   };
 }
 
@@ -283,6 +296,11 @@ export class DeviceHub {
   private current: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   private usbRows: Array<InputRow> = [];
   private configModeRequired: boolean = false;
+  /** #94：配置模式的持有者令牌（Editor / Input 各自一枚）；引用计数归零才下发 HID(0) */
+  private configModeOwners: Array<string> = [];
+  private configModeSeq: number = 0;
+  /** #94：配置模式下发的串行队列（后到的请求等前一个完成，只按最新持有状态收敛） */
+  private configModeChain: Promise<void> = Promise.resolve();
   /** 统一写锁：同一时刻只允许一次写映射（页面自己的 busy 之外再兜一层） */
   private writing: boolean = false;
   private static readonly MAX_ROWS: number = 400;
@@ -405,7 +423,7 @@ export class DeviceHub {
     if (!this.configModeRequired || prev === this.current.kind) {
       return;
     }
-    this.hj.setConfigModeRequired(this.current.kind === LinkKind.BLE);
+    this.syncConfigModeRequired();
     if (prev === LinkKind.BLE && this.bleSnap.connected) {
       await this.hj.setConnectType(HjConnectType.HID, false);
     } else if (prev === LinkKind.USB && this.usbSnap.connected) {
@@ -560,6 +578,30 @@ export class DeviceHub {
     return DeviceCompat.typeLabel(family);
   }
 
+  /**
+   * #96：USB 鼠标键能否绑定为按键宏 / 写入 type23 鼠标分支。
+   * 一手依据 `z1/zc.java:197-208`：`f.isUsbDevice() && f.getDeviceVersion().compareTo(
+   * new DeviceVersionBean(8, 11)) >= 0`。D4 常见 8.9.256 不满足 → 原版不写任何字节。
+   */
+  static usbMacroMouseAllowed(snap: ActiveDeviceSnapshot): boolean {
+    if (snap.kind !== LinkKind.USB) {
+      return false;
+    }
+    if ((snap.type & XiaoyaoCodec.USB_DEVICE_BIT) === 0) {
+      return false;
+    }
+    if (snap.firmwareMajor < 0 || snap.firmwareMinor < 0 || snap.firmwareGit < 0) {
+      return false;
+    }
+    if (snap.firmwareMajor !== 8) {
+      return snap.firmwareMajor > 8;
+    }
+    if (snap.firmwareMinor !== 11) {
+      return snap.firmwareMinor > 11;
+    }
+    return snap.firmwareGit >= 0;
+  }
+
   static capabilityFor(kind: LinkKind, ble: ConnSnapshot, usb: YouyanSnapshot): ActiveCapabilities {
     const cap: ActiveCapabilities = new ActiveCapabilities();
     if (kind === LinkKind.BLE) {
@@ -597,6 +639,12 @@ export class DeviceHub {
       cap.hasRecoil = false;
       cap.presetFamily = DeviceCompat.presetFamily(kind, usb.deviceType);
       cap.presetFamilyLabel = DeviceHub.presetLabelFor(cap.presetFamily);
+      // #96：USB 容量（新基准 z1/yv.java:104）：10 槽、整包 500B（K6/K7 1000B）、宏 500B。
+      cap.macroSlotLimit = YouyanConst.K5_MACRO_SLOTS;
+      cap.packetCap = usb.deviceType === 388 || usb.deviceType === 389
+        ? YouyanConst.USB_K6_PAYLOAD_MAX : YouyanConst.USB_PAYLOAD_MAX;
+      cap.macroByteLimit = YouyanConst.USB_MACRO_BYTES_MAX;
+      cap.macroBufferCap = YouyanConst.USB_MACRO_BYTES_MAX;
       if (k5) {
         cap.mappingBlockReason = 'K5 / K6 的 USB 新编码（240/241）尚未移植，暂不写入映射，以免写坏设备键位';
       } else if (usb.deviceType === YouyanConst.DEVICE_TYPE_USB) {
@@ -695,26 +743,77 @@ export class DeviceHub {
 
   // ──────────────────────────────────────── 配置模式（编辑器/输入测试）
 
-  /** 标记页面需要 CONFIG（回前台时恢复）；BLE 的 HjSession 内部也靠这个标记 */
-  setConfigModeRequired(required: boolean): void {
-    this.configModeRequired = required;
+  /** #94：分配一个配置模式持有令牌（每个页面实例 aboutToAppear 时拿一个） */
+  newConfigModeOwner(prefix: string): string {
+    this.configModeSeq += 1;
+    return `${prefix}#${this.configModeSeq}`;
+  }
+
+  /** 把「是否仍需要 CONFIG」同步到两个会话的标记（只有 active=BLE 才置 HjSession 的标记） */
+  private syncConfigModeRequired(): void {
+    this.configModeRequired = this.configModeOwners.length > 0;
     // HjSession 的标记/回前台恢复逻辑只应作用在当前 active 为 BLE 时（USB active 时不能给另一台 BLE 发 CONFIG）
-    this.hj.setConfigModeRequired(required && this.current.kind === LinkKind.BLE);
+    this.hj.setConfigModeRequired(this.configModeRequired && this.current.kind === LinkKind.BLE);
+  }
+
+  /** #94：是否仍有页面持有配置模式令牌（退出日志区分「恢复普通模式」与「仍有上层页面持有」） */
+  configModeStillRequired(): boolean {
+    return this.configModeRequired;
   }
 
   /**
-   * 进入配置模式：BLE → connectType=1（临时，不覆盖偏好）；USB → ReportMode(1)。
-   * 返回是否成功（未连接视为成功：无设备可切）。
+   * 兼容旧语义：设置「是否仍需要配置模式」。
+   * false 会清空所有持有者（如设置页重置）；true 补一个匿名持有者（页面已改用 acquire/release）。
    */
-  async enterConfigMode(): Promise<boolean> {
-    this.setConfigModeRequired(true);
-    return await this.applyConfigMode(true);
+  setConfigModeRequired(required: boolean): void {
+    if (!required) {
+      this.configModeOwners = [];
+    } else if (this.configModeOwners.indexOf('legacy-anonymous') < 0) {
+      this.configModeOwners.push('legacy-anonymous');
+    }
+    this.syncConfigModeRequired();
   }
 
-  /** 退出配置模式：BLE → HID(0)；USB → ReportMode(0)。 */
-  async leaveConfigMode(): Promise<boolean> {
-    this.setConfigModeRequired(false);
-    return await this.applyConfigMode(false);
+  /**
+   * #94：页面进入配置模式（幂等，同一 token 重复调用不重复加引用）。
+   * 用「持有者令牌 + 引用计数 + 串行队列」取代原来的 setConfigModeRequired(true/false) 布尔门：
+   * InputPage.aboutToDisappear 的 release 只在最后一个持有者退出时才真正下发 HID(0)，
+   * 因此它和 EditorPage.onShown 的 acquire 竞态时不再把编辑器里的外设切回普通模式。
+   */
+  async acquireConfigMode(owner: string): Promise<boolean> {
+    if (owner.length === 0) {
+      return true;
+    }
+    if (this.configModeOwners.indexOf(owner) < 0) {
+      this.configModeOwners.push(owner);
+    }
+    this.syncConfigModeRequired();
+    return await this.enqueueConfigMode();
+  }
+
+  /** #94：页面退出/隐藏时释放自己的令牌；仍有其它页面持有时不下发 HID(0)。 */
+  async releaseConfigMode(owner: string): Promise<boolean> {
+    const idx: number = this.configModeOwners.indexOf(owner);
+    if (idx >= 0) {
+      this.configModeOwners.splice(idx, 1);
+    }
+    this.syncConfigModeRequired();
+    if (this.configModeRequired) {
+      return true; // 还有其它页面（如 Editor 覆盖在 Input 之下）仍需要配置模式
+    }
+    return await this.enqueueConfigMode();
+  }
+
+  /** #94：串行化配置模式下发；执行时按最新持有状态收敛（过期请求被后到请求覆盖也安全）。 */
+  private enqueueConfigMode(): Promise<boolean> {
+    const job: () => Promise<boolean> = async (): Promise<boolean> => {
+      return await this.applyConfigMode(this.configModeRequired);
+    };
+    const p: Promise<boolean> = this.configModeChain.then(job, job);
+    this.configModeChain = p.then((): void => {
+    }, (): void => {
+    });
+    return p;
   }
 
   private async applyConfigMode(config: boolean): Promise<boolean> {
@@ -728,6 +827,7 @@ export class DeviceHub {
   }
 
   async onAppForeground(): Promise<void> {
+    this.emitAppLifecycle(true);
     await this.hj.onAppForeground();
     if (this.configModeRequired && this.current.kind === LinkKind.USB) {
       await this.usb.writeReportMode(1);
@@ -735,9 +835,25 @@ export class DeviceHub {
   }
 
   async onAppBackground(): Promise<void> {
+    this.emitAppLifecycle(false);
     await this.hj.onAppBackground();
     if (this.configModeRequired && this.current.kind === LinkKind.USB) {
       await this.usb.writeReportMode(0);
+    }
+  }
+
+  /** #94：把前后台变化转给页面（回调异常不能影响设备生命周期本身） */
+  private emitAppLifecycle(foreground: boolean): void {
+    for (let i = 0; i < this.listeners.length; i++) {
+      try {
+        if (foreground) {
+          this.listeners[i].onAppForeground();
+        } else {
+          this.listeners[i].onAppBackground();
+        }
+      } catch (e) {
+        AppLog.warn('hub', '应用前后台回调异常', e);
+      }
     }
   }
 
@@ -910,14 +1026,12 @@ export class DeviceHub {
 
   /** 按当前设备类型做写前校验（BLE: 5 槽/250B；USB: 10 槽/500B） */
   validateMapping(m: EditMapping, snapOverride?: ActiveDeviceSnapshot): Array<string> {
-    const issues: Array<string> = EditCodec.validate(m);
-    let more: Array<string> = [];
-    const kind: LinkKind = snapOverride === undefined ? this.current.kind : snapOverride.kind;
-    if (kind === LinkKind.USB) {
-      more = MacroStore.validateForWrite(m, YouyanConst.K5_MACRO_SLOTS, YouyanConst.USB_MACRO_BYTES_MAX);
-    } else {
-      more = MacroStore.validateForWrite(m);
-    }
+    const snap: ActiveDeviceSnapshot = snapOverride === undefined ? this.current : snapOverride;
+    // #96：鼠标键宏只在 USB 且固件 ≥8.11 可编码（zc.java:197-208），否则仍按“不写任何字节”拦住。
+    const issues: Array<string> = EditCodec.validate(m, DeviceHub.usbMacroMouseAllowed(snap));
+    const cap: ActiveCapabilities = snap.capability;
+    const more: Array<string> = MacroStore.validateForWrite(
+      m, cap.macroSlotLimit, cap.macroByteLimit, cap.macroBufferCap);
     for (let i = 0; i < more.length; i++) {
       issues.push(more[i]);
     }
@@ -991,11 +1105,14 @@ export class DeviceHub {
     }
     const fwUnknown: boolean = snap.firmwareMajor < 0 || snap.firmwareMinor < 0 || snap.firmwareGit < 0;
     try {
-      MacroStore.normalizeLibraryOrder(profiled);
+      MacroStore.normalizeLibraryOrder(profiled, snap.capability.macroSlotLimit);
       const cfg: XyConfig = EditCodec.toXy(profiled, screenMin);
       cfg.slot = target;
       cfg.gameId = profiled.gameId;
-      const blob: Uint8Array = XiaoyaoCodec.encode(cfg, screenMin);
+      const limits: XyEncodeLimits = new XyEncodeLimits();
+      limits.packetCap = snap.capability.packetCap;
+      limits.macroSlotLimit = snap.capability.macroSlotLimit;
+      const blob: Uint8Array = XiaoyaoCodec.encode(cfg, screenMin, limits);
       if (XiaoyaoCodec.lastEncodeTruncated) {
         result.message = '内容太长，已停止（避免写坏键盘）';
         return result;
@@ -1077,12 +1194,12 @@ export class DeviceHub {
         AppLog.info('xy', `hub 编辑器写入 ${spaceName} 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
         return result;
       }
-      const macroFail: string = await this.writeBleMacros(profiled, screenMin, dev);
+      const macroFail: string = await this.writeBleMacros(profiled, screenMin, dev, snap.capability);
       if (macroFail.length > 0) {
         result.message = macroFail + backupNote + fwNote;
         return result;
       }
-      const macroCount: number = MacroStore.collectDeviceMacros(profiled).length;
+      const macroCount: number = MacroStore.collectDeviceMacros(profiled, snap.capability.macroSlotLimit).length;
       result.macroCount = macroCount;
       result.ok = true;
       result.verified = true;
@@ -1106,11 +1223,13 @@ export class DeviceHub {
   }
 
   /** BLE 宏：映射回读一致后按 type23 顺序逐个写 0x2100；返回空串 = 成功 */
-  private async writeBleMacros(profiled: EditMapping, screenMin: number, dev: boolean): Promise<string> {
-    const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(profiled, screenMin);
+  private async writeBleMacros(profiled: EditMapping, screenMin: number, dev: boolean,
+    cap: ActiveCapabilities): Promise<string> {
+    const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(
+      profiled, screenMin, cap.macroSlotLimit, cap.macroBufferCap);
     for (let i = 0; i < plans.length; i++) {
       const p: MacroWritePlan = plans[i];
-      if (p.bytes.length === 0 || p.bytes.length > MacroCodec.MAX_BYTES) {
+      if (p.bytes.length === 0 || p.bytes.length > cap.macroByteLimit) {
         const bad: string = dev
           ? `按键宏「${p.macro.name}」编码长度异常（${p.bytes.length} 字节），已停止写 0x2100`
           : `按键宏「${p.macro.name}」的数据异常，已停止写入`;
@@ -1143,23 +1262,25 @@ export class DeviceHub {
       return result;
     }
     try {
-      MacroStore.normalizeLibraryOrder(profiled);
+      MacroStore.normalizeLibraryOrder(profiled, snap.capability.macroSlotLimit);
       const cfg: XyConfig = EditCodec.toXy(profiled, screenMin);
-      const blob: Uint8Array | null = YouyanProtocol.encodeParams(cfg, screenMin);
+      const blob: Uint8Array | null = YouyanProtocol.encodeParams(
+        cfg, screenMin, snap.capability.packetCap, snap.capability.macroSlotLimit);
       if (blob === null) {
         result.message = '内容太长，已停止（避免写坏键盘）';
         return result;
       }
-      if (blob.length > YouyanConst.USB_PAYLOAD_MAX) {
-        result.message = `编码后 ${blob.length} 字节，超过幽眼单包上限 ${YouyanConst.USB_PAYLOAD_MAX}`;
+      if (blob.length > snap.capability.packetCap) {
+        result.message = `编码后 ${blob.length} 字节，超过幽眼单包上限 ${snap.capability.packetCap}`;
         return result;
       }
       // Android zo.java:229-299：先写宏（1,18），成功后才写参数（1,16）。
-      const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(profiled, screenMin, YouyanConst.K5_MACRO_SLOTS);
+      const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(
+        profiled, screenMin, snap.capability.macroSlotLimit, snap.capability.macroBufferCap);
       let macroCount: number = 0;
       for (let i = 0; i < plans.length; i++) {
         const p: MacroWritePlan = plans[i];
-        if (p.bytes.length === 0 || p.bytes.length > YouyanConst.USB_MACRO_BYTES_MAX) {
+        if (p.bytes.length === 0 || p.bytes.length > snap.capability.macroByteLimit) {
           result.macroCount = macroCount;
           result.message = `宏「${p.macro.name}」编码长度异常，已停止，未写入映射`;
           return result;
@@ -1224,7 +1345,7 @@ export class DeviceHub {
    * 本地副本名：D4 · 当前配置 · 12-18 13-02（首次生成后持久化，后续更新复用同一份）。
    * 注意：EditStore 的合法文件名拒绝半角冒号，所以时间用 `-` 分隔，不能用 `13:02`。
    */
-  private newMirrorName(model: string): string {
+  private mirrorTitleBase(model: string): string {
     const d: Date = new Date();
     const stamp: string = `${DeviceHub.pad2(d.getMonth() + 1)}-${DeviceHub.pad2(d.getDate())} ` +
       `${DeviceHub.pad2(d.getHours())}-${DeviceHub.pad2(d.getMinutes())}`;
@@ -1232,6 +1353,11 @@ export class DeviceHub {
     if (base.length > 60) {
       base = base.substring(0, 60);
     }
+    return base;
+  }
+
+  private newMirrorName(model: string): string {
+    const base: string = this.mirrorTitleBase(model);
     let name: string = base;
     let n: number = 2;
     while (EditStore.load(name) !== null && n < 100) {
@@ -1255,6 +1381,19 @@ export class DeviceHub {
     return serial.length > 0 ? `${typeKey}_${serial}` : `${typeKey}`;
   }
 
+  /**
+   * #93：本地副本按 (设备, 游戏) 隔离的存储 key。此前只有 <设备> 一个 key，给另一个游戏写入
+   * 会覆盖同名文件并把旧游戏的副本从「我的配置」移走。game 取 canonical 包名；空 = 未归类。
+   */
+  private mirrorSlotKeyFor(snap: ActiveDeviceSnapshot, game: string): string {
+    const g: string = game.trim();
+    let safe: string = g.length > 0 ? g.replace(/[^A-Za-z0-9._-]/g, '_') : '';
+    if (safe.length > 80) {
+      safe = safe.substring(0, 80);
+    }
+    return `${this.mirrorKeyFor(snap)}_g_${safe}`;
+  }
+
   /** 当前已存在、可继续微调的本地副本名（无则空串） */
   localMirrorName(): string {
     const snap: ActiveDeviceSnapshot = this.current;
@@ -1266,6 +1405,46 @@ export class DeviceHub {
       return '';
     }
     return EditStore.load(name) === null ? '' : name;
+  }
+
+  /** #94：当前生效方案的设备维度 key（BLE 用 deviceId，USB 用 type_serial；避免 K3/D4 串显） */
+  private appliedPlanKeyFor(snap: ActiveDeviceSnapshot): string {
+    if (snap.kind === LinkKind.BLE) {
+      const id: string = snap.ble.deviceId.length > 0 ? snap.ble.deviceId : snap.name;
+      return id.length > 0 ? `ble_${id}` : '';
+    }
+    if (snap.kind === LinkKind.USB) {
+      return `usb_${this.mirrorKeyFor(snap)}`;
+    }
+    return '';
+  }
+
+  /**
+   * #94：当前设备的「当前生效方案」名称。按设备维度存储（K3 写 A / D4 写 B 互不影响）；
+   * 空串 = 该设备从未记录过 → 首页按连接方式给兜底文案（USB 不能套用 K3 的「配置 1」）。
+   */
+  currentAppliedPlanName(): string {
+    const snap: ActiveDeviceSnapshot = this.current;
+    if (!snap.connected) {
+      return '';
+    }
+    return SettingsStore.getLastAppliedPresetNameFor(this.appliedPlanKeyFor(snap));
+  }
+
+  /**
+   * 写入成功后记录当前设备的「当前生效方案」。
+   * AppStorage 的全局键仅为首页提供「刚发生过写入」的刷新信号；展示值始终按设备 key 从 store 读。
+   */
+  rememberAppliedPlan(label: string): void {
+    try {
+      const key: string = this.appliedPlanKeyFor(this.current);
+      if (key.length > 0) {
+        SettingsStore.setLastAppliedPresetNameFor(key, label);
+      }
+      AppStorage.setOrCreate<string>('last_applied_preset', label);
+    } catch (e) {
+      AppLog.warn('ui', '记录当前生效方案失败', e);
+    }
   }
 
   /** 该名字是否是当前 USB 设备的自动本地副本（「我的配置」徽标用） */
@@ -1294,9 +1473,39 @@ export class DeviceHub {
     const out: LocalCopyResult = new LocalCopyResult();
     const typeKey: number = snap.type >= 0 ? snap.type : YouyanConst.DEVICE_TYPE_USB;
     const mirrorKey: string = this.mirrorKeyFor(snap);
-    let name: string = SettingsStore.getDeviceMirrorName(mirrorKey);
-    if (name.length === 0 || EditStore.load(name) === null) {
-      const model: string = snap.modelLabel.length > 0 ? snap.modelLabel : DeviceHub.D4_LABEL;
+    const slotKey: string = this.mirrorSlotKeyFor(snap, profiled.game);
+    const model: string = snap.modelLabel.length > 0 ? snap.modelLabel : DeviceHub.D4_LABEL;
+    let oldName: string = SettingsStore.getDeviceMirrorName(slotKey);
+    let oldMap: EditMapping | null = oldName.length > 0 ? EditStore.load(oldName) : null;
+    // 复核 P1：「更改所属游戏」后旧槽指针可能指向已归另一个游戏的文件。
+    // 只有文件当前仍属于本次写入的游戏才复用/删除它，否则清空 oldName（不删别人的存档）。
+    if (oldName.length > 0 && (oldMap === null || oldMap.game !== profiled.game)) {
+      oldName = '';
+      oldMap = null;
+    }
+    if (oldName.length === 0) {
+      // 迁移上一版只有 <设备> 一份的副本：同一游戏则接着更新；
+      // 属于别的游戏则先把它登记回所属游戏的槽（P3），避免之后写该游戏时重复新建。
+      const legacy: string = SettingsStore.getDeviceMirrorName(mirrorKey);
+      if (legacy.length > 0) {
+        const lm: EditMapping | null = EditStore.load(legacy);
+        if (lm !== null && lm.game === profiled.game) {
+          oldName = legacy;
+        } else if (lm !== null) {
+          const legacySlot: string = this.mirrorSlotKeyFor(snap, lm.game);
+          const prevSlotName: string = SettingsStore.getDeviceMirrorName(legacySlot);
+          if (prevSlotName.length === 0 || EditStore.load(prevSlotName) === null) {
+            SettingsStore.setDeviceMirrorName(legacySlot, legacy);
+          }
+        }
+      }
+    }
+    // #93：时间戳随写入刷新：同一分钟复用同名覆盖，跨分钟生成新名并把旧名字文件移除（不新增堆积）。
+    const base: string = this.mirrorTitleBase(model);
+    let name: string;
+    if (oldName.length > 0 && (oldName === base || oldName.startsWith(`${base}（`))) {
+      name = oldName;
+    } else {
       name = this.newMirrorName(model);
     }
     const copy: EditMapping = EditCodec.clone(profiled);
@@ -1306,8 +1515,17 @@ export class DeviceHub {
     copy.slot = XyConst.SLOT_A;
     const ok: boolean = EditStore.save(name, copy);
     if (ok) {
+      if (oldName.length > 0 && oldName !== name) {
+        try {
+          EditStore.remove(oldName);
+        } catch (e) {
+          AppLog.warn('hub', `清理旧本地副本失败（${oldName}）`, e);
+        }
+      }
+      SettingsStore.setDeviceMirrorName(slotKey, name);
+      // 这个 key 作为“最近一次写入的副本”指针（首页「微调当前键位」沿用）。
       SettingsStore.setDeviceMirrorName(mirrorKey, name);
-      AppLog.info('hub', `已保存当前设备本地副本：${name}（${copy.controls.length} 控件）`);
+      AppLog.info('hub', `已保存当前设备本地副本：${name}（${copy.controls.length} 控件，游戏 ${copy.game || '未归类'}）`);
       out.ok = true;
       out.name = name;
     }

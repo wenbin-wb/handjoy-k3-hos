@@ -39,6 +39,8 @@ export struct DevicePage {
   private recoilSlotTouched: boolean = false;
   /** 压枪写入进行中：禁用编辑/复制入口防重复写 0x2011 */
   @State recoilBusy: boolean = false;
+  /** #93：每次回到设备页递增 → UsbDevicePanel 的 @Watch 触发重新读取本地存档列表 */
+  @State panelRefreshTick: number = 0;
 
   /** 压枪配置（0x2010 当前档 / 0x2011 四组力度）——当前编辑的组号与值 */
   /** 压枪力度取值范围（原版 dialog_gunconfig_setting 的 seekbar max=100） */
@@ -220,7 +222,7 @@ export struct DevicePage {
         if (this.hubSnap.isUsb()) {
           // P3：USB 幽眼与蓝牙共用同一张设备页（压枪/间隔/写入映射都按能力在这里）。
           this.usbDeviceCard()
-          UsbDevicePanel({ tier: this.tier })
+          UsbDevicePanel({ tier: this.tier, refreshTick: this.panelRefreshTick })
         } else {
           this.basicCard()
           this.infoCard()
@@ -242,6 +244,13 @@ export struct DevicePage {
     .title($r('app.string.nav_device'))
     .onReady((ctx: NavDestinationContext) => {
       this.pathStack = ctx.pathStack;
+    })
+    .onShown(() => {
+      // #93：从 PresetPage / EditorPage 返回时刷新 USB 面板的本地存档列表与游戏名
+      this.panelRefreshTick += 1;
+      // #94（复核 P4）：首页 USB 轮询在子页面暂停 → 每次显示本页补一次配件检测
+      this.hub.refreshUsbAccessory();
+      this.hubSnap = this.hub.snapshot();
     })
     .backgroundColor($r('app.color.bg_page'))
   }

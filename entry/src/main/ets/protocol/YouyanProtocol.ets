@@ -21,7 +21,7 @@
  *   [8]    cmd1   [9] cmd2   [10..] data
  */
 import { XyConfig, XyDeviceProfile } from './XiaoyaoModel';
-import { XiaoyaoCodec } from './XiaoyaoCodec';
+import { XiaoyaoCodec, XyEncodeLimits } from './XiaoyaoCodec';
 import { HjEventKind, HjInputEvent } from './HjProtocol';
 import { HjKeyCode, K } from './HjKeyEvent';
 
@@ -67,6 +67,8 @@ export class YouyanConst {
    * 顺序缓冲；旧包的 300 已过期，会误拦合法大包（docs/34 §14 S7，本轮按新基准修正）。
    */
   static readonly USB_PAYLOAD_MAX: number = 500;
+  /** USB K6/K7 的整包缓冲：Android 1.30.3.3326 `z1/yv.java:104` `f.isK6K7() ? 1000 : 500` */
+  static readonly USB_K6_PAYLOAD_MAX: number = 1000;
   /** USB 单宏字节上限：Android 1.30.3.3326 `z1/yx.java:41` 的 `aaj(500)`（BLE 才是 250） */
   static readonly USB_MACRO_BYTES_MAX: number = 500;
 }
@@ -520,14 +522,19 @@ export class YouyanProtocol {
    * `XiaoyaoCodec.encode(cfg, screenMin)`，但设备画像必须带 USB 位（deviceType=259）才会写 F0 00 尾。
    * 直接改传入 cfg.device.deviceType（调用方持有）。返回 null 表示编码被截断。
    */
-  static encodeParams(cfg: XyConfig, screenMin: number): Uint8Array | null {
+  static encodeParams(cfg: XyConfig, screenMin: number,
+    packetCap: number = YouyanConst.USB_PAYLOAD_MAX,
+    slotLimit: number = YouyanConst.K5_MACRO_SLOTS): Uint8Array | null {
     if ((cfg.device.deviceType & 256) === 0) {
       cfg.device.deviceType = YouyanConst.DEVICE_TYPE_USB;
     }
     // Android USB 策略恒为 acu（`helper/h.java:84` 返回 3；`acu.c()=3`）→ strategyCode=3。
     // 对字节无影响（USB 的 supportRepeatSupport 先短路 true），但语义与 Android 一致。
     cfg.device.strategyCode = 3;
-    const blob: Uint8Array = XiaoyaoCodec.encode(cfg, screenMin);
+    const limits: XyEncodeLimits = new XyEncodeLimits();
+    limits.packetCap = packetCap;
+    limits.macroSlotLimit = slotLimit;
+    const blob: Uint8Array = XiaoyaoCodec.encode(cfg, screenMin, limits);
     if (XiaoyaoCodec.lastEncodeTruncated) {
       return null;
     }

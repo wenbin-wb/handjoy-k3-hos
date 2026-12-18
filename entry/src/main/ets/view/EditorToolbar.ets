@@ -25,6 +25,9 @@ export class EditorToolbarCallbacks {
   };
   onSaveLocal: () => void = (): void => {
   };
+  /** #93：把当前修改覆盖保存回进入编辑器时的本地存档 */
+  onSaveCurrentArchive: () => void = (): void => {
+  };
   onRestoreAuto: () => void = (): void => {
   };
   onGameName: () => void = (): void => {
@@ -50,6 +53,9 @@ export class EditorToolbarCallbacks {
   /** 轻点把手：回到顶部居中位置。 */
   onToolbarReset: () => void = (): void => {
   };
+  /** #95：工具栏实测宽度（vp，每次布局变化回调）→ EditorPage 用它按安全区算拖动边界 */
+  onWidthChange: (width: number) => void = (width: number): void => {
+  };
 }
 
 @Component
@@ -65,6 +71,10 @@ export struct EditorToolbar {
   @Prop usbMode: boolean = false;
   @Prop toolbarOffsetX: number = 0;
   @Prop toolbarOffsetY: number = 0;
+  /** #93：当前来自的本地存档名（空 = 非本地存档进入，不显示「保存当前存档」菜单项） */
+  @Prop currentSavedName: string = '';
+  /** #95：窄横屏时由父页自适应缩窄透明度滑杆宽度（默认 64，最小 24） */
+  @Prop bgSliderWidth: number = 64;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
   private panBaseX: number = 0;
   private panBaseY: number = 0;
@@ -223,7 +233,7 @@ export struct EditorToolbar {
           this.callbacks.onToggleBg();
         })
         Slider({ value: this.bgOpacity, min: 0, max: 1, step: 0.05, style: SliderStyle.OutSet })
-          .width(64)
+          .width(this.bgSliderWidth)
           .selectedColor($r('app.color.editor_highlight'))
           .trackColor($r('app.color.editor_divider'))
           .blockColor($r('app.color.editor_text_primary'))
@@ -255,13 +265,22 @@ export struct EditorToolbar {
     .backgroundColor($r('app.color.editor_toolbar_bg'))
     .borderRadius(12)
     .border({ width: 1, color: $r('app.color.editor_divider_soft') })
+    .onAreaChange((_o: Area, n: Area) => {
+      this.callbacks.onWidthChange(Number(n.width));
+    })
   }
 
   /** 「保存 / 更多」菜单项：BLE 有 A/M 两套配置；USB 只有一份映射（无回读）。 */
   private menuItems(): Array<MenuElement> {
     const items: Array<MenuElement> = [];
+    if (this.currentSavedName.length > 0) {
+      items.push({
+        value: `保存当前存档（覆盖「${this.currentSavedName}」）`,
+        action: (): void => { this.callbacks.onSaveCurrentArchive(); }
+      });
+    }
     items.push({
-      value: this.usbMode ? '切换数据（本地 / 预置）' : '切换数据（配置 1 / 2 / 本地 / 预置）',
+      value: this.usbMode ? '切换数据（本地存档）' : '切换数据（配置 1 / 2 / 本地存档）',
       action: (): void => { this.callbacks.onSwitchData(); }
     });
     items.push({
@@ -283,7 +302,10 @@ export struct EditorToolbar {
     items.push({ value: '恢复默认', action: (): void => { this.callbacks.onRestoreDefault(); } });
     items.push({ value: '保存到本地', action: (): void => { this.callbacks.onSaveLocal(); } });
     items.push({ value: '恢复自动存档', action: (): void => { this.callbacks.onRestoreAuto(); } });
-    items.push({ value: '设置游戏名称', action: (): void => { this.callbacks.onGameName(); } });
+    items.push({
+      value: '设置游戏编号显示名（不改变「我的配置」归属）',
+      action: (): void => { this.callbacks.onGameName(); }
+    });
     items.push({
       value: '技术信息（包名 / 分辨率，排查用）',
       action: (): void => { this.callbacks.onShowPkgInfo(); }

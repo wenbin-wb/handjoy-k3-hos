@@ -159,6 +159,8 @@ class MacroActionDto {
   startDurationMs: number = 0;
   endDurationMs: number = 0;
   slideDurationMs: number = 0;
+  /** #96：循环宏第二遍过滤 flag（MacroKeyBean.cancelRepeat） */
+  cancelRepeat: boolean = false;
 }
 
 /** 宏落盘 DTO（`MacroDef`；runMode 是 UI 元数据，不进 0x2100 字节） */
@@ -281,6 +283,7 @@ interface MacroActionJson {
   startDurationMs?: number | null;
   endDurationMs?: number | null;
   slideDurationMs?: number | null;
+  cancelRepeat?: boolean | null;
 }
 
 interface MacroDefJson {
@@ -758,6 +761,7 @@ export class EditStore {
       a.startDurationMs = src.startDurationMs;
       a.endDurationMs = src.endDurationMs;
       a.slideDurationMs = src.slideDurationMs;
+      a.cancelRepeat = src.cancelRepeat;
       dto.actions.push(a);
     }
     return dto;
@@ -912,6 +916,7 @@ export class EditStore {
           a.startDurationMs = EditStore.readInt(one.startDurationMs, a.startDurationMs);
           a.endDurationMs = EditStore.readInt(one.endDurationMs, a.endDurationMs);
           a.slideDurationMs = EditStore.readInt(one.slideDurationMs, a.slideDurationMs);
+          a.cancelRepeat = EditStore.readBool(one.cancelRepeat, a.cancelRepeat);
           m.actions.push(a);
         }
       }

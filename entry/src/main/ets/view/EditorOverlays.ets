@@ -23,6 +23,8 @@ export struct SaveDataPanel {
   @Prop initialDesc: string = '';
   /** 文件名留空时的占位默认名（父组件按 savedList 计算） */
   @Prop defaultName: string = '';
+  /** #93：当前来自的本地存档名（非空时预填文件名 → 直接保存即覆盖原存档） */
+  @Prop initialName: string = '';
   /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
   @Prop insetLeft: number = 0;
   @Prop insetTop: number = 0;
@@ -40,6 +42,7 @@ export struct SaveDataPanel {
 
   aboutToAppear(): void {
     this.fileDesc = this.initialDesc;
+    this.fileName = this.initialName;
   }
 
   build() {
@@ -65,6 +68,13 @@ export struct SaveDataPanel {
             })
         }
         .width('100%')
+
+        if (this.initialName.length > 0) {
+          Text(`已填入当前存档「${this.initialName}」；直接点「保存」将覆盖它`)
+            .fontSize(10)
+            .fontColor($r('app.color.editor_text_hint'))
+            .width('100%')
+        }
 
         List({ space: 4 }) {
           ForEach(this.savedList, (meta: EditedMappingMeta) => {

@@ -460,6 +460,24 @@ export class SettingsStore {
   }
 
   /**
+   * #94：按设备维度记录「当前生效方案」。
+   * key 由 DeviceHub 生成（BLE deviceId / USB type_serial），避免 K3 与 D4 互相串显。
+   */
+  static getLastAppliedPresetNameFor(key: string): string {
+    if (key.length === 0) {
+      return '';
+    }
+    return SettingsStore.getStr('last_applied_preset_for_' + key, '');
+  }
+
+  static setLastAppliedPresetNameFor(key: string, name: string): void {
+    if (key.length === 0) {
+      return;
+    }
+    SettingsStore.put('last_applied_preset_for_' + key, name === undefined || name === null ? '' : name);
+  }
+
+  /**
    * 无回读设备（USB D4）写入成功后自动保存的「当前配置」本地副本名。
    * 同一 deviceType 复用同一个名字（每次写成功覆盖更新，不重复新增）；空串 = 还没有。
    */

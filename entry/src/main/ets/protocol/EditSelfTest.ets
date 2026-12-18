@@ -765,6 +765,22 @@ export function runEditSelfTest(): Array<EditTestItem> {
     'true', `${issuesHit(neg10, 'keyToDevice=0') && issuesHit(neg10, 'usage 0')}`);
   expect(items, '#51 反例 type3+key25（鼠标分支不吃 type3）：被拒且说明「不写任何字节」',
     'true', `${issuesHit(neg3, '鼠标键分支') && issuesHit(neg3, '不写任何字节')}`);
+  // #96：鼠标键 type23 只在 USB 固件 ≥8.11 允许（zc.java:197-208）；deviceHub 按快照传入 allow。
+  const mmMouse: EditMapping = mkBranchMap(XyOp.TYPE_MACRO_UTMAN, 25);
+  mmMouse.controls[0].macroId = 7;
+  mmMouse.controls[0].macroValid = true;
+  const mmMouseDefault: Array<string> = EditCodec.validate(mmMouse);
+  const mmMouseAllow: Array<string> = EditCodec.validate(mmMouse, true);
+  expect(items, '#96 鼠标键 type23 默认仍被拦（非 USB / 固件 <8.11 不写字节）', 'true',
+    `${issuesHit(mmMouseDefault, '鼠标键分支') && issuesHit(mmMouseDefault, '不写任何字节')}`);
+  expect(items, '#96 传入 allowMacroOnMouseKey=true（USB ≥8.11）时鼠标键 type23 通过校验', '0',
+    `${mmMouseAllow.length}`);
+  const mmMouse28: EditMapping = mkBranchMap(XyOp.TYPE_MACRO_UTMAN, 28);
+  mmMouse28.controls[0].macroId = 7;
+  mmMouse28.controls[0].macroValid = true;
+  expect(items, '#96 type23 keyCode=28 归鼠标分支：默认拦（鼠标键分支），allow 后通过（不再误报 usage 0）',
+    'true/0', `${issuesHit(EditCodec.validate(mmMouse28), '鼠标键分支')}/` +
+      `${EditCodec.validate(mmMouse28, true).length}`);
   // 合法边界不得误伤：鼠标 EX 键 34 走 acd.b() 分支（keyToDevice=0 但原版照写）；27 走键盘分支 usage=3
   expect(items, '#51 合法边界：type1+key34（鼠标 EX1）与 type1+key27 不被分支校验误拒',
     '0|0', `${EditCodec.validate(mkBranchMap(XyOp.TYPE_NORMAL, 34)).length}|` +
