@@ -7,7 +7,7 @@
 为什么要这个工具：jadx 反编译常把 switch/嵌套 if 展开成多层「if (i != X) { ... }」，
 线性阅读会把 `return` 归到错误的层级，从而得出相反的结论。
 
-真实案例（docs/14 §7.4 教训 1）：z1/acj.java 的 `b(Context,int)` 里
+真实案例：z1/acj.java 的 `b(Context,int)` 里
   if (i != 200) { if (i != 700) { if (i != 800) { switch... } return「按键宏」 }
     return「弹窗模式」 } return「普通点击」
 即 i==200 返回「普通点击」、i==800 才是「弹窗模式」。当初按线性顺序读成了

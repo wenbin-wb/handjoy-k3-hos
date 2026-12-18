@@ -52,16 +52,16 @@
    - `DeviceNameUtils.a(HJDevice)`（`a.java:150-152`）：旧版 `1839` 仅匹配 `"HJ D3", "HJ K3", "HJ tmax"`，**新版 `3326` 补入了 `"D4"`**；
    - `DeviceTypeWrap`（`b.java:43-44, 128`）：若设备名精确等于 `"D4"` 则 `wrapType = 10`，显示名在 `3326` 由 `"幽眼"` 规范为 `"D4"`（中文名「幽眼王座」见 `strings.xml` `nick_name_youyan`）；
    - 逍遥配置与压枪：与 K3 一样受 `DeviceNameUtils.e`（`a.java:133-135`：`HJ K3 / HJ D3 / HJ D4 / HJ tmax`）及 `type ∈ {3, 6}`（`DeviceInfoActivity.java:643-646`）覆盖，支持 `0x2102` / `0x2103` / `0x2010` / `0x2011` / `0x2100`。
-   - **鸿蒙端同步微调**：在 [HjConst.ets](file:///d:/Users/Administrator/DevecostudioProjects/handjoy-k3-hos/entry/src/main/ets/common/HjConst.ets) 中除原有的 `HJ D4` 前缀匹配外，补充精确名称 `'D4'` 识别为 `type=3 / label='D4'`，并在手动型号候选列表中加入 `D4`。
+   - **鸿蒙端同步微调**：在 [HjConst.ets](../entry/src/main/ets/common/HjConst.ets) 中除原有的 `HJ D4` 前缀匹配外，补充精确名称 `'D4'` 识别为 `type=3 / label='D4'`，并在手动型号候选列表中加入 `D4`。
 2. **USB AOA 有线模式（Android Accessory）**：
    - 当 D4 通过 USB OTG/Accessory 直连安卓时，`afv.java:38-50` + `afs.java`（`AccessoryCommunicator`）构造 `HJDevice(this)`，固定 `deviceType = 259`（`256 + 3`）、`deviceName = "D4"`、`deviceIC = 19`，走 `UsbConnectionStrategy`（`z1/afz.java`）。
-   - 该通道依赖 Android 专有的 `UsbManager.openAccessory`（AOA 协议），**鸿蒙端当前仅实现 BLE GATT 接入；若使用 D4 幽眼，请在设备蓝牙无线模式（BLE）下连接使用**。
+   - 该通道依赖 Android 专有的 `UsbManager.openAccessory`（AOA 协议）。本条为 2026-12-17 当时的鸿蒙端状态（仅 BLE GATT 接入）；USB AOA 支持已随后在 2026-12-18 的统一设备模型改造中落地，见 [docs/35](35-unified-device-refactor.md)。
 
 ---
 
 ## 4. 核心类名对照表（`1.30.2.1839` → `1.30.3.3326`）
 
-由于 `1.30.3.3326` 重新进行了混淆，旧版审计文档（`docs/13`–`15`、`docs/17`–`19`、`docs/22`）中引用到的主要协议与连接类在新包中的对应关系如下：
+由于 `1.30.3.3326` 重新进行了混淆，旧版记录中引用到的主要协议与连接类在新包中的对应关系如下：
 
 | 语义（compiled from） | `1.30.2.1839` | `1.30.3.3326` |
 |---|---|---|

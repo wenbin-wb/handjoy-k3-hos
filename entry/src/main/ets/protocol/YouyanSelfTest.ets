@@ -3,7 +3,7 @@
  * - 帧编码与 Android `z1/aia.java`（UsbPacket.a）逐字节比对（手算期望）；
  * - 切帧器：半包 / 粘包 / 垃圾字节重同步；
  * - 版本 / 压枪 / K5 压枪配置 / 随机点击 解析（`ais/aik/aij` 的偏移）；
- * - 新包 USB 命令负载（docs/31）与 `encodeParams` 强制 USB 画像（F0 00 尾）。
+ * - 新包 USB 命令负载与 `encodeParams` 强制 USB 画像（F0 00 尾）。
  */
 import { XyConfig, XyDeviceProfile, XyKey } from './XiaoyaoModel';
 import { XiaoyaoCodec } from './XiaoyaoCodec';

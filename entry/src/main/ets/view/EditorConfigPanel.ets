@@ -2,7 +2,7 @@
  * 编辑器设置面板（#17 拆分）：从 EditorPage.cfgPanel() / cfgKeyBadge() 迁出的按键属性面板与头部徽标。
  * 视觉为右侧浮动两栏面板（左侧遮罩保留画布位置感，遮罩/完成都会返回画布）；列内容与回调仍对齐安卓原版。
  *
- * 依据（安卓反编译，详见 docs/13、docs/14 与 EditorPage 原注释）：
+ * 依据（Android 版行为对照与 EditorPage 原注释）：
  * - layout-land/drag_view_config.xml：左栏「功能名 + 徽标 + 功能项列表」，右栏「类型 + 说明 + 专属控件 + 保存」；
  * - DragViewConfigContainer.java:307-330 / i():337-349：被点按键飞入徽标位、保存后飞回；
  * - 各 DragViewConfig*Utman：右栏按 KeyBean.type 显示专属控件（方向盘/摇杆/视角/普通点击/连续点击/

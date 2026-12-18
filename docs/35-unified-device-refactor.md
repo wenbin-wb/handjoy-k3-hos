@@ -192,7 +192,7 @@ D4 USB 协议无回读（1,16 只写、无 ACK）。目前「写入幽眼」把�
   「设备设置」并先 `switchActive`；已检测到 USB 直接「连接 USB 幽眼」；无配件时「重新检测 USB」。
 - 用户从 USB 切换到 BLE（或反向）时若另一端已连接，会先弹确认（不强行断蓝牙，可随时切回）；扫描结果
   点「连接」也会先确认会切换当前设备。
-- 真机截图：`docs/shots/ui-redesign/final-1218/01-home-d4-detected.png`、
+- 真机截图：`docs/screenshots/final-1218/01-home-d4-detected.png`、
   `02-home-d4-connected.png`、`11-switcher-usb.png`。
 
 ### 6.4 P2 写入统一 / 按型号筛选 / D4 本地副本闭环
@@ -260,8 +260,7 @@ D4 USB 协议无回读（1,16 只写、无 ACK）。目前「写入幽眼」把�
   USB ReportMode 恢复/退出）；`hub.enterConfigMode()` = BLE connectType=1 / USB ReportMode(1)。
 - 真机：输入测试页头 D4/USB/已连接；hilog 见进入时 `AOA 发送 11 字节`（ReportMode=1）、退出时再 11 字节
   （ReportMode=0）；设备页 USB 分支；设置页 USB 下 BLE-only 项隐藏；切换面板「当前设备」标在 USB。
-- 截图：`04-device-usb-top.png`、`05-device-usb-settings.png`、`06-preset-filter.png`、
-  `07-preset-write-confirm.png`、`08-preset-mine-afterwrite.png`、`09-editor-usb-menu.png`、
+- 截图：`04-device-usb-top.png`、`05-device-usb-settings.png`、`09-editor-usb-menu.png`、
   `10-editor-usb-confirm.png`、`12-input-usb.png`、`13-settings-usb.png`。
 
 ### 6.6 沿途发现并修复的两个真实阻断（不在原计划里）
@@ -284,7 +283,8 @@ D4 USB 协议无回读（1,16 只写、无 ACK）。目前「写入幽眼」把�
 
 ### 6.7 验证（2026-12-18）
 
-> 截图全部位于 `docs/shots/ui-redesign/final-1218/`（01–16；14 为能力矩阵自检 16/16，15/16 为编辑器发送后与载入本地副本）。
+> 截图位于 `docs/screenshots/final-1218/`（01–02、04–05、09–16；14 为能力矩阵自检 16/16，15/16 为编辑器发送后与载入本地副本）。
+> 原 06–08 的旧版「推荐配置」界面截图已被 docs/36 的游戏优先界面取代，清理时一并删除。
 
 - **构建**：`devecocli build` → BUILD SUCCESSFUL（无签名构建也成功；真机安装使用 `devecocli signature
   generate --product default` 临时签名，收尾已回滚 `build-profile.json5`，不入库）。

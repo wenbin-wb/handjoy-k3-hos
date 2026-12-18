@@ -1,7 +1,7 @@
 /**
  * 编辑器设置面板的纯逻辑表（无 UI、无状态）：功能项、说明文档、UI 项 → 设备 type 映射。
  *
- * 来源（安卓反编译，见 docs/13、docs/15）：
+ * 来源（Android 版行为对照）：
  * - acj.b(int)（SettingConfigTypesUtils）：左栏功能项列表与名称；
  * - acj.a(Context, int)：右栏「说明文字」原文；
  * - acj.c(int)：当前 KeyBean.type → 选中功能项索引；

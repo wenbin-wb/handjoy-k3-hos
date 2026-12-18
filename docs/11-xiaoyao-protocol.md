@@ -1,7 +1,7 @@
 # 逍遥模式（映射写入外设）协议规格
 
 > 目标：把「按键 → 屏幕触点/摇杆/视角」的映射**写进键盘芯片**，之后脱离 App 也能玩。
-> 当前基准 APK：`apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，对应 `z1/aae.java` `V2XiaoyaoStrategy`、`z1/yv.java` `ConfigWriteParams`、`z1/zb.java` `HeaderConverter`、`z1/yz.java`、`z1/zc.java`、`z1/zd.java`、`z1/ze.java`、`z1/yw.java`/`yx.java`、`hjdevice/n.java`；完整新旧类名映射与 K5/K6/D4 差异见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)）。
+> 当前基准 APK：`apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，对应 `z1/aae.java` `V2XiaoyaoStrategy`、`z1/yv.java` `ConfigWriteParams`、`z1/zb.java` `HeaderConverter`、`z1/yz.java`、`z1/zc.java`、`z1/zd.java`、`z1/ze.java`、`z1/yw.java`/`yx.java`、`hjdevice/n.java`；完整新旧类名映射与 K5/K6/D4 差异见 [docs/28-android-1.30.3.3326-diff.md](28-android-1.30.3.3326-diff.md)）。
 > 下文保留初版 `1.30.2.1839` 类名/行号作历史核对记录；经 2026-12-17 对比验证，**BLE 设备（K3/D3/D4/Tmax）在 `1.30.3.3326` 中的逍遥编码与通道完全一致**。
 > 文档日期：2026-12-12（2026-12-17 升级基准核验）。`re/android/jadx/sources/` 下可逐行复核。
 
@@ -106,7 +106,7 @@ for i in 0..w-1：写 adl.B[i] = [0x2002, 0x2003, 0x2004, 0x2005, 0x2102, 0x2103
 > `abu.java:36` 另一路径写死 `0`；而「写到 A 还是 M」在原版**没有选槽动作**——写入恒定走 `0x2102`（A 空间，
 > `adl.java:168-213`；`0x2001` 仅在 setAutoMode 时被写字节 0，见未确认项 #17），与包头该字节无关。真机回读该字节为 `00`，属正常值。
 > 同理，偏移 5 的 gameId 真机回读为 `00`，因为原版 gameId 来自云端题库（`abt.java:101`），
-> 存进键盘时即为 0，**无法从回读包反推游戏编号**。详见 [12-realdevice-verification.md](12-realdevice-verification.md) §5.3。
+> 存进键盘时即为 0，**无法从回读包反推游戏编号**。真机回读亦确认此点。
 
 > 校验：`abw.d()` 用 `aej(300)` 容器，先写包头，再写 1 字节计数、2 字节长度，最后追加指令流。
 
@@ -279,7 +279,7 @@ opcode 直接复用 `HjKeyEvent.KMC_*` 常量值（源码如此，不是我们�
 | #8 macroValid | 默认 false（无宏库）；桥接不再置 true；`macroIndex>=0`（回读）优先写回；5 槽/重复 macroId/静态 map 残留差异已注释 | `acv.java:259-265`、`acd.a` |
 | #8 walkOn | `XyDirection.walkOn` 默认 1；桥接 `readInt(walk_on,1)` + 缺字段 warning | `DirectionBean.java:150-154` |
 | #12 清理 | 删 `EditCodec.toXy` 死变量 `eff`（改为真正同步 `m.screenMin`）；`HEADER_LEN` 不再是未使用常量（`encode` 校验 `header()` 实长必须 = 38，异常抛错）；默认画像注释更正（King1/K3 deviceType=6）；`MappingTypes` type8 注释更正；`encode` 溢出改为抛错 | `a.java:85-93`、`aej.java` |
-| 225B 夹具 | `docs/shots/realdevice/slot-A-readback-225B.txt`：`decode→encode` 逐字节相等；画像 **K3(deviceType=6) / 8.5.884 / Utman 0**、`screenMin=1080`（夹具含 type20 mode3，画像须让 `supportRepeatSupport()=true`；rDevice=810 在 1080 下整除，回显后任意短边都相等） | 真机回读 |
+| 225B 夹具 | `docs/fixtures/slot-A-readback-225B.txt`：`decode→encode` 逐字节相等；画像 **K3(deviceType=6) / 8.5.884 / Utman 0**、`screenMin=1080`（夹具含 type20 mode3，画像须让 `supportRepeatSupport()=true`；rDevice=810 在 1080 下整除，回显后任意短边都相等） | 真机回读 |
 
 ### 9.7 2026-12-15 对齐修复（#1 / #10 / #11 / #14 传输侧）
 
@@ -320,6 +320,6 @@ opcode 直接复用 `HjKeyEvent.KMC_*` 常量值（源码如此，不是我们�
 15. **包头偏移 3 不是槽位号**（更正本文 §3）：见 §3 的更正说明。
 16. **M 空间回读失败**：真机向 `0x2001` 写 2 后读 `0x2103` 返回 `2900099`（操作失败）0 字节，同一实现读 A（`0x2102`）正常返回 225 字节。**「M 为空」与「读法差异」两种解释均未证实**，标记未确认。
 17. **原版无写 M 空间的代码路径**：`abt.java:111-113` → `adl.java:168-213` 只写 `q`（`0x2102`）且无选槽步骤；`adl.java` 字段 `z` 在写入函数中未被使用；`adl.B` 降级列表虽含 `0x2103`，但块大小 70 时 291 字节最多 5 块（索引 0–4），永远走不到 `B[5]`。因此「保存到 M 空间」属本实现扩展，**且因写入通道只有 `0x2102`，实际会覆盖 A 空间——已在 App 中禁用**。
-    **更正（复核指出）**：本文早期及 `docs/12` 初版称「`0x2001` 仅用于回读选槽」**不成立**。原版回读是直接按通道读（`mvp/presenter/a.java:289-292`：`abtVar.a(1); abtVar.a(2);` → `adl.e(1)` 读 `0x2102`、`adl.e(2)` 读 `0x2103`），`0x2001` 全程只被 `abt.d()` → `adl.d(0)` 写过一次字节 `0`（`mvp/presenter/f.java:116`，setAutoMode 用），**从未写 1/2**。因此本实现的「先写 2001 选槽再读」已按原版改为直接读。
+    **更正（复核指出）**：本文早期版本称「`0x2001` 仅用于回读选槽」**不成立**。原版回读是直接按通道读（`mvp/presenter/a.java:289-292`：`abtVar.a(1); abtVar.a(2);` → `adl.e(1)` 读 `0x2102`、`adl.e(2)` 读 `0x2103`），`0x2001` 全程只被 `abt.d()` → `adl.d(0)` 写过一次字节 `0`（`mvp/presenter/f.java:116`，setAutoMode 用），**从未写 1/2**。因此本实现的「先写 2001 选槽再读」已按原版改为直接读。
 18. **V2 固件/序列号是裸字节**：`0xFFF5` 由 `agi.java` 解析（版本 `[3].[2]`、镜像 `[4]` 65/66→A/B、IC `[5]`），`0xFFFC` 由 `agg.java` → `zq.b(bytes,false)` 逐字节 `%x` 不补零拼接。二者**不可**送入 0x67 帧解码器。
 19. **连接后需等待**：原版服务发现后等 1400ms 再开通知、再等 1000ms 才开始读（`adi.java:41-46/60-75`、`ade.java:106-114`），且回读数据经**通知**回传；原版判定回读有效的最小长度为 >10 字节（`abt.java:80`）。本实现已按此对齐。

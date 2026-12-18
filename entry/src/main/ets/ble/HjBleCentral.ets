@@ -379,7 +379,7 @@ export class HjBleCentral {
 
   /**
    * 扫描过滤器。`startBLEScan(filters)` 要求过滤器非空：空数组在真机上返回 401（Invalid parameter），
-   * 真机实测见 docs/12。这里用「信号强度门限」做恒真过滤，等效于扫描全部设备，
+   * 真机实测确认了这条限制。这里用「信号强度门限」做恒真过滤，等效于扫描全部设备，
    * 且不依赖设备名前缀（型号表含 HJ / HANDJOY / STK / HY01 多种前缀，按名过滤会漏设备）。
    * 官方文档明确「不允许 filters 中所有 ScanFilters 都配置为空过滤器，否则返回 401」；
    * rssiThreshold 取值范围 [-128,127]，-127 低于任何真实设备的接收信号。

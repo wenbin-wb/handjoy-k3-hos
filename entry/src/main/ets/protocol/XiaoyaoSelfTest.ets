@@ -8,7 +8,7 @@
  * `keyToDevice` 抽查、`devicePoint` 旋转、`rScaled` 边界，以及 `encode→decode→encode` 字节一致。
  *
  * 本轮新增硬回归（#3/#8/#12）：
- * - **真机 225B 回读夹具**（`docs/shots/realdevice/slot-A-readback-225B.txt`，`decode→encode` 逐字节相等）；
+ * - **真机 225B 回读夹具**（`docs/fixtures/slot-A-readback-225B.txt`，`decode→encode` 逐字节相等）；
  *   所需画像：K3（deviceType=6）+ 固件 8.5.884 + Utman 策略 0（夹具里有 type20 且是「支持 repeatSupport」
  *   的 mode3 形态，故画像必须让 `supportRepeatSupport()=true`；若固件 < 8.5.884 会改写成 mode16 导致不等）；
  *   `screenMin=1080`（夹具里方向盘 rDevice=810，810*1080/3240=270 恰好整除；其实回显 rDevice 后任意短边都相等）。
@@ -35,7 +35,7 @@ const SCREEN_MIN: number = 1080;
 const SCREEN_ECHO: number = 1440;
 
 /**
- * 真机 A 槽回读 225 字节（`docs/shots/realdevice/slot-A-readback-225B.txt` 逐字节，十六进制空白分隔）。
+ * 真机 A 槽回读 225 字节（`docs/fixtures/slot-A-readback-225B.txt` 逐字节，十六进制空白分隔）。
  * 来源：K3 真机 `readDeviceMap(slot A)`；夹具本身 slot=0/gameId=0、27 条记录、键 22 个（类型序列
  * 20,1,8,13,1×16,17,17）、方向盘 walk_on=1/rDevice=810、鼠标 moveSpeed=32。
  */

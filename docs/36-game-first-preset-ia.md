@@ -215,7 +215,7 @@
 - `devecocli build` → BUILD SUCCESSFUL（含真机签名构建；收尾回滚 `build-profile.json5` 与 `oh-package-lock.json5`）。
 - `devecocli check lint` → 0 Error / 16 Warning（无新增）。
 - 新增 `findGameByPackage` 3 条自检断言（Catalog 自检）。
-- 截图保存在 `docs/shots/ui-redesign/final-1218-game-first/`。
+- 截图保存在 `docs/screenshots/final-1218-game-first/`。
 - 未验：K3 BLE 真机路径（本轮同上一轮仍没接 K3）；背景只实测了「荒野行动有一张、和平精英没有（不串用）、
   切回荒野行动恢复」这一组；没有分别给两个游戏各导入一张图；改所属游戏后背景随 `mapping.game` 走，
   实测的是「把 D4 当前配置改到荒野行动 → 在该游戏编辑器导入并记住背景」这一条路径。

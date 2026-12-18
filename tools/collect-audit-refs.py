@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """校验 docs 里的 `文件:行号` 证据引用，是否都能在本仓反编译产物里找到。
 
-背景：docs/13、docs/14、docs/15 有数百处证据引用，指向 `re/android/jadx/sources/**`（反编译 Java）
+背景：早期审计材料有数百处证据引用，指向 `re/android/jadx/sources/**`（反编译 Java）
 与 `re/android/apktool`（资源/文案/布局）。
 
 前置：`re/android/` 需先由 `tools/decompile.sh`（或 `decompile.ps1`）生成 —— 仓库提交
@@ -135,7 +135,7 @@ def main():
 
     # 默认只把「文件找不到」当门禁；行号漂移仅提示。
     # 原因：文档里会刻意保留「初版写错、后更正」的历史记录
-    # （如 docs/12 的 acc.java:17-31 更正说明），那类引用按设计就是越界的。
+    # （如早期更正说明中的越界引用），那类引用按设计就是越界的。
     # 需要严格门禁时加 --strict。
     strict = '--strict' in sys.argv
     sys.exit(1 if (missing or (strict and bad_lines)) else 0)

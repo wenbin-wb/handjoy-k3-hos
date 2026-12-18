@@ -279,7 +279,7 @@ def reconcile(atoms, target):
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     cand = [os.path.join(here, 'slot-A-readback-225B.txt'),
-            os.path.join(here, '..', 'docs', 'shots', 'realdevice', 'slot-A-readback-225B.txt')]
+            os.path.join(here, '..', 'docs', 'fixtures', 'slot-A-readback-225B.txt')]
     hex_path = next((c for c in cand if os.path.exists(c)), cand[0])
     hex_txt = open(hex_path, encoding='utf-8').read()
     buf = [int(t, 16) for t in hex_txt.split() if len(t) == 2]

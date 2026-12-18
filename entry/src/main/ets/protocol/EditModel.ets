@@ -55,7 +55,7 @@ export class EditControl {
    * 三个字段，但它们在逍遥模式各 *Utman 面板里的容器在 XML 中为 `visibility="gone"` 且
    * 代码从不设为可见（NormalUtman/LocalMUtman/DoubleClickUtman 的 setVisibility 调用已逐个核对），
    * 即原版 UI 上不可编辑；且逍遥模式不进 acd 主包（仅 abw.e() 在 type20 时取 support 写 0x2011）。
-   * 故本仓不建这三个字段，避免死代码。详见 docs/14-android-parity-audit.md §5。
+   * 故本仓不建这三个字段，避免死代码。
    */
   /** 辅助射击切换键（内部键码，仅 type20） */
   switchKey: number = 0;

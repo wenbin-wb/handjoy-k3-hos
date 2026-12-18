@@ -54,7 +54,7 @@ if [ "$DRY" = 0 ]; then
   if [ "$(uname -s)" = "Darwin" ] && command -v otool >/dev/null 2>&1; then
     otool -ov "$APP/ultraman1" > "$DUMP/otool-ov.txt" 2>/dev/null || true
     # ObjC 类清单从 otool -ov 的 __objc_classlist 段取（nm 只有导入系统的 U 符号，不是 App 自己的类）。
-    # 461 个类名（含 ZW/HJ 196），见 docs/24 §5.2。
+    # 461 个类名（含 ZW/HJ 196）。
     awk '/^Contents of .*__objc_classlist/ {inclass=1; next} /^Contents of / {inclass=0} inclass && /^        name / {print $3}' \
       "$DUMP/otool-ov.txt" | sort -u > "$DUMP/objc-classes.txt" || true
   else

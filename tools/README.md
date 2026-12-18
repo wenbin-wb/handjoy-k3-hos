@@ -53,7 +53,7 @@ bash tools/dump-ios.sh --dry-run
 > **平台**：`otool -ov`、`objc-classes.txt`（461 个 App 类）、`Info.plist.txt`（plutil）仅 macOS 有；Linux/Windows 只能拿到 `strings.txt`、`lproj/`、`nib-classes.txt`（GNU nm 不解析 Mach-O）。`objc-classes.txt` 从 `otool -ov` 的 `__objc_classlist` 段取，不再用 nm（nm 只有导入系统的 U 符号）。
 需要我时可用 Ghidra 打开主二进制做伪代码（输出放 `re/ios/ghidra/`，脚本不下载 Ghidra）。
 注意：iOS 与鸿蒙同样**没有系统全局悬浮窗**，交互流程（相册截图对齐、编辑器内宏、一键应用、玩家文案）可参考 iOS；
-协议 UUID/命令与 Android 同源，iOS 对照审查见 `docs/24-ios-parity-audit.md`（docs/22 有 round4 记录）。
+协议 UUID/命令与 Android 同源。
 
 ## 工具版本与手动获取
 
@@ -78,8 +78,7 @@ pwsh -File tools/decompile.ps1 -JadxVersion 1.5.0 -ApktoolVersion 2.9.2
 JADX_VERSION=1.5.0 bash tools/decompile.sh
 ```
 
-> **版本一致性提醒**：`docs/13`、`docs/14`、`docs/15` 里的早期行号是按 `zhiwan.apk`（1.30.2.1839）+ jadx 1.5.1 写的；
-> 当前反编译脚本已切换至新版基准 `apps/android/zhiwan_1.30.3.3326.apk`（1.30.3.3326），新旧类名对照见 `docs/28-apk-1.30.3.3326-diff.md`。
+> 当前反编译脚本已切换至新版基准 `apps/android/zhiwan_1.30.3.3326.apk`（1.30.3.3326），新旧类名对照见 `docs/28-android-1.30.3.3326-diff.md`。
 > 如需重建旧版，可传 `-ApkPath apps\android\zhiwan.apk`（Windows）或 `APK_FILE=apps/android/zhiwan.apk`（Linux/macOS）。
 
 ## 反编译完成后的校验
@@ -109,7 +108,7 @@ python tools/decode-map.py
 python tools/overlay-by-hypothesis.py
 ```
 
-说明：脚本只读本地文件，不连设备、不写设备。详见 `docs/13-interaction-redesign.md` §8。
+说明：脚本只读本地文件，不连设备、不写设备。
 
 ## 复刻对照工具（入库，只读反编译产物）
 
@@ -132,12 +131,11 @@ python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432
 
 **为什么必须两边交叉核对**：逍遥模式各 `*Utman` 面板里大量控件在 XML 中是
 `visibility="gone"`，只有代码 `setVisibility(0)` 才真正显示；只看 XML 或只看 Java
-都会得出相反结论（`docs/14-android-parity-audit.md` §5/§7 的结论即由此得出）。
+都会得出相反结论。
 
 **为什么看嵌套 if 要带深度**：jadx 把 `switch`/嵌套判断展开成多层 `if (i != X) {...}`，
 线性阅读会把 `return` 归到错误层级。本仓曾因此把摇杆面板项名读成「弹窗模式」
-（实际 `i==200` 返回「普通点击」，`i==800` 才是「弹窗模式」），被独立复核纠正，
-见 `docs/14-android-parity-audit.md` §7.4。
+（实际 `i==200` 返回「普通点击」，`i==800` 才是「弹窗模式」），被独立复核纠正。
 
 ## 从旧机器直接拷贝（不想跑反编译时）
 

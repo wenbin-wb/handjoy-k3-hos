@@ -2,7 +2,7 @@
  * 幽眼 USB 会话状态（D4=USB AOA 259；K5=387 / K6=388 / New K5=389=USB Host）。
  *
  * 与 K3 的 HjSession 完全独立（BLE 与 USB 两条线；K3 流程不受影响）。协议负载见
- * `protocol/YouyanProtocol.ets`（新基准 Android v1.30.3.3326，docs/31）。
+ * `protocol/YouyanProtocol.ets`（新基准 Android v1.30.3.3326）。
  */
 import { YouyanAccessoryInfo, YouyanModels, YouyanUsb } from './YouyanUsb';
 import {

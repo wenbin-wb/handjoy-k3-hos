@@ -6,7 +6,7 @@
 - 主题：为鸿蒙 App 新增「幽眼」（Android USB Accessory / AOA）支持做前置调研。
 - 信源：本机 API 26 SDK 的 d.ts（**一手**，主证据）；OpenHarmony 官方文档 GitHub 镜像 master（**一手**，2026-12-17 拉取）；华为 HarmonyOS 开发者文档（**一手**，2026-12-17 用浏览器渲染后读取，页面标注更新时间 2026-12-08 16:50）；本仓库 `re/android/jadx/sources/` 的安卓反编译源码（**一手**，仅作对照）。**未采用任何二手来源**。
 - 检索限制：本会话 `web_search` 返回 HTTP 401、magpie 搜索未配置；只按已知官方 URL 直取 + Chrome 渲染华为 SPA 页，**没有做关键词检索**，故「没找到」≠「不存在」。
-- 与 `docs/26-ios-only-protocol-review.md` 的关系：docs/26 已判 Android USB 侧 E3E3 帧来自 `z1.akf` / `z1.ajq`；本文只补**鸿蒙 host 侧 Accessory 通道**，不重复协议结论、不改其判断。
+- 相关背景：Android USB 侧 E3E3 帧来自 `z1.akf` / `z1.ajq`；本文只补**鸿蒙 host 侧 Accessory 通道**，不重复协议结论。
 
 **路径别名**（下文引用均以本机为准）
 
@@ -217,8 +217,8 @@ import { fileIo } from '@kit.CoreFileKit';
 
 - `z1.ajn.java:79-96`：独立 `Thread`，`byte[256]` 循环 `f.read(bArr)`，每次 read 后 `Thread.sleep(10L)`；`read <= 0` 跳出；异常→`d()`（关配件并回调断开）。
 - `z1.ajn.java:97-112`：`openAccessory(usbAccessory)` 后 `FileInputStream`/`FileOutputStream` 共用 `getFileDescriptor()`；写通过 `Handler` 回主线程 `g.write((byte[]) msg.obj)`。
-- `z1.ajq.java:24-32`：收到字节数组后按帧长循环切帧（E3E3 帧由 `akf` 构造，见 docs/26）。
-- 鸿蒙这边**没有** `FileInputStream`；用 Core File Kit。**读缓冲大小**官方示例用 4096、Android 用 256 —— 两者都不保证一次一帧，**必须自己按字节流累积**（现有 `entry/src/main/ets` 里还没有 E3E3/USB 代码，grep `E3E3|usbManager` 无命中）。拆帧/协议实现不在本文范围，别把 `onChunk` 当成整帧回调。
+- `z1.ajq.java:24-32`：收到字节数组后按帧长循环切帧（E3E3 帧由 `akf` 构造）。
+- 鸿蒙这边**没有** `FileInputStream`；用 Core File Kit。**读缓冲大小**官方示例用 4096、Android 用 256 —— 两者都不保证一次一帧，**必须自己按字节流累积**（调研当时尚未有 E3E3/USB 代码；当前实现见 [docs/35](35-unified-device-refactor.md)）。拆帧/协议实现不在本文范围，别把 `onChunk` 当成整帧回调。
 - 可选：`send` 整帧后适当 `await sleep`/节流（原版每次 read 后 sleep 10ms）；这是原版行为，**不是鸿蒙的要求**，是否需要测真机。
 
 ---
@@ -314,7 +314,7 @@ onBackground / onDestroy:
 
 ## 6. 最小可用 ArkTS 骨架
 
-> 只演示「USB 通道」：检测 → 权限 → open → 异步读循环 → 写 → 关闭。**不是协议实现**：`onChunk` 收到的是任意字节块（可能半帧/多帧），必须交给字节流累积器按 E3E3 拆帧（见 docs/26、`z1/ajq.java:24-32`）。
+> 只演示「USB 通道」：检测 → 权限 → open → 异步读循环 → 写 → 关闭。**不是协议实现**：`onChunk` 收到的是任意字节块（可能半帧/多帧），必须交给字节流累积器按 E3E3 拆帧（见 `z1/ajq.java:24-32`）。
 >
 > 语法按本工程 ArkTS 严格模式（显式类型、无 any/unknown、try/catch `e as BusinessError`、日志用本工程 `AppLog`）。**未编译、未跑真机**；仅作落笔参考，接入时按仓库门禁编译/lint。
 

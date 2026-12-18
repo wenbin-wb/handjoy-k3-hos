@@ -1137,7 +1137,7 @@ export struct DevicePage {
         InfoRow({ label: '芯片型号', value: this.snap.ic < 0 ? '-' : `${this.snap.ic}` })
         InfoRow({ label: '固件镜像', value: this.snap.imageAbi.length > 0 ? this.snap.imageAbi : '-' })
         InfoRow({ label: '升级链路判定', value: this.oadText() })
-        Text('升级链路（按 docs/08 逆向结论）：主固件走 TI 风格 OAD（服务 F000FFC0），兼容固件走 Chip559 OAD（F000FFD0），' +
+        Text('升级链路：主固件走 TI 风格 OAD（服务 F000FFC0），兼容固件走 Chip559 OAD（F000FFD0），' +
           '数据统一为 16 字节块写入，设备 notify 驱动逐块推进。')
           .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))

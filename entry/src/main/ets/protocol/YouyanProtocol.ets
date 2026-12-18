@@ -1,5 +1,5 @@
 /**
- * 幽眼 USB 协议层（新基准 Android v1.30.3.3326；旧类名见 docs/28 与 docs/28-apk-1.30.3.3326-diff）。
+ * 幽眼 USB 协议层（新基准 Android v1.30.3.3326；旧类名见 docs/28-android-1.30.3.3326-diff）。
  *
  * 一手依据（`re/android/jadx/sources/z1/`，唯一协议基准）：
  * - 帧：`aia`（UsbPacket.a）、`aft`（Command）、`afz`（UsbConnectionStrategy 切帧）、`aiz`（UsbParser 取 data）、
@@ -9,8 +9,8 @@
  *   · `afx`（HostCommunicator, USB Host bulk）：K5 → 387（IC 20）、K6 → 388（PID 19254, IC 22）、
  *     New K5 → 389（PID 19255, IC 23）；三者共用 `afz` 帧格式（`aia`，E3E3 + 外层 4 字节）。
  * - 策略：D4 用 `afz`；K5/New K5 用 `aga`（UsbK5Strategy）；K6 用 `agb`（UsbK6Strategy，继承 aga）；K7 `agc`。
- * - 包/解析类（新包）：见各常量注释；旧包（1.30.2）类名→新名映射见 docs/28-apk-1.30.3.3326-diff §4。
- * - iOS K5 的 USB/MFi 命令（docs/26、docs/29）与这里的新包命令号是同一组字节（如 1,3/1,4/1,20/1,28/1,29/4,117..），
+ * - 包/解析类（新包）：见各常量注释；旧包（1.30.2）类名→新名映射见 docs/28-android-1.30.3.3326-diff §4。
+ * - iOS K5 的 USB/MFi 命令与这里的新包命令号是同一组字节（如 1,3/1,4/1,20/1,28/1,29/4,117..），
  *   但新包写得更完整（含音频反向 4,119/4,120、麦克风 4,121/4,122、屏幕方向 1,64/1,65、屏幕缩放 1,66/1,67 等）。
  *
  * 帧格式（与 Android `aia.UsbPacket.a()` 逐字节一致）：
@@ -277,7 +277,7 @@ export class YouyanProtocol {
     return YouyanProtocol.buildCmd(YouyanCmd.MACRO, data);
   }
 
-  // ──────────────────────────────────────── 新基准 USB 扩展（1.30.3.3326，见 docs/31）
+  // ──────────────────────────────────────── 新基准 USB 扩展（1.30.3.3326）
 
   /** 写设备工作间隔（1,3 `ahr`，1 字节） */
   static writeWorkInterval(v: number): Uint8Array {

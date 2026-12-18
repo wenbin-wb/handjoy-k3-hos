@@ -2,7 +2,7 @@
  * 逍遥模式（映射写入外设）专用 GATT 定义。
  * 逆向依据：com/handjoy/utman/hjdevice/g.java:22-33、z1/adl.java（V2XiaoyaoStrategy）。
  *
- * 该服务族**不是** Nordic DFU（docs/01 早期说法已由 docs/08 更正），
+ * 该服务族**不是** Nordic DFU，
  * 而是 HandJoy 自研的「映射/压枪参数」通道。
  *
  * 通道语义（与 z1/adl.java 字段逐一对齐）：

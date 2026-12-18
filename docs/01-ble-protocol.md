@@ -1,7 +1,7 @@
 # HandJoy 键鼠外设 BLE 协议规格（逆向结论）
 
 > 当前基准 APK：`apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，包名 `com.zz.a`）；早期归档 `apps/android/zhiwan.apk`（`1.30.2.1839_1552488`，包名 `com.sta.mz`）。
-> 证据均来自反编译源码：`re/android/jadx/sources/`（主 DEX）与 `re/android/jadx/sources/` 内 `z1.*`（混淆后的协议栈，来自 classes2.dex）。下表保留初版 `1.30.2.1839` 混淆类名作追踪依据，新包 `1.30.3.3326` 的协议/设备差异与新旧类名对照见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)。
+> 证据均来自反编译源码：`re/android/jadx/sources/`（主 DEX）与 `re/android/jadx/sources/` 内 `z1.*`（混淆后的协议栈，来自 classes2.dex）。下表保留初版 `1.30.2.1839` 混淆类名作追踪依据，新包 `1.30.3.3326` 的协议/设备差异与新旧类名对照见 [docs/28-android-1.30.3.3326-diff.md](28-android-1.30.3.3326-diff.md)。
 > 文档日期：2026-12-11（2026-12-17 切换至 `1.30.3.3326` 基准核对）。凡标「未确认」者为静态分析未闭环处。
 
 ---

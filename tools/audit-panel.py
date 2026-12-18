@@ -8,9 +8,7 @@
 
 为什么需要它：逍遥模式各 *Utman 配置面板里，很多控件在 XML 里是 `visibility="gone"`，
 只有代码里被 setVisibility(0) 才真正显示。**只读 XML 或只读 Java 都会得出错误结论**，
-必须两边交叉核对。docs/14 §5/§7 的结论就是用这三个视图得出来的。
-
-结论口径见 docs/14-android-parity-audit.md 与 docs/13-interaction-redesign.md。
+必须两边交叉核对。
 """
 import io
 import os
@@ -22,7 +20,7 @@ RE_JADX = os.path.join(ROOT, 're', 'android', 'jadx', 'sources')
 RE_RES = os.path.join(ROOT, 're', 'android', 'apktool', 'res')
 CONFIG_DIR = os.path.join(RE_JADX, 'com', 'handjoy', 'utman', 'drag', 'views', 'config')
 
-# 逍遥模式实际会用到的面板（type = UI 索引；见 docs/14 §1.3）
+# 逍遥模式实际会用到的面板（type = UI 索引）
 PANELS = [
     ('普通点击 type1', 'drag_config_setting_normal_view_utman', 'DragViewConfigKeyNormalUtman'),
     ('按下点击 type17', 'drag_config_setting_normal_view', 'DragViewConfigKeyPressClick'),

@@ -72,7 +72,7 @@ entry/src/main/ets/
 | 高频输入事件 | 页面内缓冲区 + 120ms 合批刷新 | 鼠标移动可达 100+/s，逐条 setState 会掉帧 |
 | 页面入参 | `NavPathStack.pushPath({ name, param })` | 当前页面无需参数，预留 |
 | 偏好设置 | `SettingsStore`（preferences） | 开关即时生效并持久化 |
-| 跨页共享 | 默认不用全局 `AppStorage`（唯一例外：`editor.pendingPreset` 预置→编辑器一次性传递） | 会话状态走 `HjSession`；`AppStorage` 只用于 PresetPage→EditorPage 的一次性暂存（#59：未连接时明示「仅暂存」，编辑器 aboutToAppear 消费）。见 docs/13 §480（更正 #77） |
+| 跨页共享 | 默认不用全局 `AppStorage`（唯一例外：`editor.pendingPreset` 预置→编辑器一次性传递） | 会话状态走 `HjSession`；`AppStorage` 只用于 PresetPage→EditorPage 的一次性暂存（#59：未连接时明示「仅暂存」，编辑器 aboutToAppear 消费）。 |
 
 ---
 
@@ -134,7 +134,7 @@ entry/src/main/ets/
 - 关键状态不只靠颜色表达（在线/离线同时有文字徽标）。
 - 键盘测试页的高亮同时改变背景色与文字色，色弱用户可分辨。
 - （第四轮 #70）Toggle 的 `accessibilityText` 含当前值；可点 Text/行补 `accessibilityRole` / `accessibilitySelected`；诊断页日志操作（只看错误/复制/导出/清空）最小 44vp 热区；`ActionTile` 补 role/focusable/tabIndex。
-- （第四轮 #64）正文用品牌色走 `brand_text`（浅 #1E64D6 / 深 #7FA8FF），不再直接用 `brand`；`text_tertiary` 两套均 ≥4.5:1（见 docs/18 第四轮勘误 #3）。
+- （第四轮 #64）正文用品牌色走 `brand_text`（浅 #1E64D6 / 深 #7FA8FF），不再直接用 `brand`；`text_tertiary` 两套均 ≥4.5:1。
 
 ---
 

@@ -1,7 +1,7 @@
 /**
  * 幽眼 USB 传输层（D4 走 USB Accessory/AOA；K5/K6/New K5 走 USB Host bulk），鸿蒙 API 14+。
  *
- * 一手依据：docs/30-harmonyos-usb-accessory.md、docs/31-round8-youyan-usb.md；
+ * 一手依据：docs/30-harmonyos-usb-accessory.md；
  * 新基准 Android v1.30.3.3326 的 `z1/afv`（HJUsbDeviceConnection）：
  * - 先 `UsbManager.getAccessoryList()`（AOA 配件）→ D4：deviceType=259，`afs` AccessoryCommunicator
  *   经 `openAccessory` → fd 读写；

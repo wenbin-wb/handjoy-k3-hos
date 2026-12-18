@@ -1,6 +1,6 @@
 {
   "modelVersion": "26.0.0",
-  "description": "Please describe the basic information.",
+  "description": "HandJoy 键鼠助手（HarmonyOS）",
   "dependencies": {
   },
   "devDependencies": {}
