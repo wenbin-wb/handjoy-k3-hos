@@ -9,6 +9,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { vibrator } from '@kit.SensorServiceKit';
 import { ConnSnapshot } from '../ble/HjSession';
 import {
   ActiveDeviceSnapshot, DeviceCompat, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult
@@ -66,6 +67,7 @@ import {
   EditorMouseState
 } from '../view/EditorMouseNode';
 import { SubPoint, SubPointCollector } from '../editor/EditorSubPoints';
+import { EditorLineLayer, EditorLinkLine, EditorLineKind } from '../editor/EditorLineLayer';
 import { checkBackgroundRatio, ratioText, screenRatioText } from '../editor/EditorBackground';
 import { EditorInsets, EditorSafeArea } from '../editor/EditorSafeArea';
 import { showToast } from '../view/Toast';
@@ -143,6 +145,14 @@ export struct EditorPage {
   private subPointStatesById: Map<string, EditorSubPointState> =
     new Map<string, EditorSubPointState>();
   private subPointCollector: SubPointCollector = new SubPointCollector();
+  /**
+   * #147：母键↔子触点（分身点 / 「松」点）的归属连线（画布底层虚线）。
+   * 由 syncLinkLines() 按 mapping.controls 重算，纳入 touch() 的统一刷新节奏，
+   * 不随动画帧重绘；拖拽磁吸命中时的参考线走 guideLines（见下）。
+   */
+  @State linkLines: Array<EditorLinkLine> = [];
+  /** #147：拖拽磁吸对齐参考线（临时态，只在命中时非空，拖拽开始/结束清空） */
+  @State guideLines: Array<EditorLinkLine> = [];
   /**
    * 画布方向盘/视角的单例视图状态（#17）：各自最多一个控件，不走 ForEach；
    * 节点见 view/EditorDirectionNode.ets / view/EditorMouseNode.ets。present 控制节点挂载/卸载，
@@ -344,6 +354,23 @@ export struct EditorPage {
   private dragBaseY: number = 0;
   private dragLastOffsetX: number = 0;
   private dragLastOffsetY: number = 0;
+  /**
+   * #147：简化版撤销/重做——只记录「拖动结束」（在各 onXxxPanStart 入口按手势开始时压栈，
+   * 一次完整拖动只占一个栈位）与「增删控件/方向盘/摇杆/视角」两类操作，不做像素级逐帧入栈，
+   * 避免历史栈爆炸；也不记录面板里的属性开关改动（按钮/滑杆/类型切换），风险与范围说明见
+   * EditorPage 顶部文件头之外的任务汇报。深拷贝用 EditCodec.clone（已处理 direction/mouse/
+   * motions/controls/macros 的深拷贝与类型还原），不重复实现序列化。
+   */
+  private undoStack: Array<EditMapping> = [];
+  private redoStack: Array<EditMapping> = [];
+  private static readonly UNDO_CAP: number = 20;
+  @State canUndo: boolean = false;
+  @State canRedo: boolean = false;
+  /** #147：拖拽磁吸对齐命中阈值（vp）；命中后吸附到目标坐标并显示参考线 */
+  private static readonly MAGNET_THRESHOLD_VP: number = 6;
+  /** #147：初始错开偏移基准（vp）；canvasW/H 未测得时退化为设计坐标近似值 */
+  private static readonly STAGGER_OFFSET_VP: number = 48;
+  private static readonly STAGGER_FALLBACK_DESIGN: number = 160;
 
   private hub: DeviceHub = DeviceHub.get();
   private listener: DeviceListener = new DeviceListener();
@@ -1171,6 +1198,8 @@ export struct EditorPage {
             currentSavedName: this.loadedSavedName,
             bgSliderWidth: this.bgSliderWidth,
             hasMouse: this.mapping.mouse !== null,
+            canUndo: this.canUndo,
+            canRedo: this.canRedo,
             callbacks: this.toolbarCb
           })
         }
@@ -1271,6 +1300,12 @@ export struct EditorPage {
               .layoutWeight(1)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              // #147：长文案被单行截断时，点一下用弹窗看完整内容（状态行本身仍保持单行，不挤占画布）
+              .accessibilityText('状态：' + this.status + '，点击查看完整内容')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick(() => {
+                this.showStatusDialog();
+              })
           }
           .width('100%')
           // #83：状态/摘要行按 AvoidArea 左右与顶部内缩
@@ -1299,21 +1334,22 @@ export struct EditorPage {
           .onClick(() => {
           })
         }
-        // #86：「更多 → 使用帮助」模态浮层（4 条核心事实 + 快捷键速查 + 排查流），不新建路由
-        if (this.helpVisible) {
-          EditorHelpOverlay({
-            insetLeft: this.insetLeft,
-            insetTop: this.insetTop,
-            insetRight: this.insetRight,
-            insetBottom: this.insetBottom,
-            onClose: (): void => {
-              this.helpVisible = false;
-            }
-          })
-        }
       }
       .width('100%')
       .height('100%')
+      // #147：「更多 → 使用帮助」从自建 Stack 蒙层迁移到系统原生半模态 .bindSheet()
+      // （自带半模态圆角、跟手下拉关闭、避让底部导航条安全区，过场用系统弹簧曲线）。
+      // 不用 $$ 双向绑定（本仓未用过该语法，构建链路未验证）：onDisappear 回调在任何关闭方式
+      // （点关闭/下拉/点遮罩）后都会触发，用它同步 helpVisible，等价覆盖官方文档提示的
+      // 「非双向绑定时拖拽关闭不会改变 isShow」。
+      .bindSheet(this.helpVisible, this.helpSheetBuilder(), {
+        height: SheetSize.LARGE,
+        backgroundColor: $r('app.color.editor_surface'),
+        dragBar: true,
+        onDisappear: (): void => {
+          this.helpVisible = false;
+        }
+      })
     }
     // 与安卓一致：真全屏（原版 setContentView(DragViewContainer)，无标题栏），返回键放在顶部浮动条里
     .hideTitleBar(true)
@@ -1436,6 +1472,12 @@ export struct EditorPage {
       }
       // 工具栏宽度变化后旧偏移可能越界 → 按新宽度 + 安全区立即夹紧
       this.moveToolbarTo(this.toolbarShiftX, this.toolbarShiftY);
+    };
+    cb.onUndo = (): void => {
+      this.undo();
+    };
+    cb.onRedo = (): void => {
+      this.redo();
     };
     cb.onAddKbm = (): void => {
       if (this.blockedByGuideCard()) {
@@ -1567,6 +1609,7 @@ export struct EditorPage {
     this.dragUid = uid;
     this.dragLastOffsetX = 0;
     this.dragLastOffsetY = 0;
+    this.guideLines = [];
     const st: EditorSubPointState | null = this.subPointStateOf(uid);
     if (st === null) {
       return;
@@ -1575,6 +1618,8 @@ export struct EditorPage {
     if (c === null) {
       return;
     }
+    // #147：按「拖动结束」粒度压入撤销快照（在真正移动之前，undo 一次即可回到拖动前位置）
+    this.pushUndoSnapshot();
     if (st.blue) {
       this.dragBaseX = c.endX;
       this.dragBaseY = c.endY;
@@ -1613,10 +1658,12 @@ export struct EditorPage {
   private onSubPointPanCancel(uid: string): void {
     this.dragInProgress = false;
     this.dragUid = '';
+    this.guideLines = [];
   }
 
   private onSubPointPanEnd(uid: string): void {
     this.dragInProgress = false;
+    this.guideLines = [];
     // 拖到删除图标上删子点（原实现用闭包里的 sp.x/y；这里按稳定 uid 取当前模型/状态，语义一致且不怕重建）
     if (this.dragUid !== uid) {
       return;
@@ -1746,6 +1793,8 @@ export struct EditorPage {
   /** 原版「添加按键 → 方向键」：添加一个方向盘控件（ACA 编码的口径） */
   private addDirection(): void {
     if (this.mapping.direction === null) {
+      // #147：增删控件类操作——压入撤销快照
+      this.pushUndoSnapshot();
       this.mapping.direction = this.buildDirection();
       this.selectedUid = EditConst.UID_DIRECTION;
       // 添加后不自动打开设置面板（与添加普通按键一致：先拖到位置，点它再改设置）
@@ -1892,7 +1941,8 @@ export struct EditorPage {
           repeatSwitchLabel: this.cfgRepeatSwitchText(),
           pointCount: this.currentPointCount(),
           supportsMouseProtect: this.supportsMouseProtect(),
-          developerMode: this.snap.developerMode
+          developerMode: this.snap.developerMode,
+          canNudge: this.canNudgeSelection()
         })
       }
       .width('100%')
@@ -2006,6 +2056,12 @@ export struct EditorPage {
       // 背景 = drag_item_key_r_bg.xml（半透明黑圆 + 1dp 白色虚线描边），
       // 图标 = DragViewDor/DragViewMouse 的 getTheme().m（icon_shangxiazuoyou_gao / icon_shubiao），
       // 摇杆 = DragViewMotion 的 rs_mode_normal（右摇杆）/ ls_mode_normal（左摇杆）
+
+      // #147：母键↔子触点归属虚线 + 拖拽磁吸参考线——画在所有可交互节点之下（最底层），
+      // 不拦截手势（EditorLineLayer 内部 hitTestBehavior(HitTestMode.None)）。
+      EditorLineLayer({ lines: this.canvasLines() })
+        .width('100%')
+        .height('100%')
 
       // 方向盘（DragViewDor：背景 r_bg + 四方向箭头图标）
       // #17：单例节点抽到 view/EditorDirectionNode.ets（@Observed/@ObjectLink）；是否显示由 directionPresent
@@ -2284,6 +2340,9 @@ export struct EditorPage {
     };
     h.onPointCount = (count: number): void => {
       this.setPointCount(count);
+    };
+    h.onNudge = (dx: number, dy: number): void => {
+      this.nudgeSelected(dx, dy);
     };
   }
 
@@ -2585,10 +2644,14 @@ export struct EditorPage {
         c.freq = EditorPage.REPEAT_FREQ_DEFAULT;
       }
       // #12：切到一键两击（type10）时松开点每次重置为按下点（DoubleClickUtman.java:189-191
-      // setEndX(getX())/setEndY(getY())；去掉此前错误的 +400 设计像素偏移）
+      // setEndX(getX())/setEndY(getY())；去掉此前错误的 +400 设计像素偏移——这是**写入设备的协议
+      // 字段初值**，必须和安卓完全一致，不能凭直觉加偏移）。
+      // #147：在此基础上叠加一个**编辑器 UI 专属**的初始错开（画布最终落盘的仍是用户实际拖到的
+      // endX/endY，这里只是给一个比「完全同心」更易发现的初值，任何坐标本身对协议都合法，
+      // 不是编码逻辑变化，不碰 protocol/）；避免新手找不到「松」点。
       if (c.type === XyOp.TYPE_DOUBLE_POINT) {
-        c.endX = c.x;
-        c.endY = c.y;
+        c.endX = this.clamp(c.x + this.staggerDx(0), 0, EditorPage.DESIGN_W);
+        c.endY = this.clamp(c.y + this.staggerDy(0), 0, EditorPage.DESIGN_H);
       }
       this.touch();
       if (c.type === XyOp.TYPE_MUTIPOINT) {
@@ -2874,6 +2937,8 @@ export struct EditorPage {
     if (existing !== null) {
       target = existing;
     } else {
+      // #147：新增控件——压入撤销快照
+      this.pushUndoSnapshot();
       target = EditCodec.addControl(this.mapping, XyOp.TYPE_MACRO_UTMAN, 2880, 1620);
       target.keyRaw = code;
       target.label = this.keyName(code);
@@ -2965,12 +3030,20 @@ export struct EditorPage {
   }
 
   /** 用主键坐标生成分身点（不足时补齐；同 DivideUtman.d(int) 增加分支） */
+  /**
+   * 用主键坐标生成分身点（不足时补齐；同 DivideUtman.d(int) 增加分支）。
+   * #147：原版多个分身初始完全重叠（安卓 DivideUtman.d(int):176 就是
+   * points.add(new PointBeanPercent(getX(), getY()))），靠用户自己拖开；
+   * 这里按下标错开一段距离，让新手一眼看到有几个分身可拖，仍是编辑器 UI 层行为，
+   * 不改变 points[].x/y 的协议含义（任意坐标都合法）。
+   */
   private initDividePoints(c: EditControl, count: number): void {
     const pts: Array<XyPoint> = c.points.slice();
     while (pts.length < count) {
+      const idx: number = pts.length;
       const p: XyPoint = new XyPoint();
-      p.x = c.x;
-      p.y = c.y;
+      p.x = this.clamp(c.x + this.staggerDx(idx), 0, EditorPage.DESIGN_W);
+      p.y = this.clamp(c.y + this.staggerDy(idx), 0, EditorPage.DESIGN_H);
       pts.push(p);
     }
     c.points = pts;
@@ -3308,6 +3381,11 @@ export struct EditorPage {
    * 设置分身点数量（DragViewConfigKeyDivideUtman.d(int)）：
    * 增加时用主键坐标 (x, y) 新建分身点；减少时移除最前面的点。
    */
+  /**
+   * 设置分身点数量（DragViewConfigKeyDivideUtman.d(int)）：
+   * 增加时用主键坐标 (x, y) 新建分身点（#147：按下标错开，见 initDividePoints 的说明）；
+   * 减少时移除最前面的点。
+   */
   private setPointCount(count: number): void {
     const c: EditControl | null = this.current();
     if (c === null) {
@@ -3318,9 +3396,10 @@ export struct EditorPage {
       pts.shift();
     }
     while (pts.length < count) {
+      const idx: number = pts.length;
       const p: XyPoint = new XyPoint();
-      p.x = c.x;
-      p.y = c.y;
+      p.x = this.clamp(c.x + this.staggerDx(idx), 0, EditorPage.DESIGN_W);
+      p.y = this.clamp(c.y + this.staggerDy(idx), 0, EditorPage.DESIGN_H);
       pts.push(p);
     }
     c.points = pts;
@@ -3363,6 +3442,304 @@ export struct EditorPage {
     this.syncSubPointStates();
     this.syncDirectionStates();
     this.syncMouseStates();
+    this.syncLinkLines();
+  }
+
+  // ---------------- #147：子触点归属连线 / 拖拽磁吸参考线 / 像素微调 / 撤销重做 ----------------
+
+  /**
+   * 按 mapping.controls 重算母键↔子触点的归属虚线（画布最底层，见 canvasArea()）。
+   * 只在 touch() 时重算（与 syncKeyStates 等同一节奏），不随手势逐帧新建 Canvas 重绘指令；
+   * EditorLineLayer 内部只在收到新的 lines 数组引用时才清空重绘一次。
+   */
+  private syncLinkLines(): void {
+    const controls: Array<EditControl> = this.mapping.controls;
+    const next: Array<EditorLinkLine> = [];
+    for (let i = 0; i < controls.length; i++) {
+      const c: EditControl = controls[i];
+      const highlight: boolean = this.selectedUid === c.uid;
+      const cx: number = this.toVpX(c.x);
+      const cy: number = this.toVpY(c.y);
+      if (c.type === 8) {
+        for (let j = 0; j < c.points.length; j++) {
+          const p: XyPoint = c.points[j];
+          const l: EditorLinkLine = new EditorLinkLine();
+          l.id = 'll-' + c.uid + '-p' + j;
+          l.kind = EditorLineKind.LINK;
+          l.x1 = cx;
+          l.y1 = cy;
+          l.x2 = this.toVpX(p.x);
+          l.y2 = this.toVpY(p.y);
+          l.highlight = highlight;
+          next.push(l);
+        }
+      } else if (c.type === 10 && c.endX >= 0) {
+        const l: EditorLinkLine = new EditorLinkLine();
+        l.id = 'll-' + c.uid + '-end';
+        l.kind = EditorLineKind.LINK;
+        l.x1 = cx;
+        l.y1 = cy;
+        l.x2 = this.toVpX(c.endX);
+        l.y2 = this.toVpY(c.endY);
+        l.highlight = highlight;
+        next.push(l);
+      }
+    }
+    this.linkLines = next;
+  }
+
+  /** 画布连线层实际吃的数组：归属连线 + 临时磁吸参考线合并传入（见 canvasArea()） */
+  private canvasLines(): Array<EditorLinkLine> {
+    return this.linkLines.concat(this.guideLines);
+  }
+
+  /** 初始错开偏移（vp 域折算成设计坐标）：canvasW/H 未测得（极早期）时退化为固定设计坐标近似值 */
+  private staggerDx(index: number): number {
+    const base: number = this.canvasW > 0
+      ? this.vpToDesignX(EditorPage.STAGGER_OFFSET_VP)
+      : EditorPage.STAGGER_FALLBACK_DESIGN;
+    return base * (index + 1);
+  }
+
+  private staggerDy(index: number): number {
+    const base: number = this.canvasH > 0
+      ? this.vpToDesignY(EditorPage.STAGGER_OFFSET_VP)
+      : EditorPage.STAGGER_FALLBACK_DESIGN;
+    return base * (index + 1);
+  }
+
+  /** 拖拽磁吸：扫描其它控件/摇杆/方向盘/视角的 vp 坐标，命中阈值内吸附并登记参考线；未命中清空参考线 */
+  private magnetSnapDesign(excludeUid: string, rawDesignX: number, rawDesignY: number): void {
+    const vx: number = this.toVpX(rawDesignX);
+    const vy: number = this.toVpY(rawDesignY);
+    const xs: Array<number> = [];
+    const ys: Array<number> = [];
+    const controls: Array<EditControl> = this.mapping.controls;
+    for (let i = 0; i < controls.length; i++) {
+      if (controls[i].uid === excludeUid) {
+        continue;
+      }
+      xs.push(this.toVpX(controls[i].x));
+      ys.push(this.toVpY(controls[i].y));
+    }
+    const motions: Array<XyMotion> = this.mapping.motions;
+    for (let i = 0; i < motions.length; i++) {
+      xs.push(this.toVpX(motions[i].centerX));
+      ys.push(this.toVpY(motions[i].centerY));
+    }
+    if (this.mapping.direction !== null) {
+      xs.push(this.toVpX(this.mapping.direction.centerX));
+      ys.push(this.toVpY(this.mapping.direction.centerY));
+    }
+    if (this.mapping.mouse !== null) {
+      xs.push(this.toVpX(this.mapping.mouse.centerX));
+      ys.push(this.toVpY(this.mapping.mouse.centerY));
+    }
+    let bestDx: number = EditorPage.MAGNET_THRESHOLD_VP;
+    let bestVx: number = -1;
+    for (let i = 0; i < xs.length; i++) {
+      const d: number = Math.abs(vx - xs[i]);
+      if (d < bestDx) {
+        bestDx = d;
+        bestVx = xs[i];
+      }
+    }
+    let bestDy: number = EditorPage.MAGNET_THRESHOLD_VP;
+    let bestVy: number = -1;
+    for (let i = 0; i < ys.length; i++) {
+      const d: number = Math.abs(vy - ys[i]);
+      if (d < bestDy) {
+        bestDy = d;
+        bestVy = ys[i];
+      }
+    }
+    const guides: Array<EditorLinkLine> = [];
+    const outVx: number = bestVx >= 0 ? bestVx : vx;
+    const outVy: number = bestVy >= 0 ? bestVy : vy;
+    if (bestVx >= 0) {
+      const g: EditorLinkLine = new EditorLinkLine();
+      g.id = 'gx';
+      g.kind = EditorLineKind.GUIDE;
+      g.x1 = bestVx;
+      g.y1 = 0;
+      g.x2 = bestVx;
+      g.y2 = this.canvasH;
+      guides.push(g);
+    }
+    if (bestVy >= 0) {
+      const g: EditorLinkLine = new EditorLinkLine();
+      g.id = 'gy';
+      g.kind = EditorLineKind.GUIDE;
+      g.x1 = 0;
+      g.y1 = bestVy;
+      g.x2 = this.canvasW;
+      g.y2 = bestVy;
+      guides.push(g);
+    }
+    this.guideLines = guides;
+    this.magnetOutDesignX = this.clamp(this.vpToDesignX(outVx), 0, EditorPage.DESIGN_W);
+    this.magnetOutDesignY = this.clamp(this.vpToDesignY(outVy), 0, EditorPage.DESIGN_H);
+  }
+
+  /** magnetSnapDesign() 的输出（设计坐标，吸附后或原值） */
+  private magnetOutDesignX: number = 0;
+  private magnetOutDesignY: number = 0;
+
+  /** 方向微调（像素级步进器，#147）：dx/dy 以 vp 为单位，对当前选中目标生效，不入撤销栈 */
+  private nudgeSelected(dx: number, dy: number): void {
+    const ddx: number = this.vpToDesignX(dx);
+    const ddy: number = this.vpToDesignY(dy);
+    if (this.isDirectionSelected() && this.mapping.direction !== null) {
+      this.mapping.direction.centerX = this.clamp(this.mapping.direction.centerX + ddx, 0, EditorPage.DESIGN_W);
+      this.mapping.direction.centerY = this.clamp(this.mapping.direction.centerY + ddy, 0, EditorPage.DESIGN_H);
+      this.touch();
+      return;
+    }
+    if (this.isMotionSelected()) {
+      const ms: Array<XyMotion> = this.mapping.motions;
+      if (this.motionSel >= 0 && this.motionSel < ms.length) {
+        ms[this.motionSel].centerX = this.clamp(ms[this.motionSel].centerX + ddx, 0, EditorPage.DESIGN_W);
+        ms[this.motionSel].centerY = this.clamp(ms[this.motionSel].centerY + ddy, 0, EditorPage.DESIGN_H);
+        this.touch();
+      }
+      return;
+    }
+    if (this.isMouseSelected() && this.mapping.mouse !== null) {
+      this.mapping.mouse.centerX = this.clamp(this.mapping.mouse.centerX + ddx, 0, EditorPage.DESIGN_W);
+      this.mapping.mouse.centerY = this.clamp(this.mapping.mouse.centerY + ddy, 0, EditorPage.DESIGN_H);
+      this.touch();
+      return;
+    }
+    const c: EditControl | null = this.current();
+    if (c !== null) {
+      c.x = this.clamp(c.x + ddx, 0, EditorPage.DESIGN_W);
+      c.y = this.clamp(c.y + ddy, 0, EditorPage.DESIGN_H);
+      this.touch();
+    }
+  }
+
+  /** 是否存在可微调目标（普通按键 / 方向盘 / 摇杆 / 视角其中之一被选中） */
+  private canNudgeSelection(): boolean {
+    return this.current() !== null || this.isDirectionSelected() || this.isMotionSelected() ||
+      this.isMouseSelected();
+  }
+
+  /**
+   * 压入撤销快照（在变更**之前**调用，栈顶即「这一步操作之前」的状态）。
+   * 深拷贝用 EditCodec.clone：直接返回带正确类/字段的 EditMapping，不必手搓 JSON 反序列化。
+   * 新操作发生后重做栈清空（标准撤销/重做语义：旧的「重做」分支已失效）。
+   */
+  private pushUndoSnapshot(): void {
+    this.undoStack.push(EditCodec.clone(this.mapping));
+    if (this.undoStack.length > EditorPage.UNDO_CAP) {
+      this.undoStack.shift();
+    }
+    this.redoStack = [];
+    this.canUndo = true;
+    this.canRedo = false;
+  }
+
+  private undo(): void {
+    if (this.undoStack.length === 0) {
+      this.status = '没有可撤销的操作';
+      return;
+    }
+    const prev: EditMapping = this.undoStack.pop() as EditMapping;
+    this.redoStack.push(EditCodec.clone(this.mapping));
+    if (this.redoStack.length > EditorPage.UNDO_CAP) {
+      this.redoStack.shift();
+    }
+    this.mapping = prev;
+    if (EditCodec.findControl(this.mapping, this.selectedUid) === null &&
+      this.selectedUid !== EditConst.UID_DIRECTION && this.selectedUid !== EditConst.UID_MOTION &&
+      this.selectedUid !== EditConst.UID_MOUSE) {
+      this.selectedUid = '';
+      this.panelTab = 0;
+    }
+    this.mouseRemovedByUser = this.mapping.mouse === null;
+    this.macroActionRevision++;
+    this.touch();
+    this.canUndo = this.undoStack.length > 0;
+    this.canRedo = true;
+    this.status = '已撤销上一步操作';
+  }
+
+  private redo(): void {
+    if (this.redoStack.length === 0) {
+      this.status = '没有可重做的操作';
+      return;
+    }
+    const next: EditMapping = this.redoStack.pop() as EditMapping;
+    this.undoStack.push(EditCodec.clone(this.mapping));
+    this.mapping = next;
+    if (EditCodec.findControl(this.mapping, this.selectedUid) === null &&
+      this.selectedUid !== EditConst.UID_DIRECTION && this.selectedUid !== EditConst.UID_MOTION &&
+      this.selectedUid !== EditConst.UID_MOUSE) {
+      this.selectedUid = '';
+      this.panelTab = 0;
+    }
+    this.mouseRemovedByUser = this.mapping.mouse === null;
+    this.macroActionRevision++;
+    this.touch();
+    this.canRedo = this.redoStack.length > 0;
+    this.canUndo = true;
+    this.status = '已重做';
+  }
+
+  /** 顶部状态栏点击展开（#147）：长文案被 maxLines(1) 截断时，点一下看完整内容 */
+  private showStatusDialog(): void {
+    if (this.status.length === 0) {
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '状态详情',
+        message: this.status,
+        autoCancel: true,
+        primaryButton: {
+          value: '关闭',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '状态详情弹窗打开失败', e);
+    }
+  }
+
+  /** 「写入成功」关键操作点的轻触震动反馈（#147，需 ohos.permission.VIBRATE；本机 SDK：
+   *  @kit.SensorServiceKit 的 vibrator.startVibration + HapticFeedback.EFFECT_NOTICE_SUCCESS，
+   *  API 18+，本仓 API 26 满足）。设备/系统不支持时静默降级为日志，不打断写入成功流程。 */
+  private vibrateSuccess(): void {
+    try {
+      // 显式声明具体接口类型（而非让字面量在联合类型 VibrateEffect 处推断），
+      // 避免 ArkTS 静态类型检查对「字面量 → 联合类型形参」的收窄比 TS 更严格。
+      const effect: vibrator.VibratePreset = {
+        type: 'preset',
+        effectId: vibrator.HapticFeedback.EFFECT_NOTICE_SUCCESS,
+        count: 1
+      };
+      const attr: vibrator.VibrateAttribute = { id: 0, usage: 'touch' };
+      vibrator.startVibration(effect, attr).catch((e: BusinessError): void => {
+        AppLog.warn('ui', `写入成功触感反馈失败：code=${e.code} ${e.message}`, e);
+      });
+    } catch (e) {
+      AppLog.warn('ui', '触感反馈调用异常（本机可能不支持/未授权该 API）', e);
+    }
+  }
+
+  /** 「更多 → 使用帮助」半模态内容（#147：迁移到 .bindSheet()，见 build() 的 .bindSheet 绑定） */
+  @Builder
+  helpSheetBuilder(): void {
+    EditorHelpOverlay({
+      insetLeft: this.insetLeft,
+      insetTop: this.insetTop,
+      insetRight: this.insetRight,
+      insetBottom: this.insetBottom,
+      onClose: (): void => {
+        this.helpVisible = false;
+      }
+    })
   }
 
   /**
@@ -3628,6 +4005,9 @@ export struct EditorPage {
     this.dragBaseY = c === null ? 0 : c.y;
     this.dragLastOffsetX = 0;
     this.dragLastOffsetY = 0;
+    this.guideLines = [];
+    // #147：按「拖动结束」粒度压入撤销快照（在真正移动之前）
+    this.pushUndoSnapshot();
   }
 
   private onKeyDragUpdate(uid: string, offsetX: number, offsetY: number): void {
@@ -3641,8 +4021,12 @@ export struct EditorPage {
     // offsetX/offsetY 是「自手势开始」的累计偏移
     this.dragLastOffsetX = offsetX;
     this.dragLastOffsetY = offsetY;
-    c.x = this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
-    c.y = this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    const rawX: number = this.clamp(this.dragBaseX + this.vpToDesignX(offsetX), 0, EditorPage.DESIGN_W);
+    const rawY: number = this.clamp(this.dragBaseY + this.vpToDesignY(offsetY), 0, EditorPage.DESIGN_H);
+    // #147：拖拽磁吸——靠近其它控件/摇杆/方向盘/视角的中心 X/Y 时吸附并显示淡色参考线
+    this.magnetSnapDesign(uid, rawX, rawY);
+    c.x = this.magnetOutDesignX;
+    c.y = this.magnetOutDesignY;
     // 按旧逻辑这里用 renderTick 触发整表重建；现在 touch() 只同步字段（其余按键节点不重建）
     this.touch();
   }
@@ -3650,10 +4034,12 @@ export struct EditorPage {
   private onKeyDragCancel(uid: string): void {
     this.dragInProgress = false;
     this.dragUid = '';
+    this.guideLines = [];
   }
 
   private onKeyDragEnd(uid: string): void {
     this.dragInProgress = false;
+    this.guideLines = [];
     // 删除判定（DragView.java:296-306）：松手时落在删除图标（dev_denoter）范围内 → 删除
     const c: EditControl | null = EditCodec.findControl(this.mapping, uid);
     if (c === null || this.delW <= 0) {
@@ -3709,6 +4095,9 @@ export struct EditorPage {
     this.dragBaseY = ms[idx].centerY;
     this.dragLastOffsetX = 0;
     this.dragLastOffsetY = 0;
+    this.guideLines = [];
+    // #147：按「拖动结束」粒度压入撤销快照
+    this.pushUndoSnapshot();
   }
 
   private onMotionPanUpdate(mid: string, offsetX: number, offsetY: number): void {
@@ -3732,10 +4121,12 @@ export struct EditorPage {
   private onMotionPanCancel(mid: string): void {
     this.dragInProgress = false;
     this.dragUid = '';
+    this.guideLines = [];
   }
 
   private onMotionPanEnd(mid: string): void {
     this.dragInProgress = false;
+    this.guideLines = [];
     // 拖到删除图标（dev_denoter）上松手 = 删除
     if (this.dragUid !== mid) {
       return;
@@ -3803,6 +4194,9 @@ export struct EditorPage {
     this.dragBaseY = this.mapping.direction.centerY;
     this.dragLastOffsetX = 0;
     this.dragLastOffsetY = 0;
+    this.guideLines = [];
+    // #147：按「拖动结束」粒度压入撤销快照
+    this.pushUndoSnapshot();
   }
 
   private onDirectionPanUpdate(offsetX: number, offsetY: number): void {
@@ -3821,10 +4215,12 @@ export struct EditorPage {
   private onDirectionPanCancel(): void {
     this.dragInProgress = false;
     this.dragUid = '';
+    this.guideLines = [];
   }
 
   private onDirectionPanEnd(): void {
     this.dragInProgress = false;
+    this.guideLines = [];
     // 拖到删除图标（dev_denoter）上松手 = 删除（DragView.java:296-306）
     if (this.dragUid !== EditConst.UID_DIRECTION || this.mapping.direction === null) {
       return;
@@ -3878,6 +4274,9 @@ export struct EditorPage {
     this.dragBaseY = this.mapping.mouse.centerY;
     this.dragLastOffsetX = 0;
     this.dragLastOffsetY = 0;
+    this.guideLines = [];
+    // #147：按「拖动结束」粒度压入撤销快照
+    this.pushUndoSnapshot();
   }
 
   private onMousePanUpdate(offsetX: number, offsetY: number): void {
@@ -3896,10 +4295,12 @@ export struct EditorPage {
   private onMousePanCancel(): void {
     this.dragInProgress = false;
     this.dragUid = '';
+    this.guideLines = [];
   }
 
   private onMousePanEnd(): void {
     this.dragInProgress = false;
+    this.guideLines = [];
     // 拖到删除图标（dev_denoter）上松手 = 删除
     if (this.dragUid !== EditConst.UID_MOUSE || this.mapping.mouse === null) {
       return;
@@ -4148,6 +4549,8 @@ export struct EditorPage {
       this.status = '已选中：' + this.keyName(ev.code);
       return;
     }
+    // #147：新增控件（物理按键新建）——压入撤销快照
+    this.pushUndoSnapshot();
     const c: EditControl = EditCodec.addControl(this.mapping, 1, 2880, 1620);
     c.keyRaw = ev.code;
     c.label = this.keyName(ev.code);
@@ -4215,6 +4618,8 @@ export struct EditorPage {
    * @param motionId 事件携带的摇杆编号（1=左 2=右）；<=0 时（「添加摇杆」备用入口）按已有数量顺延
    */
   private addMotion(motionId: number = 0): void {
+    // #147：新增控件——压入撤销快照
+    this.pushUndoSnapshot();
     const m: XyMotion = new XyMotion();
     m.motionId = motionId > 0 ? motionId : this.mapping.motions.length + 1;
     m.centerX = 4320;
@@ -4239,6 +4644,8 @@ export struct EditorPage {
    */
   private toggleMouse(): void {
     if (this.mapping.mouse !== null) {
+      // #147：删除视角——压入撤销快照
+      this.pushUndoSnapshot();
       this.mapping.mouse = null;
       if (this.selectedUid === EditConst.UID_MOUSE) {
         this.selectedUid = '';
@@ -4246,6 +4653,8 @@ export struct EditorPage {
       }
       this.status = '已移除视角';
     } else {
+      // #147：新增视角——压入撤销快照
+      this.pushUndoSnapshot();
       const mo: XyMouse = new XyMouse();
       // 放在画面右下方：与默认居中的摇杆（4320,1620）错开，也避开顶部的工具栏
       mo.centerX = 4320;
@@ -4270,6 +4679,8 @@ export struct EditorPage {
       this.status = '已有视角：如需移动请直接拖动，不会新建';
       return;
     }
+    // #147：新增控件——压入撤销快照
+    this.pushUndoSnapshot();
     const mo: XyMouse = new XyMouse();
     mo.centerX = 4320;
     mo.centerY = 2700;
@@ -4301,6 +4712,8 @@ export struct EditorPage {
           value: '移除',
           fontColor: $r('app.color.danger'),
           action: (): void => {
+            // #147：删除控件——压入撤销快照（在真正删除之前）
+            this.pushUndoSnapshot();
             this.removeMouse();
           }
         }
@@ -4714,6 +5127,9 @@ export struct EditorPage {
       }
       this.loadedFrom = usb ? `已发送到 ${this.hubSnap.modelLabel}` : (target === XyConst.SLOT_M ? 'M空间' : 'A空间');
       EditStore.clearAuto();
+      // #147：写入成功的关键操作点轻触震动反馈（验证点；其余操作——面板切换/按键落位/删除吸附——
+      // 列为后续清单，见任务汇报，避免对每个小动作都发起系统调用）
+      this.vibrateSuccess();
       if (closeAfter) {
         this.status = usb ? `已发送到 ${this.hubSnap.modelLabel}，正在关闭…`
           : `已保存到键盘「${slotName}」，正在关闭…`;

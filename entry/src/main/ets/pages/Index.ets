@@ -468,9 +468,13 @@ struct Index {
     }
   }
 
-  /** #86：连上键盘后首次展示 3 步上手引导；断开后收起（已点「不再提示」则不再显示） */
+  /**
+   * #86：连上外设后首次展示 3 步上手引导；断开后收起（已点「不再提示」则不再显示）。
+   * #146：USB 幽眼玩家此前看不到任何新手引导（旧条件只认 `isBle()`）——改为蓝牙/USB 都展示，
+   * 具体文案按连接方式分支（见 `firstConnectGuide`）。
+   */
   private syncGuide(): void {
-    if (!this.hubSnap.isBle() || !this.hubSnap.connected) {
+    if (!this.hubSnap.connected) {
       this.guideVisible = false;
       return;
     }
@@ -1209,10 +1213,12 @@ struct Index {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      this.guideStep('1', '连接键盘：保持外设在手机附近')
-      this.guideStep('2', '选择方案并写入键盘')
-      this.guideStep('3', '切回桌面，打开游戏即可')
-      Text('写入后不需要保持 App 在前台运行。')
+      this.guideStep('1', this.hubSnap.isUsb() ? '插线授权：首次连接系统会弹 USB 授权框，请选择「允许」' : '连接键盘：保持外设在手机附近')
+      this.guideStep('2', this.hubSnap.isUsb() ? '选方案发送：在下方选择方案，发送到 USB 幽眼' : '选择方案并写入键盘')
+      this.guideStep('3', '切回游戏：切到桌面，打开游戏即可')
+      Text(this.hubSnap.isUsb()
+        ? 'USB 幽眼没有回读（无 ACK），发送成功只代表已发送，请到游戏里验证按键是否生效。'
+        : '写入后不需要保持 App 在前台运行。')
         .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')

@@ -117,6 +117,9 @@ export class EditorConfigPanelHost {
   /** 分身模式数量 2/3：增加/移除分身点并 touch */
   onPointCount: (count: number) => void = (count: number): void => {
   };
+  /** #147：方向微调步进器——按 vp 步长挪动当前选中控件/方向盘/摇杆/视角，并 touch */
+  onNudge: (dx: number, dy: number) => void = (dx: number, dy: number): void => {
+  };
 }
 
 /**
@@ -212,6 +215,8 @@ export class EditorConfigPanelParams {
   supportsMouseProtect: boolean = true;
   /** 专业模式：技术词（0x2100 等）只在专业模式显示，默认玩家语言 */
   developerMode: boolean = false;
+  /** #147：是否有可微调的选中目标（普通按键 / 方向盘 / 摇杆 / 视角） */
+  canNudge: boolean = false;
 }
 
 /**
@@ -390,6 +395,46 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
         .lineHeight(20)
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 8 })
+      // #147：像素微调步进器——拖拽图标易遮挡精确对位，补一个轻量方向键做 1vp 级别的微调。
+      // 对当前选中目标生效（普通按键 / 方向盘 / 摇杆 / 视角），没有可微调目标时不渲染。
+      // 四个方向键单排等宽排布，每个都保持 44vp 触控热区（仓库规范：触控最小 44vp），
+      // 不采用十字/田字布局（那样上下两个格子高度会被压到 44vp 以下）。
+      if (params.canNudge) {
+        Row({ space: 6 }) {
+          Text('微调：').fontSize(11).fontColor($r('app.color.editor_text_soft'))
+          Blank()
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
+          }
+          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
+          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .accessibilityText('向左微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick(() => { params.host.onNudge(-1, 0); })
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
+          }
+          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
+          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .accessibilityText('向上微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick(() => { params.host.onNudge(0, -1); })
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
+          }
+          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
+          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .accessibilityText('向下微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick(() => { params.host.onNudge(0, 1); })
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.arrow_right')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
+          }
+          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
+          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
+          .accessibilityText('向右微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick(() => { params.host.onNudge(1, 0); })
+        }
+        .width('100%')
+        .padding({ left: 8, right: 8, bottom: 6 })
+      }
       // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
       Scroll() {
         Column({ space: 8 }) {
@@ -626,6 +671,14 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
           // 原版面板里的抬起延迟滑杆（downupDelay）不显示：该容器在 Utman 面板中从未被设为可见，
           // 逍遥模式编码器也不写该字段（复核确认，此前注释只说对了一半）。
           else if (params.currentType === XyOp.TYPE_DOUBLE_POINT) {
+            // #147：简明图示说明——新建的蓝色「松」点已与母键（红色按下点）自动错开一段距离，
+            // 画布上用细虚线标出两者的归属关系（选中本键时虚线高亮）；拖动蓝点可改松开位置，
+            // 拖到工具栏删除区可摘掉松开点（恢复为普通点击）。
+            Text('红色为按下点（本键），蓝色「松」为松开点：两点已自动错开，用虚线连接；' +
+              '分别拖动可调整，拖蓝点到删除区可改回普通点击。')
+              .fontSize(10)
+              .fontColor($r('app.color.editor_text_soft'))
+              .width('100%')
             // 该面板同样含防失灵区（DoubleClickUtman.java:108-111：a.b() 为假即显示，K3 可见），
             // 但「上/下车专用」被隐藏（:114）、说明文字被隐藏（:115）
             Text('防止【吃鸡类游戏】视觉失灵：').fontSize(12).fontColor(Color.White).width('100%')
@@ -653,6 +706,10 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               }})
             }
             .width('100%')
+            // #147：面板补齐标题——原来裸露开关，容易让玩家以为这组开关和上面的分身数量是一体的。
+            // DivideUtman 同样有防失灵三态（与 TYPE_NORMAL/TYPE_DOUBLE_POINT 同款 a.b() 判断），
+            // 之前漏写了标题说明，这里补齐与其它面板一致的措辞。
+            Text('防止【吃鸡类游戏】视觉失灵：').fontSize(12).fontColor(Color.White).width('100%')
             Row({ space: 8 }) {
               SegBtn({ label: '关闭', on: params.upmouse === 0, onTap: (): void => {
                 params.host.onUpmouse(0);

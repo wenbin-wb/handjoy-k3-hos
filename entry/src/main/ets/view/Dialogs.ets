@@ -162,6 +162,98 @@ export struct GameNameDialog {
 }
 
 /**
+ * 「我的配置」重命名 / 复制为新配置 共用的文本输入弹窗（#146）：
+ * 两种用途只是标题与 onSave 语义不同（覆盖式改名 vs 另存一份），输入校验与布局完全一致，
+ * 收归一个组件避免在 PresetPage 里复制样板（仓库规范：公共控件沉淀到 view/）。
+ * 校验交给调用方（`EditStore.nameError` / 是否与现有存档重名），这里只负责展示 errorText。
+ */
+@CustomDialog
+export struct RenameMappingDialog {
+  controller?: CustomDialogController;
+  /** 弹窗标题，如「重命名配置」「复制为新配置」 */
+  title: string = '';
+  /** 输入框下方的说明文案（可为空） */
+  hint: string = '';
+  @Prop name: string = '';
+  /** 外部（调用方）校验失败的原因；为空表示合法。每次改动输入会被清空，由调用方在 onSave 里重新校验 */
+  @State errorText: string = '';
+  /** 确定按钮文案，默认「保存」 */
+  confirmLabel: string = '保存';
+  onSave: (name: string) => void = (): void => {
+  };
+  /** 外部校验钩子：返回非空字符串即错误原因，不关闭弹窗 */
+  validate: (name: string) => string = (): string => '';
+
+  build() {
+    Column({ space: 14 }) {
+      Text(this.title)
+        .fontSize($r('app.float.font_section'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+      TextInput({ text: this.name, placeholder: '输入配置名称' })
+        .width('100%')
+        .height($r('app.float.touch_min'))
+        .fontSize($r('app.float.font_body'))
+        .backgroundColor($r('app.color.bg_card_alt'))
+        .borderRadius($r('app.float.radius_button'))
+        .onChange((v: string) => {
+          this.name = v;
+          this.errorText = '';
+        })
+      if (this.errorText.length > 0) {
+        Text(this.errorText)
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.danger'))
+          .width('100%')
+      }
+      if (this.hint.length > 0) {
+        Text(this.hint)
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(18)
+      }
+      Row({ space: 12 }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .fontSize($r('app.float.font_body'))
+          .borderRadius($r('app.float.radius_button'))
+          .backgroundColor($r('app.color.btn_secondary_bg'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button(this.confirmLabel)
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .fontSize($r('app.float.font_body'))
+          .borderRadius($r('app.float.radius_button'))
+          .backgroundColor($r('app.color.brand'))
+          .fontColor($r('app.color.text_on_brand'))
+          .onClick(() => {
+            const trimmed: string = this.name.trim();
+            const err: string = this.validate(trimmed);
+            if (err.length > 0) {
+              this.errorText = err;
+              return;
+            }
+            this.errorText = '';
+            this.onSave(trimmed);
+            this.controller?.close();
+          })
+      }
+      .width('100%')
+    }
+    .width('86%')
+    .padding(24)
+    .borderRadius($r('app.float.radius_card'))
+    .backgroundColor($r('app.color.bg_card'))
+  }
+}
+
+/**
  * 「保存到键盘成功」引导弹窗（#4 / #16）：
  * 对应安卓 DragViewContainer.java:624-640 的 SimpleDialogFragment（标题 + 原版说明 + 关闭 + checkbox「不再提醒」），
  * 并补充两处鸿蒙侧引导：
