@@ -490,8 +490,15 @@ function buildDeviceToKey(): Map<number, number> {
     c === 200 || c === 201 || c === 204;
   const put = (internal: number): void => {
     const dev: number | undefined = fwd.get(internal);
-    if (dev !== undefined && !rev.has(dev)) {
-      rev.set(dev, internal);
+    if (dev === undefined) {
+      return;
+    }
+    // #153：正向表 add(176,-115)/add(177,-116) 是有符号值；写入走 XyByteWriter.u8 的 `v & 0xFF`
+    // （-115→141, -116→140），解码 rd.u8() 读到的也是无符号 141/140。反查表必须用同一 `& 0xFF`
+    // 口径建 key，否则 rev 里存的是 -115/-116，141/140 永远查不到（H1/H2 解码丢键）。
+    const key: number = dev & 0xFF;
+    if (!rev.has(key)) {
+      rev.set(key, internal);
     }
   };
   // 1) 键盘优先：排除手柄/鼠标保留码段；其余内部码（含 95..126、224..231、130+）都算键盘
@@ -588,7 +595,8 @@ export class XiaoyaoCodec {
   static readonly USB_TAIL_BYTES: Array<number> = [240, 0];
 
   /**
-   * 上一次 `encode` 是否发生缓冲截断（对应 Java 侧「静默丢弃」或「抛异常」的场景）。
+   * 上一次 `encode` 是否发生缓冲截断（对应 Java 侧「静默丢弃」或「抛异常」的场景），
+   * 或 #166 记录数 `records>255` 的包头字节回绕。
    * 原版不会返回这个信息，加它是为了让 UI 能提示「配置过大」，不改变字节结果。
    */
   static lastEncodeTruncated: boolean = false;
@@ -707,7 +715,10 @@ export class XiaoyaoCodec {
    * - 按 `abw.e():105-114` 用 `keys` 推导 `cfg.support` 并覆盖（见 `deriveSupport`）。
    * - 指令流超过 259 字节（整包 300 − 41 固定前缀）或任一 `aej.a(byte[])` 越界时**抛 Error**，
    *   同时置 `lastEncodeTruncated=true`；不会返回截断/自相矛盾的包（Java 在该处抛 AIOOBE）。
-   * - 正常返回时 `lastEncodeTruncated=false`。
+   * - #166：记录数 `records>255` 时包头字节按 `v & 0xFF` 回绕（与 Java `aej.a(int)` 同语义，
+   *   不改变返回的字节内容），但会正常返回（不抛错）并置 `lastEncodeTruncated=true`，供上层识别
+   *   「包头记录数字段已回绕、与实际记录条数不符」。
+   * - 其余情况正常返回时 `lastEncodeTruncated=false`。
    * @param cfg 映射配置
    * @param screenMin 屏幕短边像素（`BaseBean.setScreenSize` 里的 min(W,H)，`BaseBean.java:12-18`）
    * @param limits 按设备能力的上限（#96：BLE 300B/5 槽，USB D4 500B/10 槽，K6/K7 1000B）；
@@ -819,10 +830,11 @@ export class XiaoyaoCodec {
       ins.u8(XiaoyaoCodec.USB_TAIL_BYTES[1]);
     }
     // yv.java:99-102
-    out.u8(records);
+    out.u8(records); // #166：records>255 时 `v & 0xFF` 回绕（与 Java aej.a(int) 同语义，不在此处改字节）；
+    // 回绕场景下流/包头仍自洽但记录数语义已丢失，借既有 lastEncodeTruncated 通道让上层可见（见下）。
     out.u16(ins.length);
     out.raw(ins.slice());
-    XiaoyaoCodec.lastEncodeTruncated = out.truncated || ins.truncated;
+    XiaoyaoCodec.lastEncodeTruncated = out.truncated || ins.truncated || records > 255;
     return out.slice();
   }
 
@@ -1826,10 +1838,12 @@ export class XiaoyaoCodec {
     const mode: number = rd.peek(3);
     if (mode === K.KMC_LIFT_WIN) {
       // #101：新基准不再写 per-key switchKey 鼠标前缀；[129][1][key][132] 是全局 supportFireSwitch 尾
+      // #152：这是鼠标形态尾（由 zc.java:534-538 `this.e.b(k)` 为真时才走此形态），必须用
+      // mouseButtonKey 反查（与 :1840 的 repeatSwitch 鼠标尾同一口径），不能用键盘优先表 keyFromDevice。
       rd.skip(2);
       const devByte: number = rd.u8();
       rd.skip(1);
-      cfg.supportFireSwitch = XiaoyaoCodec.keyFromDevice(devByte);
+      cfg.supportFireSwitch = XiaoyaoCodec.mouseButtonKey(devByte);
       return;
     }
     if (mode === K.KMC_LEFT_ALT) {

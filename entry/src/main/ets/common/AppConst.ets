@@ -65,6 +65,15 @@ export class StoreKey {
   static readonly SHOW_SAVE_GUIDE: string = 'key_show_save_guide';
   /** 首次连接 3 步引导「不再提示」（EntryAbility 启动时先绑定 PersistentStorage，避免被 @StorageLink 默认值覆盖） */
   static readonly HOME_GUIDE_DISMISSED: string = 'homeGuideDismissed';
+  /**
+   * #160：旧版只有一个 HOME_GUIDE_DISMISSED，BLE/USB 文案完全不同（#146 分叉）却共用「不再提示」，
+   * 先点掉 BLE 引导会连带永久隐藏 USB 引导（反之亦然）。拆成两个独立 key；
+   * HOME_GUIDE_DISMISSED 继续绑定持久化只作旧值迁移源，不再直接驱动显示逻辑。
+   */
+  static readonly HOME_GUIDE_DISMISSED_BLE: string = 'homeGuideDismissed_ble';
+  static readonly HOME_GUIDE_DISMISSED_USB: string = 'homeGuideDismissed_usb';
+  /** #160：旧 key → 两个新 key 的一次性迁移完成标记；避免往后每次启动都用旧值覆盖用户之后分别做出的新选择 */
+  static readonly HOME_GUIDE_MIGRATED_V2: string = 'homeGuideMigratedV2';
   /** 编辑器首次对齐引导「不再提示」（同上，必须在任何页面构造前持久化） */
   static readonly EDITOR_GUIDE_DISMISSED: string = 'editorGuideDismissed';
   /**

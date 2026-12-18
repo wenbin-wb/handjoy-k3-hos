@@ -31,8 +31,13 @@ import { AboutPage } from './AboutPage';
 import { HelpPage } from './HelpPage';
 import { KeepAlive } from '../service/KeepAlive';
 
-/** #86：首次连接 3 步引导的「不再提示」标记（启动时已由 EntryAbility 绑定持久化） */
-const HOME_GUIDE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED;
+/**
+ * #160：首次连接 3 步引导的「不再提示」标记按连接方式拆成两个 key（BLE/USB 文案完全不同，见
+ * `firstConnectGuide`），启动时已由 EntryAbility 绑定持久化并完成旧 key 一次性迁移。
+ */
+function homeGuideKeyFor(kind: LinkKind): string {
+  return kind === LinkKind.USB ? StoreKey.HOME_GUIDE_DISMISSED_USB : StoreKey.HOME_GUIDE_DISMISSED_BLE;
+}
 const FALLBACK_PLAN_NAME: string = '配置 1（常用 / 自动）';
 
 @Entry
@@ -65,6 +70,8 @@ struct Index {
   /** #86：首次连接 3 步引导（可关闭，不挡主操作） */
   @State guideVisible: boolean = false;
   @State guideDismissed: boolean = false;
+  /** #160：guideDismissed 当前对应的连接方式；kind 变化（如首页「切换设备」BLE↔USB）时据此重新按新 kind 的 key 读取 */
+  private guideKind: LinkKind = LinkKind.NONE;
   /** #83：固定 header 的左右避让内缩（滚动区由 PageContainer 自己处理） */
   @State headerInsetLeft: number = 0;
   @State headerInsetRight: number = 0;
@@ -89,14 +96,11 @@ struct Index {
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
     // #94：当前生效方案已按设备维度存 SettingsStore；AppStorage 的 last_applied_preset 仅作写入信号。
-    // 引导标记的持久化已在 EntryAbility.onCreate 完成，这里只读取。
-    const guideSeen: boolean | undefined = AppStorage.get<boolean>(HOME_GUIDE_KEY);
-    if (guideSeen === undefined) {
-      AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
-      this.guideDismissed = false;
-    } else {
-      this.guideDismissed = guideSeen;
-    }
+    // 引导标记的持久化已在 EntryAbility.onCreate 完成（含旧 key 迁移），这里只读取。
+    // #160：尚未连接设备（hubSnap.kind=NONE）时按 BLE key 兜底初始化；真正展示的引导内容
+    // 在 syncGuide() 里按连接成功后的实际 kind 重新读取对应 key，兜底值不影响最终显示。
+    this.guideKind = this.hubSnap.kind;
+    this.guideDismissed = this.loadGuideDismissed(this.guideKind);
     this.hub.init();
     this.lastDevMode = SettingsStore.getDeveloperMode();
     this.hubListener.onState = (s: ActiveDeviceSnapshot): void => {
@@ -472,21 +476,42 @@ struct Index {
    * #86：连上外设后首次展示 3 步上手引导；断开后收起（已点「不再提示」则不再显示）。
    * #146：USB 幽眼玩家此前看不到任何新手引导（旧条件只认 `isBle()`）——改为蓝牙/USB 都展示，
    * 具体文案按连接方式分支（见 `firstConnectGuide`）。
+   * #160：BLE/USB 各自一个「不再提示」key——当前连接方式变化时（如设备切换面板 BLE↔USB）
+   * 重新按新 kind 读取对应 key，不再把其中一种的「不再提示」误用到另一种上。
    */
   private syncGuide(): void {
     if (!this.hubSnap.connected) {
       this.guideVisible = false;
       return;
     }
+    if (this.guideKind !== this.hubSnap.kind) {
+      this.guideKind = this.hubSnap.kind;
+      this.guideDismissed = this.loadGuideDismissed(this.guideKind);
+      // #160（复核 N1）：切到另一种连接方式时，按其「不再提示」状态同步收起/显示引导
+      // （此前只会在 false 时置 true，切到 already-dismissed 的 kind 时旧引导条不会消失）。
+      this.guideVisible = !this.guideDismissed;
+    }
     if (!this.guideDismissed) {
       this.guideVisible = true;
     }
   }
 
+  /** #160：读取「当前连接方式」对应的引导「不再提示」持久值；未持久化过（理论上不会，EntryAbility 已绑定）则按 false 兜底 */
+  private loadGuideDismissed(kind: LinkKind): boolean {
+    const key: string = homeGuideKeyFor(kind);
+    const seen: boolean | undefined = AppStorage.get<boolean>(key);
+    if (seen === undefined) {
+      AppStorage.setOrCreate<boolean>(key, false);
+      return false;
+    }
+    return seen;
+  }
+
   private dismissGuide(): void {
     this.guideDismissed = true;
     this.guideVisible = false;
-    AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, true);
+    this.guideKind = this.hubSnap.kind;
+    AppStorage.setOrCreate<boolean>(homeGuideKeyFor(this.hubSnap.kind), true);
   }
 
   /**
@@ -534,11 +559,13 @@ struct Index {
       this.usbSnap = new YouyanSnapshot();
       this.deviceSwitcherVisible = false;
     }
-    // #86 重置：SettingsPage.doReset 会把 homeGuideDismissed 清回 false；这里重新读一次，
-    // 让本进程内（不重启 App）也能重新出现首次连接引导。
-    const guideSeen: boolean | undefined = AppStorage.get<boolean>(HOME_GUIDE_KEY);
+    // #86/#160 重置：SettingsPage.doReset 现已同时清两个新 key（HOME_GUIDE_DISMISSED_BLE/USB）
+    // 与旧 key；这里按当前连接方式的 key 重新读一次，保证本进程内重置后的状态同步。
+    const guideKey: string = homeGuideKeyFor(this.hubSnap.kind);
+    const guideSeen: boolean | undefined = AppStorage.get<boolean>(guideKey);
     if (guideSeen !== undefined && guideSeen !== this.guideDismissed) {
       this.guideDismissed = guideSeen;
+      this.guideKind = this.hubSnap.kind;
       this.syncGuide();
     }
   }

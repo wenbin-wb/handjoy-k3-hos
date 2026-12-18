@@ -558,6 +558,24 @@ export function runCatalogSelfTest(): Array<PresetTestItem> {
     CatalogFixture.PRESET_JSON.replace(/"keys":\[.*\]\}$/, '"keys":[]}'), ['pubgm', 'cf']);
   equalCheck(items, '#84 预置载荷校验：keys 为空 → 拒绝', 'ok=false',
     `ok=${pEmpty.ok}, err=${pEmpty.error}`, !pEmpty.ok && pEmpty.error.indexOf('keys 为空') >= 0);
+  // #156：type24/26/27（#103 新基准新增）不应再被 KEY_TYPES_ALLOWED 拒绝
+  const pType24 = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"keyCode":25,"type":1', '"keyCode":25,"type":24'), ['pubgm', 'cf']);
+  equalCheck(items, '#156 预置载荷校验：type24 → 不再报「未收录」', 'ok=true',
+    `ok=${pType24.ok}, err=${pType24.error}`, pType24.ok);
+  const pType26 = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"keyCode":25,"type":1', '"keyCode":25,"type":26'), ['pubgm', 'cf']);
+  equalCheck(items, '#156 预置载荷校验：type26 → 不再报「未收录」', 'ok=true',
+    `ok=${pType26.ok}, err=${pType26.error}`, pType26.ok);
+  const pType27 = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"keyCode":25,"type":1', '"keyCode":25,"type":27'), ['pubgm', 'cf']);
+  equalCheck(items, '#156 预置载荷校验：type27 → 不再报「未收录」', 'ok=true',
+    `ok=${pType27.ok}, err=${pType27.error}`, pType27.ok);
+  const pType25Still = CatalogModel.validatePreset('pubgm',
+    CatalogFixture.PRESET_JSON.replace('"keyCode":25,"type":1', '"keyCode":25,"type":25'), ['pubgm', 'cf']);
+  equalCheck(items, '#156 回归：真正未收录的 type25 仍被拒绝', 'ok=false',
+    `ok=${pType25Still.ok}, err=${pType25Still.error}`,
+    !pType25Still.ok && pType25Still.error.indexOf('type') >= 0);
 
   const idxOk: CatalogPresetIndexResult = CatalogModel.parsePresetIndex(CatalogFixture.PRESET_INDEX_JSON);
   equalCheck(items, '#84 presets/index.json 解析（3 条）', 'ok=true, n=3',

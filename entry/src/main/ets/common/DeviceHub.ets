@@ -10,6 +10,7 @@
  *
  * 本文件不 import 任何 UI；可被单测（DeviceHubSelfTest）直接调用。
  */
+import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener, InputRow } from '../ble/HjSession';
 import { YouyanSession, YouyanSnapshot, YouyanListener } from '../ble/YouyanSession';
 import { HjProtoGen, HjScanItem } from '../ble/HjBleCentral';
@@ -302,6 +303,21 @@ class MacroWriteOutcome {
   written: number = 0;
 }
 
+/**
+ * #158：reconcileConfigModeCore 的依赖注入载体（与 HjListener/YouyanListener 同样用「默认空实现字段
+ * + 外部整体赋值」而非匿名对象字面量传参，和本文件既有风格一致）。字段对应竞态修复的三个关键点：
+ * - restoreOldHid：旧设备 HID/ReportMode(0) 恢复（耗时 I/O，竞态窗口所在）；
+ * - configModeRequired：每次调用都读「当前最新」持有状态，不是调用时刻的快照；
+ * - enqueueApply：收尾统一走 enqueueConfigMode() 串行队列，而不是直接 applyConfigMode(true)。
+ */
+export class ConfigModeReconcileDeps {
+  configModeRequired: () => boolean = (): boolean => false;
+  restoreOldHid: () => Promise<void> = async (): Promise<void> => {
+  };
+  appInBackground: () => boolean = (): boolean => false;
+  enqueueApply: () => Promise<boolean> = async (): Promise<boolean> => true;
+}
+
 export class DeviceHub {
   private static instance: DeviceHub | undefined = undefined;
 
@@ -459,41 +475,86 @@ export class DeviceHub {
     }
     this.emitState();
     // active 因断连/重连自动变化时也要重新协调 CONFIG/ReportMode（编辑/测试中不能留在 HID）。
-    this.reconcileConfigModeAfterSwitch(prevKind);
+    this.reconcileConfigModeAfterSwitch(prevKind).catch((e: BusinessError): void => {
+      AppLog.warn('hub', 'BLE 状态变化后的配置模式协调失败', e);
+    });
   }
 
   private onUsbState(s: YouyanSnapshot): void {
     const was: boolean = this.usbSnap.connected;
     const prevKind: LinkKind = this.current.kind;
     this.usbSnap = s;
-    if (!was && s.connected && !this.configModeRequired) {
+    // #159：与 BLE 对称（onBleState 的 s.manualConnect 门禁）——只有用户主动 connect（首页/
+    // DevicePage 点「连接 USB」，YouyanSession.connect 默认 manual=true）才更新偏好；
+    // refreshAccessory() 内部因 identityChanged 的自动重开（manual=false）不得把用户正在用的
+    // BLE 当前设备抢成 USB。
+    if (!was && s.connected && !this.configModeRequired && s.manualConnect) {
       this.preferred = LinkKind.USB;
       AppLog.info('hub', '当前设备切换为 USB 幽眼');
     }
     this.emitState();
-    this.reconcileConfigModeAfterSwitch(prevKind);
+    this.reconcileConfigModeAfterSwitch(prevKind).catch((e: BusinessError): void => {
+      AppLog.warn('hub', 'USB 状态变化后的配置模式协调失败', e);
+    });
   }
 
   /**
    * active 变化后（手动切换 / 断连回退）的配置模式交接：
    * 旧设备还连着就恢复 HID/ReportMode(0)，新 active（若在编辑/测试中）重新下发 CONFIG/ReportMode(1)。
+   *
+   * #158：旧实现在 await 旧设备 HID 恢复后，不复检直接 `applyConfigMode(true)`，且完全绕开
+   * acquire/releaseConfigMode 共用的 `configModeChain` 串行队列——release 若在这两个 await 期间
+   * 把 configModeRequired 收敛成 false，这里仍会迟到地把新 active 重新打回 CONFIG。
+   * 修法两者兼具：① await 后复检最新 configModeRequired 才决定要不要继续；
+   * ② 收尾改走 `enqueueConfigMode()`，与 acquire/release 同一队列串行，执行时才读最新持有状态。
+   * 竞态核心逻辑抽成 `reconcileConfigModeCore`（纯回调，无真实 BLE/USB 依赖），供自检用可控
+   * Promise 复现 #158 的证据时序（DeviceHubSelfTest）。
    */
   private async reconcileConfigModeAfterSwitch(prev: LinkKind): Promise<void> {
     if (!this.configModeRequired || prev === this.current.kind) {
       return;
     }
     this.syncConfigModeRequired();
-    if (prev === LinkKind.BLE && this.bleSnap.connected) {
-      await this.hj.setConnectType(HjConnectType.HID, false);
-    } else if (prev === LinkKind.USB && this.usbSnap.connected) {
-      await this.usb.writeReportMode(0);
+    const deps: ConfigModeReconcileDeps = new ConfigModeReconcileDeps();
+    deps.configModeRequired = (): boolean => this.configModeRequired;
+    deps.restoreOldHid = async (): Promise<void> => {
+      if (prev === LinkKind.BLE && this.bleSnap.connected) {
+        await this.hj.setConnectType(HjConnectType.HID, false);
+      } else if (prev === LinkKind.USB && this.usbSnap.connected) {
+        await this.usb.writeReportMode(0);
+      }
+    };
+    deps.appInBackground = (): boolean => this.appInBackground;
+    deps.enqueueApply = (): Promise<boolean> => this.enqueueConfigMode();
+    await DeviceHub.reconcileConfigModeCore(deps);
+  }
+
+  /**
+   * #158：reconcileConfigModeAfterSwitch 的纯逻辑核心，依赖通过 `ConfigModeReconcileDeps` 注入
+   * （无需真实 HjSession/YouyanSession，也无需访问 DeviceHub 私有字段）。
+   * 时序：await 旧设备恢复 → 复检 configModeRequired（旧实现在此处缺失，#158 的根因）→
+   * 后台门禁（#110）→ 入队下发。任意一步 configModeRequired() 已经是 false 就提前返回，
+   * 不会把迟到的 reconcile 应用到已经不再需要配置模式的 active 设备上。
+   */
+  static async reconcileConfigModeCore(deps: ConfigModeReconcileDeps): Promise<void> {
+    if (!deps.configModeRequired()) {
+      return;
+    }
+    await deps.restoreOldHid();
+    // #158：上面的 await 期间 acquireConfigMode/releaseConfigMode 可能已经把 configModeRequired
+    // 收敛为 false（它们走 configModeChain，不等这里）——复检一次最新值，过期的「仍需配置模式」
+    // 判断不能再无条件往下走。
+    if (!deps.configModeRequired()) {
+      return;
     }
     // #110：后台不向新连接/重连设备下发 CONFIG（切回游戏后键鼠无响应）；回前台由
     // onAppForeground / HjSession.onAppForeground 按 configModeRequired 补 CONFIG。
-    if (this.appInBackground) {
+    if (deps.appInBackground()) {
       return;
     }
-    await this.applyConfigMode(true);
+    // #158：不再直接 `applyConfigMode(true)`——统一走 enqueueConfigMode()，与 acquire/release
+    // 共用同一串行队列；执行时才读最新持有状态，迟到的 release 不会被这里覆盖回 CONFIG。
+    await deps.enqueueApply();
   }
 
   private onBleEvent(ev: HjInputEvent): void {

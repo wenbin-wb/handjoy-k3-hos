@@ -85,7 +85,7 @@ export struct EditorToolbar {
   @Prop hasMouse: boolean = false;
   /** #95：窄横屏时由父页自适应缩窄透明度滑杆宽度（默认 64，最小 24） */
   @Prop bgSliderWidth: number = 64;
-  /** #147：撤销/重做栈是否非空——为空时按钮置灰但仍可点（点击只提示「没有可撤销的操作」） */
+  /** #147/#154：撤销/重做栈是否非空——为空时按钮置灰并 `.enabled(false)` 真正不可点 */
   @Prop canUndo: boolean = false;
   @Prop canRedo: boolean = false;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
@@ -197,6 +197,7 @@ export struct EditorToolbar {
       ])
 
       // #147：轻量撤销/重做——只记录「拖动结束」与「增删控件」两类操作，不做到像素级每次拖动都入栈。
+      // #154b：空栈时真正禁用（.enabled），不再只变灰仍可点；#164：补 focusable/tabIndex 支持 Tab/无障碍遍历。
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.arrow_counterclockwise'))
           .fontSize(17)
@@ -206,6 +207,9 @@ export struct EditorToolbar {
       .height($r('app.float.touch_sm'))
       .backgroundColor($r('app.color.editor_button_bg'))
       .borderRadius(9)
+      .enabled(this.canUndo)
+      .focusable(true)
+      .tabIndex(0)
       .accessibilityText('撤销上一步拖动或增删操作')
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => {
@@ -220,6 +224,9 @@ export struct EditorToolbar {
       .height($r('app.float.touch_sm'))
       .backgroundColor($r('app.color.editor_button_bg'))
       .borderRadius(9)
+      .enabled(this.canRedo)
+      .focusable(true)
+      .tabIndex(0)
       .accessibilityText('重做上一步被撤销的操作')
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => {

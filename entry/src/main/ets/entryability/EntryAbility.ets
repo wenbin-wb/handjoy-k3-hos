@@ -21,8 +21,22 @@ export default class EntryAbility extends UIAbility {
     // 引导标记必须在页面（尤其 EditorPage 的 @StorageLink）构造前从持久层灌入 AppStorage；
     // 否则 @StorageLink 先写入默认 false，随后 persistProp 会用内存值覆盖持久值，导致“不再提示”跨重启失效。
     try {
+      // #160：HOME_GUIDE_DISMISSED 保留绑定只作迁移源（不再被 Index/SettingsPage 的显示逻辑直接读）；
+      // BLE/USB 分别用各自的 key，迁移标记保证旧值只单向灌入一次，之后两边各自独立。
       PersistentStorage.persistProp<boolean>(StoreKey.HOME_GUIDE_DISMISSED, false);
+      PersistentStorage.persistProp<boolean>(StoreKey.HOME_GUIDE_DISMISSED_BLE, false);
+      PersistentStorage.persistProp<boolean>(StoreKey.HOME_GUIDE_DISMISSED_USB, false);
+      PersistentStorage.persistProp<boolean>(StoreKey.HOME_GUIDE_MIGRATED_V2, false);
       PersistentStorage.persistProp<boolean>(StoreKey.EDITOR_GUIDE_DISMISSED, false);
+      const migrated: boolean | undefined = AppStorage.get<boolean>(StoreKey.HOME_GUIDE_MIGRATED_V2);
+      if (migrated !== true) {
+        const legacy: boolean | undefined = AppStorage.get<boolean>(StoreKey.HOME_GUIDE_DISMISSED);
+        if (legacy === true) {
+          AppStorage.setOrCreate<boolean>(StoreKey.HOME_GUIDE_DISMISSED_BLE, true);
+          AppStorage.setOrCreate<boolean>(StoreKey.HOME_GUIDE_DISMISSED_USB, true);
+        }
+        AppStorage.setOrCreate<boolean>(StoreKey.HOME_GUIDE_MIGRATED_V2, true);
+      }
     } catch (e) {
       AppLog.warn('ui', '初始化引导状态持久化失败', e);
     }

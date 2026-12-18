@@ -682,6 +682,12 @@ export struct PresetPage {
     if (this.blockWhileApplying()) {
       return;
     }
+    // #167：极快连点「重命名」（或在「重命名」/「复制为新配置」之间连点）会各自 new 一个 controller
+    // 并立即 open，叠出两层弹窗。两者共用 this.renameDialog 字段，open 前先关掉上一个遗留的 controller
+    // 再创建新的；对已关闭的 controller 调用 close() 是安全的空操作，不会报错。
+    if (this.renameDialog !== undefined) {
+      this.renameDialog.close();
+    }
     const oldName: string = meta.name;
     this.renameDialog = new CustomDialogController({
       builder: RenameMappingDialog({
@@ -740,6 +746,8 @@ export struct PresetPage {
         `已保存为「${newName}」，但旧配置「${oldName}」未删除，请手动删除旧的那份`, AppConst.TOAST_LONG_MS);
       return;
     }
+    // #157：同步指向旧文件名的设备本地副本指针（legacy 与各游戏槽位），否则「微调当前键位」仍指向已改名的旧档
+    SettingsStore.renameDeviceMirrorPointers(oldName, newName);
     this.savedDetailVisible = false;
     this.loadSaved();
     this.applyFilter();
@@ -750,6 +758,10 @@ export struct PresetPage {
   private openDuplicateDialog(meta: EditedMappingMeta): void {
     if (this.blockWhileApplying()) {
       return;
+    }
+    // #167：同一只早退 + 先关旧弹窗的防抖逻辑，见 openRenameDialog 顶部注释。
+    if (this.renameDialog !== undefined) {
+      this.renameDialog.close();
     }
     const oldName: string = meta.name;
     const suggested: string = this.uniqueSavedName(`${oldName} · 副本`);
@@ -845,6 +857,8 @@ export struct PresetPage {
       this.applyFilter();
       return;
     }
+    // #157：删掉本地档后清掉指向它的设备本地副本指针，避免「微调当前键位」加载失败
+    SettingsStore.clearDeviceMirrorPointers(name);
     this.savedDetailVisible = false;
     this.loadSaved();
     this.applyFilter();
@@ -993,36 +1007,82 @@ export struct PresetPage {
     return parts.join(' · ');
   }
 
-  /** #146：屏幕比例匹配度档位（0=方案未标比例，1=匹配，2=不匹配）。 */
+  /**
+   * #146/#161：屏幕比例匹配度档位（0=方案未标比例，1=匹配，2=轻微偏差，3=明显不匹配）。
+   * #161：原先用字符串全等比较 presetRatio === currentRatio()，但 catalog 预置的 ratio 只有
+   * 16:9/18:9（见 catalog/README.md），XyPresetBridge.ratioOfScreen 却可能返回 19.5:9（全面屏手机），
+   * 字符串永远对不上 → 19.5:9 手机恒显示「不匹配」告警，弱化了差异化信号。
+   * 改为按长宽比数值差分级：数值差 ≤5% 视为匹配，≤10% 视为轻微偏差（可微调），否则明显不匹配。
+   */
   private static readonly RATIO_LEVEL_UNKNOWN: number = 0;
   private static readonly RATIO_LEVEL_MATCH: number = 1;
-  private static readonly RATIO_LEVEL_MISMATCH: number = 2;
+  private static readonly RATIO_LEVEL_SLIGHT: number = 2;
+  private static readonly RATIO_LEVEL_MISMATCH: number = 3;
+  private static readonly RATIO_MATCH_TOLERANCE: number = 0.05;
+  private static readonly RATIO_SLIGHT_TOLERANCE: number = 0.10;
+
+  /**
+   * "W:H" → 数值长宽比（长边/短边，如 "19.5:9" → 2.1666...）。
+   * 解析失败（非法分段数、非数字、分母为 0）一律返回 null，调用方按「方案未标比例」处理，不抛异常。
+   */
+  private static ratioStringToValue(ratio: string): number | null {
+    const parts: Array<string> = ratio.split(':');
+    if (parts.length !== 2) {
+      return null;
+    }
+    const w: number = Number(parts[0]);
+    const h: number = Number(parts[1]);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return null;
+    }
+    const longSide: number = w >= h ? w : h;
+    const shortSide: number = w >= h ? h : w;
+    return longSide / shortSide;
+  }
 
   private ratioMatchLevel(): number {
     const presetRatio: string = this.detailRatio.trim();
     if (presetRatio.length === 0) {
       return PresetPage.RATIO_LEVEL_UNKNOWN;
     }
-    return presetRatio === this.currentRatio()
-      ? PresetPage.RATIO_LEVEL_MATCH : PresetPage.RATIO_LEVEL_MISMATCH;
+    const presetVal: number | null = PresetPage.ratioStringToValue(presetRatio);
+    const curVal: number | null = PresetPage.ratioStringToValue(this.currentRatio());
+    if (presetVal === null || curVal === null || curVal === 0) {
+      // 解析失败：不误导用户说「匹配」或「不匹配」，按「方案未标比例」的稳健态处理
+      return PresetPage.RATIO_LEVEL_UNKNOWN;
+    }
+    const diffRatio: number = Math.abs(presetVal - curVal) / curVal;
+    if (diffRatio <= PresetPage.RATIO_MATCH_TOLERANCE) {
+      return PresetPage.RATIO_LEVEL_MATCH;
+    }
+    if (diffRatio <= PresetPage.RATIO_SLIGHT_TOLERANCE) {
+      return PresetPage.RATIO_LEVEL_SLIGHT;
+    }
+    return PresetPage.RATIO_LEVEL_MISMATCH;
   }
 
   /**
-   * #146：官方预置的屏幕比例匹配度提示。
+   * #146/#161：官方预置的屏幕比例匹配度提示。
    * 当前手机比例来自 display.getDefaultDisplaySync() → XyPresetBridge.ratioOfScreen（与写入时选行同口径：
    * 16:9 / 18:9 / 19.5:9 三档，折叠屏展开后的宽屏也归到最接近的档位）。只提示不阻断，需微调时引导进编辑器。
+   * 文案按「大致/建议检查」措辞，不使用「精确匹配」等准确率不实的绝对话术。
    */
   private ratioMatchHint(): string {
     const level: number = this.ratioMatchLevel();
     const cur: string = this.currentRatio();
+    const presetRatio: string = this.detailRatio.trim();
     if (level === PresetPage.RATIO_LEVEL_UNKNOWN) {
       return `当前屏幕比例约 ${cur}。该方案未标注制作比例，写入后如按键位置有偏差，请进「复制并微调」调整。`;
     }
     if (level === PresetPage.RATIO_LEVEL_MATCH) {
-      return `屏幕比例匹配：该方案按 ${this.detailRatio.trim()} 制作，与当前手机屏幕比例一致，可按原位置使用。`;
+      return `屏幕比例大致相符：该方案按 ${presetRatio} 制作，与当前手机屏幕比例（约 ${cur}）接近，可按原位置使用。`;
     }
-    return `屏幕比例不匹配：该方案按 ${this.detailRatio.trim()} 制作，当前手机屏幕约 ${cur}。` +
-      '直接写入可能按键位置偏移，建议写入后进「复制并微调」检查并调整键位位置。';
+    if (level === PresetPage.RATIO_LEVEL_SLIGHT) {
+      return `屏幕比例略有差异：该方案按 ${presetRatio} 制作，当前手机屏幕约 ${cur}，偏差不大。` +
+        '直接写入通常可用，如发现个别按键位置略偏，可进「复制并微调」调整。';
+    }
+    return `屏幕比例差异较大：该方案按 ${presetRatio} 制作，当前手机屏幕约 ${cur}。` +
+      '直接写入可能按键位置偏移较多，建议写入后进「复制并微调」检查并调整键位位置。';
   }
 
   private openShare(): void {
@@ -1266,6 +1326,18 @@ export struct PresetPage {
       this.hubSnap = this.hub.snapshot();
       this.connected = this.hubSnap.connected;
       this.developerMode = this.hubSnap.developerMode;
+      // #162：aboutToAppear 只读一次 SettingsStore.getCatalogUrl()；若在本页停留期间经由设置页「重置」
+      // 清空了 catalog_url，sourceUrl/sourceDraft 会残留旧值（显示旧「自定义配置源…」，且「改配置源」
+      // 弹出的编辑框会把已清空的旧源重新预填，直接保存即写回）。这里每次显示都重读同步：
+      // 编辑框未展开时才同步 sourceDraft，避免覆盖用户正在编辑但还没保存的输入。
+      const latestCatalogUrl: string = SettingsStore.getCatalogUrl();
+      if (latestCatalogUrl !== this.sourceUrl) {
+        this.sourceUrl = latestCatalogUrl;
+        // #162（复核 P4）：外部源已变化（如设置页重置清空）时，即使编辑框正开着也以最新值为准并收起旧草稿，
+        // 否则旧 draft 仍会被「保存配置源」写回，等于把已清空的源复活。
+        this.sourceDraft = latestCatalogUrl;
+        this.showSourceEditor = false;
+      }
       this.loadSaved();
       this.applyFilter();
     })

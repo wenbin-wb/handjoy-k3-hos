@@ -53,6 +53,12 @@ export class YouyanSnapshot {
   /** 最近一次收到的未知帧（专业模式/诊断展示） */
   lastFrameText: string = '';
   developerMode: boolean = false;
+  /**
+   * #159：本次连接是否由用户主动发起（connect(manual=true)，默认 true）。
+   * false = refreshAccessory() 内部因 identityChanged 自动 disconnect+connect（由 2 秒轮询驱动）——
+   * DeviceHub 不得因它改写「当前设备」偏好（会把用户正在用的 BLE 抢成 USB，与 HjSession.manualConnect 对称，#111）。
+   */
+  manualConnect: boolean = false;
 
   fwText(): string {
     return this.fw.major < 0 ? '未读到' : `${this.fw.major}.${this.fw.minor}.${this.fw.git}`;
@@ -166,6 +172,7 @@ export class YouyanSession {
     s.flashLogHex = this.state.flashLogHex;
     s.aiMode = this.state.aiMode;
     s.lastFrameText = this.state.lastFrameText;
+    s.manualConnect = this.state.manualConnect;
     return s;
   }
 
@@ -226,7 +233,9 @@ export class YouyanSession {
     if (identityChanged) {
       AppLog.info('usb', 'USB 设备身份变化（serial/model 变了）：复位旧连接并按新设备重开');
       this.disconnect();
-      this.connect().then((ok: boolean): void => {
+      // #159：这是内部自动重开（2 秒轮询驱动的 identityChanged），不是用户点击「连接」——
+      // manual=false，DeviceHub.onUsbState 不得据此把 preferred 抢成 USB。
+      this.connect(false).then((ok: boolean): void => {
         if (!ok) {
           AppLog.warn('usb', '换设备后重新打开 USB 幽眼失败');
         }
@@ -240,8 +249,12 @@ export class YouyanSession {
     }
   }
 
-  /** 打开 USB 幽眼并读取初始信息 */
-  async connect(): Promise<boolean> {
+  /**
+   * 打开 USB 幽眼并读取初始信息。
+   * @param manual 是否用户主动发起（首页/设备页点「连接」默认 true）；#159：refreshAccessory()
+   *        内部因 identityChanged 的自动重开传 false，避免抢走用户手动选的 BLE 当前设备。
+   */
+  async connect(manual: boolean = true): Promise<boolean> {
     if (this.state.connected) {
       return true;
     }
@@ -250,6 +263,7 @@ export class YouyanSession {
     }
     this.init();
     this.state.connecting = true;
+    this.state.manualConnect = manual;
     this.state.errorText = '';
     this.state.statusText = '正在打开 USB 幽眼…';
     this.emitState();

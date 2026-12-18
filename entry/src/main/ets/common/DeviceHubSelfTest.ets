@@ -8,7 +8,7 @@ import { YouyanSnapshot } from '../ble/YouyanSession';
 import { HjProtoGen } from '../ble/HjBleCentral';
 import { DeviceCapabilities } from './DeviceCapability';
 import { HjDeviceName } from './HjConst';
-import { ActiveDeviceSnapshot, DeviceCompat, DeviceHub, LinkKind } from './DeviceHub';
+import { ActiveDeviceSnapshot, ConfigModeReconcileDeps, DeviceCompat, DeviceHub, LinkKind } from './DeviceHub';
 import { EditStore } from './EditStore';
 import { YouyanConst } from '../protocol/YouyanProtocol';
 import { YouyanUsb, YouyanUsbCode } from '../ble/YouyanUsb';
@@ -153,4 +153,56 @@ export function runDeviceHubSelfTest(): Array<DeviceHubTestItem> {
   equal(items, '#115 ActiveDeviceSnapshot.lastKind 默认 NONE', '0', `${new ActiveDeviceSnapshot().lastKind}`);
 
   return items;
+}
+
+/**
+ * #158：reconcileConfigModeAfterSwitch 竞态回归用例（可控 Promise，不需要真实 BLE/USB 连接）。
+ * 复现审计证据同款时序：configModeRequired=true → reconcile 进入 await 恢复旧设备 HID/
+ * ReportMode(0) → 在它恢复完成之前，acquire/releaseConfigMode 已经把 configModeRequired 收敛为
+ * false（证据：编辑器持有令牌 → switchActive(USB) → 旧 BLE HID 写入未完时编辑器释放令牌 release
+ * 先执行）→ 旧实现会在 await 后不复检直接 applyConfigMode(true)，把已经不需要配置模式的新 active
+ * 重新打回 CONFIG；修复后必须在 await 后复检，且收尾统一走 enqueueConfigMode() 串行队列，最终不
+ * 下发 CONFIG（即不调用 enqueueApply）。
+ *
+ * 用一个已 resolve 的 Promise 代替真实延迟即可确定性复现：`await` 已 resolve 的 Promise 仍会让出
+ * 一次微任务，足够让紧随其后同步执行的「迟到 release」先把 configModeRequired 改写为 false，
+ * 再轮到 reconcileConfigModeCore 的续体读取——不依赖真实计时器，因此在 Node 自检与真机运行时序
+ * 语义一致（都是标准 Promise 微任务调度）。
+ *
+ * 未并入 `runDeviceHubSelfTest()`：该函数与 `DiagnosePage.ets` 的调用点都是同步签名
+ * （`Array<DeviceHubTestItem>`），无法在不改 DiagnosePage 的情况下改 async。
+ * 已由 `tools/run-selftest.mjs` 的 `DeviceHubReconcile` 组调用（经 Wrapped 包装）；
+ * 后续把 DiagnosePage/同步组一并改 async 后可合回主组。
+ */
+export async function runDeviceHubReconcileRaceSelfTest(): Promise<DeviceHubTestItem> {
+  let configModeRequired: boolean = true;
+  let applyCalled: boolean = false;
+  const deps: ConfigModeReconcileDeps = new ConfigModeReconcileDeps();
+  deps.configModeRequired = (): boolean => configModeRequired;
+  deps.restoreOldHid = (): Promise<void> => Promise.resolve();
+  deps.appInBackground = (): boolean => false;
+  deps.enqueueApply = async (): Promise<boolean> => {
+    applyCalled = true;
+    return true;
+  };
+  const corePromise: Promise<void> = DeviceHub.reconcileConfigModeCore(deps);
+  // 模拟迟到的 release：在 restoreOldHid 的 await 续体真正执行前，持有状态已经收敛为 false。
+  configModeRequired = false;
+  await corePromise;
+  const it: DeviceHubTestItem = new DeviceHubTestItem();
+  it.name = '#158 reconcile 竞态: await 恢复旧设备期间迟到 release 不应再把新 active 打回 CONFIG';
+  it.expected = 'false';
+  it.actual = `${applyCalled}`;
+  it.pass = !applyCalled;
+  return it;
+}
+
+/**
+ * `runDeviceHubReconcileRaceSelfTest` 的数组包装：`node tools/run-selftest.mjs` 的分组表要求
+ * 导出函数返回 `Array<DeviceHubTestItem>`（见 main() 里的 `Array.isArray(items)` 校验）。
+ * 已接入 `tools/run-selftest.mjs` 的 `DeviceHubReconcile` 组：
+ * `fn: 'runDeviceHubReconcileRaceSelfTestWrapped'`。
+ */
+export async function runDeviceHubReconcileRaceSelfTestWrapped(): Promise<Array<DeviceHubTestItem>> {
+  return [await runDeviceHubReconcileRaceSelfTest()];
 }
