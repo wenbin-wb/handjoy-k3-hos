@@ -5,9 +5,10 @@
  */
 import { common } from '@kit.AbilityKit';
 import { access } from '@kit.ConnectivityKit';
-import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import { ConnSnapshot } from '../ble/HjSession';
 import { HjScanItem } from '../ble/HjBleCentral';
-import { YouyanSession, YouyanSnapshot, YouyanListener } from '../ble/YouyanSession';
+import { YouyanSnapshot } from '../ble/YouyanSession';
+import { ActiveDeviceSnapshot, DeviceHub, DeviceListener, LinkKind } from '../common/DeviceHub';
 import { RouteName, AppConst, StoreKey } from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
 import { PermissionUtil, PermState } from '../common/PermissionUtil';
@@ -28,7 +29,6 @@ import { DiagnosePage } from './DiagnosePage';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { HelpPage } from './HelpPage';
-import { YouyanPage } from './YouyanPage';
 
 /** #86：首次连接 3 步引导的「不再提示」标记（启动时已由 EntryAbility 绑定持久化） */
 const HOME_GUIDE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED;
@@ -41,6 +41,8 @@ const FALLBACK_PLAN_NAME: string = '配置 1（常用 / 自动）';
 struct Index {
   pathStack: NavPathStack = new NavPathStack();
   @State tier: number = ScreenTier.COMPACT;
+  /** 统一“当前设备”快照：首页所有设备卡只认它（不再同时看 BLE / USB 两套） */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   @State snap: ConnSnapshot = new ConnSnapshot();
   @State scanItems: Array<HjScanItem> = [];
   @State privacyVisible: boolean = false;
@@ -61,10 +63,8 @@ struct Index {
   @State usbSnap: YouyanSnapshot = new YouyanSnapshot();
   @State deviceSwitcherVisible: boolean = false;
 
-  private session: HjSession = HjSession.get();
-  private listener: HjListener = new HjListener();
-  private youyanSession: YouyanSession = YouyanSession.get();
-  private youyanListener: YouyanListener = new YouyanListener();
+  private hub: DeviceHub = DeviceHub.get();
+  private hubListener: DeviceListener = new DeviceListener();
   private usbPollId: number = -1;
   private usbWatchStarted: boolean = false;
   private static readonly USB_POLL_MS: number = 2000;
@@ -90,11 +90,12 @@ struct Index {
     } else {
       this.guideDismissed = guideSeen;
     }
-    this.session.init();
-    this.listener.onState = (s: ConnSnapshot): void => {
-      this.snap = s;
-      // #75③：HjSession 在连接成功/手动断开/新一轮扫描时清空 state.errorText 并广播；
-      // 首页的持久错误卡片（lastError）随之清掉，避免旧错误残留。
+    this.hub.init();
+    this.hubListener.onState = (s: ActiveDeviceSnapshot): void => {
+      this.hubSnap = s;
+      this.snap = s.ble;
+      this.usbSnap = s.usb;
+      // #75③：连接成功/断开/新一轮扫描时清空上一轮错误，避免旧错误残留。
       if (s.connected || s.errorText.length === 0) {
         this.lastError = '';
       }
@@ -102,22 +103,21 @@ struct Index {
       this.syncFromSettings();
       this.syncGuide();
     };
-    this.listener.onScan = (items: Array<HjScanItem>): void => {
+    this.hubListener.onScan = (items: Array<HjScanItem>): void => {
       this.scanItems = items;
     };
-    this.listener.onError = (msg: string, err?: Object): void => {
-      if (err !== undefined) {
-        AppLog.warn('ui', `会话错误：${msg}`, err);
-      }
+    this.hubListener.onError = (msg: string): void => {
       this.lastError = msg;
       showToast(this.getUIContext(), msg, AppConst.TOAST_LONG_MS);
     };
-    this.session.addListener(this.listener);
-    this.snap = this.session.snapshot();
+    this.hub.addListener(this.hubListener);
+    this.hubSnap = this.hub.snapshot();
+    this.snap = this.hubSnap.ble;
+    this.usbSnap = this.hubSnap.usb;
     this.syncGuide();
     // #56：上次设备由 ConnSnapshot.lastDeviceId/lastDeviceName 提供（HjSession.init 从偏好灌入），
     // 不再在首页就地改写 snap.deviceId 的冷启动补丁。
-    this.scanItems = this.session.scanResult;
+    this.scanItems = this.hub.scanResult().slice();
 
     // 首启隐私声明
     this.privacyAgreed = SettingsStore.getPrivacyAgreed();
@@ -181,7 +181,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
-    this.session.removeListener(this.listener);
+    this.hub.removeListener(this.hubListener);
     this.stopUsbWatch();
     this.headerSafeWatcher.stop();
     try {
@@ -197,18 +197,10 @@ struct Index {
       return;
     }
     this.usbWatchStarted = true;
-    this.youyanSession.init();
-    this.youyanListener.onState = (s: YouyanSnapshot): void => {
-      this.usbSnap = s;
-    };
-    this.youyanSession.addListener(this.youyanListener);
-    this.usbSnap = this.youyanSession.snapshot();
-    this.youyanSession.refreshAccessory();
+    this.hub.refreshUsbAccessory();
     this.usbPollId = setInterval((): void => {
-      // USB 页面自己的 1.5s 轮询正在运行时不再双重枚举；会话监听仍保持，返回首页后状态即时同步。
-      if (AppStorage.get<boolean>(StoreKey.YOUYAN_PAGE_ACTIVE) !== true) {
-        this.youyanSession.refreshAccessory();
-      }
+      // Home 在前台期间常驻轮询配件：USB 没有热插拔事件（docs/30 §4），设备页也复用这一份状态。
+      this.hub.refreshUsbAccessory();
     }, Index.USB_POLL_MS);
   }
 
@@ -217,7 +209,6 @@ struct Index {
       return;
     }
     this.usbWatchStarted = false;
-    this.youyanSession.removeListener(this.youyanListener);
     if (this.usbPollId >= 0) {
       clearInterval(this.usbPollId);
       this.usbPollId = -1;
@@ -225,31 +216,21 @@ struct Index {
   }
 
   private openDeviceSwitcher(): void {
-    this.youyanSession.refreshAccessory();
+    this.hub.refreshUsbAccessory();
     this.deviceSwitcherVisible = true;
   }
 
   private usbModelName(): string {
-    return this.usbSnap.model.length > 0 ? this.usbSnap.model : 'USB 幽眼';
+    return this.hubSnap.usbModel.length > 0 ? this.hubSnap.usbModel : 'USB 幽眼';
   }
 
   private usbHasDevice(): boolean {
-    return this.usbSnap.connected || this.usbSnap.hasAccessory;
-  }
-
-  private usbStateLabel(): string {
-    if (this.usbSnap.connected) {
-      return '已连接';
-    }
-    if (this.usbSnap.hasAccessory) {
-      return '已检测到';
-    }
-    return '未检测到';
+    return this.hubSnap.usbConnected || this.hubSnap.usbDetected;
   }
 
   private closeSwitcherAndScanBle(): void {
     if (this.snap.scanning) {
-      this.session.stopScan();
+      this.hub.stopScan();
       return;
     }
     this.deviceSwitcherVisible = false;
@@ -265,12 +246,13 @@ struct Index {
         AppConst.TOAST_DEFAULT_MS);
       return;
     }
-    this.session.scan();
+    this.hub.scan();
   }
 
-  private openUsbSettings(): void {
+  /** 打开统一设备页（DEVICE 会按当前设备能力显示 BLE/USB 区块）。 */
+  private openDeviceSettings(): void {
     this.deviceSwitcherVisible = false;
-    this.pathStack.pushPath({ name: RouteName.YOUYAN });
+    this.pathStack.pushPath({ name: RouteName.DEVICE });
   }
 
   /**
@@ -278,17 +260,51 @@ struct Index {
    * 原版 ConnectQuestionActivity 先试 USB，再 HID/BLE；这里让检测到的 USB 设备先于蓝牙扫描成为唯一主操作。
    */
   private async connectUsbFromHome(): Promise<void> {
-    if (this.usbSnap.connecting || this.usbSnap.connected) {
+    if (this.hubSnap.usb.connecting || this.hubSnap.usbConnected) {
       return;
     }
-    this.youyanSession.refreshAccessory();
-    if (!this.youyanSession.snapshot().hasAccessory) {
+    this.hub.refreshUsbAccessory();
+    const now: ActiveDeviceSnapshot = this.hub.snapshot();
+    if (!now.usbDetected) {
       showToast(this.getUIContext(), '未检测到 USB 幽眼，请检查数据线', AppConst.TOAST_DEFAULT_MS);
       return;
     }
+    // docs/35 §4.3：连接另一端前要提示当前设备会切换（不强行断开蓝牙，保留随时切回）。
+    if (now.connected && now.kind === LinkKind.BLE) {
+      this.askSwitchToUsb();
+      return;
+    }
+    await this.doConnectUsb();
+  }
+
+  private askSwitchToUsb(): void {
     try {
-      const ok: boolean = await this.youyanSession.connect();
-      this.usbSnap = this.youyanSession.snapshot();
+      this.getUIContext().showAlertDialog({
+        title: '切换到 USB 幽眼？',
+        message: `当前正在使用 ${compactDeviceName(this.hubSnap.name)}（蓝牙）。连接 USB 幽眼后，首页与各项操作会切换到 USB 设备；` +
+          '蓝牙连接保持，可在「切换设备」里再切回。',
+        primaryButton: {
+          value: '连接 USB',
+          action: (): void => {
+            this.doConnectUsb();
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '切换 USB 确认弹窗失败', e);
+    }
+  }
+
+  private async doConnectUsb(): Promise<void> {
+    try {
+      const ok: boolean = await this.hub.connectUsb();
+      this.hubSnap = this.hub.snapshot();
+      this.usbSnap = this.hubSnap.usb;
       if (ok) {
         showToast(this.getUIContext(), 'USB 幽眼已连接', AppConst.TOAST_DEFAULT_MS);
       } else {
@@ -301,14 +317,86 @@ struct Index {
     }
   }
 
-  private openBleDeviceInfo(): void {
-    this.deviceSwitcherVisible = false;
-    this.pathStack.pushPath({ name: RouteName.DEVICE });
+  /**
+   * 首页「微调当前键位」：
+   * - USB D4：USB 无回读 → 用写入成功后自动保存的本地副本进编辑器（没有副本则引导去选方案）；
+   * - BLE：维持原入口（进入编辑器后可切换数据/读取键盘）。
+   */
+  private openFineTune(): void {
+    if (this.hubSnap.isUsb()) {
+      const mirror: string = this.hub.localMirrorName();
+      if (mirror.length === 0) {
+        this.showNoMirrorDialog();
+        return;
+      }
+      AppStorage.setOrCreate<string>('editor.pendingSavedName', mirror);
+      this.pathStack.pushPath({ name: RouteName.EDITOR });
+      return;
+    }
+    this.pathStack.pushPath({ name: RouteName.EDITOR });
+  }
+
+  private showNoMirrorDialog(): void {
+    const model: string = this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : '当前设备';
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '还没有可微调的当前配置',
+        message: `${model} 走 USB 直连，协议没有回读，App 读不到设备里现有的键位。\n\n` +
+          '请先在「推荐配置」或「我的配置」里选一份并写入；写入成功后会自动保存一份本地副本，' +
+          '下次点「微调当前键位」就能直接修改它。',
+        primaryButton: {
+          value: '去选择方案',
+          action: (): void => {
+            this.pathStack.pushPath({ name: RouteName.PRESET });
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '无本地副本引导弹窗失败', e);
+    }
+  }
+
+  /** 扫描结果点「连接」：当前已有设备时先提示会切换（USB 与蓝牙可并存，不强行断开）。 */
+  private connectScanItem(item: HjScanItem): void {
+    const doConnect = (): void => {
+      SettingsStore.saveLastDevice(item.deviceId, item.name);
+      this.hub.connectBle(item.deviceId, item.name);
+    };
+    if (!this.hubSnap.connected) {
+      doConnect();
+      return;
+    }
+    const keep: string = this.hubSnap.isUsb() ? '\nUSB 连接会保持，可稍后在「切换设备」里切回。' : '';
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '切换蓝牙设备？',
+        message: `当前正在使用 ${compactDeviceName(this.hubSnap.name)}。连接「${item.name.length > 0 ? item.name : '该设备'}」后，` +
+          `当前设备会切换到它。${keep}`,
+        primaryButton: {
+          value: '连接并切换',
+          action: (): void => {
+            doConnect();
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '切换蓝牙设备确认弹窗失败', e);
+    }
   }
 
   /** #86：连上键盘后首次展示 3 步上手引导；断开后收起（已点「不再提示」则不再显示） */
   private syncGuide(): void {
-    if (!this.snap.connected) {
+    if (!this.hubSnap.isBle() || !this.hubSnap.connected) {
       this.guideVisible = false;
       return;
     }
@@ -375,7 +463,7 @@ struct Index {
   onPageShow(): void {
     this.syncFromSettings();
     if (this.privacyAgreed) {
-      this.youyanSession.refreshAccessory();
+      this.hub.refreshUsbAccessory();
     }
   }
 
@@ -410,7 +498,8 @@ struct Index {
     } else if (name === RouteName.HELP) {
       HelpPage()
     } else if (name === RouteName.YOUYAN) {
-      YouyanPage()
+      // 旧路由兼容：USB 幽眼页已并入统一设备页（docs/35 P3）。
+      DevicePage()
     }
   }
 
@@ -431,26 +520,42 @@ struct Index {
       }
       if (this.deviceSwitcherVisible) {
         DeviceSwitcherSheet({
-          bleConnected: this.snap.connected,
+          bleConnected: this.hubSnap.bleConnected,
           bleScanning: this.snap.scanning,
           bleConnecting: this.snap.connecting,
           bleDeviceName: compactDeviceName(this.snap.deviceName),
           bleRssi: this.snap.rssi,
-          usbConnected: this.usbSnap.connected,
-          usbHasAccessory: this.usbSnap.hasAccessory,
+          usbConnected: this.hubSnap.usbConnected,
+          usbConnecting: this.hubSnap.usb.connecting,
+          usbHasAccessory: this.hubSnap.usbDetected,
           usbModel: this.usbHasDevice() ? this.usbSnap.model : '',
           usbError: this.usbHasDevice() ? this.usbSnap.errorText : '',
+          activeKind: this.hubSnap.kind,
           onClose: (): void => {
             this.deviceSwitcherVisible = false;
           },
           onOpenBleInfo: (): void => {
-            this.openBleDeviceInfo();
+            if (this.hubSnap.kind !== LinkKind.BLE) {
+              this.hub.switchActive(LinkKind.BLE);
+            }
+            this.openDeviceSettings();
           },
           onScanBle: (): void => {
             this.closeSwitcherAndScanBle();
           },
           onOpenUsb: (): void => {
-            this.openUsbSettings();
+            if (this.hubSnap.usbConnected) {
+              if (this.hubSnap.kind !== LinkKind.USB) {
+                this.hub.switchActive(LinkKind.USB);
+              }
+              this.openDeviceSettings();
+            } else if (this.hubSnap.usbDetected) {
+              this.deviceSwitcherVisible = false;
+              this.connectUsbFromHome();
+            } else {
+              this.hub.refreshUsbAccessory();
+              showToast(this.getUIContext(), '未检测到 USB 幽眼，请插好数据线后重试', AppConst.TOAST_DEFAULT_MS);
+            }
           }
         })
       }
@@ -487,10 +592,7 @@ struct Index {
   @Builder
   homeList(): void {
     // 以「当前状态 → 第一动作 → 其他工具」的顺序组织首页，不让平铺的功能入口抢走主任务。
-    if (this.usbHasDevice()) {
-      this.usbDeviceCard()
-    }
-    if (!this.snap.connected) {
+    if (!this.hubSnap.connected) {
       this.connectCard()
       if (this.shouldShowScanCard()) {
         this.scanCard()
@@ -502,27 +604,27 @@ struct Index {
         this.firstConnectGuide()
       }
       this.toolGrid(true)
-      if (this.snap.developerMode) {
+      if (this.hubSnap.developerMode) {
         this.techInfoCard()
       }
     }
 
     // 扫描结果在未连接时展示；渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况。
-    if (this.snap.statusText.length > 0) {
-      Text(this.snap.statusText)
+    if (this.hubSnap.statusText.length > 0) {
+      Text(this.hubSnap.statusText)
         .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')
         .padding({ top: 2 })
     }
-    if (this.snap.errorText.length > 0) {
-      this.inlineNotice(this.snap.errorText, 'danger')
+    if (this.hubSnap.errorText.length > 0) {
+      this.inlineNotice(this.hubSnap.errorText, 'danger')
     }
   }
 
   /** 首页扫描卡片只在未连接且发起过扫描/已有结果时出现。 */
   private shouldShowScanCard(): boolean {
-    return !this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0);
+    return !this.hubSnap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0);
   }
 
   private connectHint(): string {
@@ -532,6 +634,9 @@ struct Index {
     if (this.snap.scanning) {
       return `正在搜索附近的设备，已发现 ${this.scanItems.length} 台`;
     }
+    if (this.hubSnap.usbDetected) {
+      return `USB 直连 · 已自动识别 ${this.usbModelName()}，无需等待蓝牙扫描`;
+    }
     if (!this.btOn && !this.usbHasDevice()) {
       return '蓝牙已关闭，请先在系统设置里打开蓝牙';
     }
@@ -539,6 +644,31 @@ struct Index {
       return '需要蓝牙权限后才能扫描附近的设备';
     }
     return '打开设备电源，靠近手机后扫描添加';
+  }
+
+  /** 首页“扫描附近设备”按钮的统一入口（连接中→取消；扫描中→停止）。 */
+  private toggleBleScan(): void {
+    if (this.snap.connecting) {
+      // #25：连接中可直接取消，不必干等 15s 超时
+      this.hub.disconnectBle();
+      return;
+    }
+    if (this.snap.scanning) {
+      this.hub.stopScan();
+      return;
+    }
+    if (this.permState !== PermState.GRANTED) {
+      this.askPermission();
+      return;
+    }
+    if (!this.btOn) {
+      this.refreshBluetoothState();
+      if (!this.btOn) {
+        showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试', AppConst.TOAST_DEFAULT_MS);
+        return;
+      }
+    }
+    this.hub.scan();
   }
 
   /** 轻量内联提示条：错误与提醒共用，避免裸文字漂在页面底部。 */
@@ -600,9 +730,13 @@ struct Index {
   connectCard(): void {
     Column({ space: 16 }) {
       Row({ space: 12 }) {
-        IconBadge({ icon: $r('sys.symbol.bluetooth'), tone: 2, badgeSize: 44 })
+        if (this.hubSnap.usbDetected) {
+          IconBadge({ icon: $r('sys.symbol.link'), tone: 2, badgeSize: 44 })
+        } else {
+          IconBadge({ icon: $r('sys.symbol.bluetooth'), tone: 2, badgeSize: 44 })
+        }
         Column({ space: 3 }) {
-          Text('连接设备')
+          Text(this.hubSnap.usbDetected ? `${this.usbModelName()} 已检测到` : '连接设备')
             .fontSize(21)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
@@ -668,37 +802,38 @@ struct Index {
         this.inlineNotice('蓝牙已关闭：请到 系统设置 → 蓝牙 打开后回到本页重试。', 'warning')
       }
 
-      UiButton({
-        label: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描附近的设备'),
-        // 已自动识别到 USB 幽眼时，USB 卡片才是主操作；蓝牙扫描降为次要按钮。
-        kind: this.usbHasDevice() ? 1 : 0,
-        showIcon: true,
-        icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.wifi'),
-        onTap: (): void => {
-          if (this.snap.connecting) {
-            // #25：连接中可直接取消，不必干等 15s 超时
-            this.session.disconnect();
-            return;
+      if (this.hubSnap.usbDetected) {
+        // 已自动识别到 USB 幽眼：连接 USB 是唯一主操作，蓝牙扫描降为次要按钮。
+        UiButton({
+          label: this.usbSnap.connecting ? '正在连接 USB 幽眼…' : '连接 USB 幽眼',
+          kind: 0,
+          isEnabled: !this.usbSnap.connecting,
+          showIcon: true,
+          icon: $r('sys.symbol.link'),
+          onTap: (): void => {
+            this.connectUsbFromHome();
           }
-          if (this.snap.scanning) {
-            this.session.stopScan();
-            return;
+        })
+        UiButton({
+          label: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '改连蓝牙设备'),
+          kind: 1,
+          showIcon: true,
+          icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.wifi'),
+          onTap: (): void => {
+            this.toggleBleScan();
           }
-          if (this.permState !== PermState.GRANTED) {
-            this.askPermission();
-            return;
+        })
+      } else {
+        UiButton({
+          label: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描附近的设备'),
+          kind: 0,
+          showIcon: true,
+          icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.wifi'),
+          onTap: (): void => {
+            this.toggleBleScan();
           }
-          if (!this.btOn) {
-            this.refreshBluetoothState();
-            if (!this.btOn) {
-              showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
-                AppConst.TOAST_DEFAULT_MS);
-              return;
-            }
-          }
-          this.session.scan();
-        }
-      })
+        })
+      }
       UiButton({
         label: this.snap.lastDeviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
         kind: 1,
@@ -706,7 +841,7 @@ struct Index {
         icon: $r('sys.symbol.arrow_clockwise'),
         isEnabled: this.snap.lastDeviceId.length > 0,
         onTap: (): void => {
-          this.session.connect(this.snap.lastDeviceId, this.snap.lastDeviceName);
+          this.hub.connectBle(this.snap.lastDeviceId, this.snap.lastDeviceName);
         }
       })
 
@@ -714,7 +849,9 @@ struct Index {
         SymbolGlyph($r('sys.symbol.info_circle'))
           .fontSize(16)
           .fontColor([$r('app.color.text_tertiary')])
-        Text('使用 K3 时，请确保物理开关拨在「安卓 / 通用」端，勿拨至苹果端。')
+        Text(this.hubSnap.usbDetected
+          ? 'USB 幽眼直连无需蓝牙；连接前请确认数据线插稳。若要使用蓝牙键盘，点「改连蓝牙设备」。'
+          : '使用 K3 时，请确保物理开关拨在「安卓 / 通用」端，勿拨至苹果端。')
           .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .lineHeight(18)
@@ -744,13 +881,15 @@ struct Index {
     .border({ width: 1, color: $r('app.color.card_outline') })
   }
 
+  /** 已连接设备卡（唯一）：BLE / USB 共用一张卡，连接方式只是 chip。 */
+
   @Builder
   connectedCard(): void {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
-          Image(deviceModelImage(this.snap.capability.type,
-            this.snap.capability.label.length > 0 ? this.snap.capability.label : this.snap.deviceName))
+          Image(deviceModelImage(this.hubSnap.type,
+            this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : this.hubSnap.name))
             .width(64)
             .height(44)
             .objectFit(ImageFit.Contain)
@@ -763,28 +902,31 @@ struct Index {
         .borderRadius(12)
         .clip(true)
         Column({ space: 3 }) {
-          Row({ space: 4 }) {
+          Row({ space: 8 }) {
             Text('当前设备')
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
-            Text('切换设备 ›')
-              .fontSize($r('app.float.font_caption'))
+            Text(this.hubSnap.linkLabel())
+              .fontSize($r('app.float.font_micro'))
+              .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.brand_text'))
-              .padding({ left: 4, right: 4, top: 10, bottom: 10 })
-              .constraintSize({ minHeight: $r('app.float.touch_sm'), minWidth: 44 })
-              .textAlign(TextAlign.Center)
-              .focusable(true)
-              .tabIndex(0)
-              .onClick(() => {
-                this.openDeviceSwitcher();
-              })
-              .accessibilityText('切换设备：查看蓝牙与 USB 幽眼')
-              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius($r('app.float.radius_pill'))
+              .accessibilityText(`连接方式：${this.hubSnap.linkLabel()}`)
           }
-          Text(this.snap.deviceName.length > 0 ? compactDeviceName(this.snap.deviceName) : 'HandJoy 设备')
+          .alignItems(VerticalAlign.Center)
+          Text(this.hubSnap.name.length > 0 ? compactDeviceName(this.hubSnap.name) : 'HandJoy 设备')
             .fontSize(21)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.hubSnap.firmwareText.length > 0
+            ? `${this.hubSnap.modelLabel} · 固件 ${this.hubSnap.firmwareText}`
+            : this.hubSnap.modelLabel)
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_tertiary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -792,13 +934,13 @@ struct Index {
         .layoutWeight(1)
         Column({ space: 4 }) {
           StatusChip({ text: '已连接', kind: 1 })
-          if (this.snap.rssi !== 0) {
-            Image(rssiImage(this.snap.rssi))
+          if (this.hubSnap.isBle() && this.hubSnap.rssi !== 0) {
+            Image(rssiImage(this.hubSnap.rssi))
               .width(18)
               .height(18)
               .objectFit(ImageFit.Contain)
               .draggable(false)
-              .accessibilityText(rssiLabel(this.snap.rssi))
+              .accessibilityText(rssiLabel(this.hubSnap.rssi))
           }
         }
         .alignItems(HorizontalAlign.End)
@@ -834,27 +976,41 @@ struct Index {
         }
       })
 
-      Row() {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-            .fontSize(17)
-            .fontColor([$r('app.color.brand_text')])
-          Text('微调当前键位')
-            .fontSize($r('app.float.font_body'))
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.brand_text'))
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(14)
-            .fontColor([$r('app.color.brand_text')])
-        }
-        .constraintSize({ minHeight: $r('app.float.touch_sm') })
-        .alignItems(VerticalAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .onClick(() => {
-          this.pathStack.pushPath({ name: RouteName.EDITOR });
+      Row({ space: 10 }) {
+        UiButton({
+          label: '微调当前键位',
+          kind: 1,
+          showIcon: true,
+          icon: $r('sys.symbol.slider_horizontal_2'),
+          onTap: (): void => {
+            this.openFineTune();
+          }
         })
-        .accessibilityText('微调当前键位')
-        .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .layoutWeight(1)
+        UiButton({
+          label: '设备设置',
+          kind: 1,
+          showIcon: true,
+          icon: $r('sys.symbol.gearshape'),
+          onTap: (): void => {
+            this.openDeviceSettings();
+          }
+        })
+          .layoutWeight(1)
+      }
+      .width('100%')
+
+      Row() {
+        Text('切换设备 ›')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.brand_text'))
+          .padding({ left: 4, right: 4, top: 12, bottom: 12 })
+          .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+          .onClick(() => {
+            this.openDeviceSwitcher();
+          })
+          .accessibilityText('切换设备：查看蓝牙与 USB 幽眼')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
         Blank()
         Text('断开连接')
           .fontSize(13)
@@ -863,7 +1019,7 @@ struct Index {
           .padding({ left: 8, top: 12, bottom: 12 })
           .constraintSize({ minHeight: $r('app.float.touch_sm') })
           .onClick(() => {
-            this.session.disconnect();
+            this.hub.disconnect();
           })
           .accessibilityText('断开连接')
           .accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -940,9 +1096,16 @@ struct Index {
   techInfoCard(): void {
     SectionCard({ title: '技术信息（专业模式）' }) {
       Column({ space: 6 }) {
-        InfoRow({ label: '信号', value: this.snap.rssi !== 0 ? `${this.snap.rssi} dBm` : '-' })
-        InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
-        InfoRow({ label: '协议代际', value: this.snap.protoText() })
+        if (this.hubSnap.isUsb()) {
+          InfoRow({ label: '连接方式', value: 'USB 直连' })
+          InfoRow({ label: '设备型号', value: this.hubSnap.modelLabel })
+          InfoRow({ label: '固件版本', value: this.hubSnap.firmwareText })
+          InfoRow({ label: '升级器版本', value: this.usbSnap.updaterGit >= 0 ? `${this.usbSnap.updaterGit}` : '-' })
+        } else {
+          InfoRow({ label: '信号', value: this.hubSnap.rssi !== 0 ? `${this.hubSnap.rssi} dBm` : '-' })
+          InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
+          InfoRow({ label: '协议代际', value: this.snap.protoText() })
+        }
       }
       .width('100%')
     }
@@ -1005,41 +1168,6 @@ struct Index {
     }
   }
 
-  /** 插上 USB 幽眼后首页自动出现：不再需要从「工具」里找单独的 USB 入口。 */
-  @Builder
-  usbDeviceCard(): void {
-    SectionCard({
-      title: 'USB 幽眼',
-      subtitle: this.usbSnap.connected ? 'USB 直连 · 已连接'
-        : (this.usbSnap.connecting ? 'USB 直连 · 正在连接' : 'USB 直连 · 已自动识别')
-    }) {
-      ListRow({
-        icon: $r('sys.symbol.link'),
-        label: this.usbModelName() + ' · ' + this.usbStateLabel(),
-        caption: this.usbSnap.connected ? 'USB 已连接，点击打开压枪与间隔设置'
-          : '检测到设备后先连 USB，无需等待蓝牙扫描',
-        onTap: (): void => {
-          this.openUsbSettings();
-        }
-      })
-      UiButton({
-        label: this.usbSnap.connected ? '打开 USB 设置'
-          : (this.usbSnap.connecting ? '正在连接 USB 幽眼…' : '连接 USB 幽眼'),
-        kind: this.usbSnap.connected ? 1 : 0,
-        isEnabled: !this.usbSnap.connecting,
-        showIcon: !this.usbSnap.connecting,
-        icon: this.usbSnap.connected ? $r('sys.symbol.gearshape') : $r('sys.symbol.link'),
-        onTap: (): void => {
-          if (this.usbSnap.connected) {
-            this.openUsbSettings();
-          } else {
-            this.connectUsbFromHome();
-          }
-        }
-      })
-    }
-  }
-
   @Builder
   scanCard(): void {
     SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个设备` }) {
@@ -1090,8 +1218,7 @@ struct Index {
               .borderRadius($r('app.float.radius_button'))
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .onClick(() => {
-                SettingsStore.saveLastDevice(item.deviceId, item.name);
-                this.session.connect(item.deviceId, item.name);
+                this.connectScanItem(item);
               })
               .accessibilityText(`连接 ${item.name}`)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -1154,7 +1281,7 @@ struct Index {
                     return;
                   }
                 }
-                this.session.scan();
+                this.hub.scan();
               }
             })
           }

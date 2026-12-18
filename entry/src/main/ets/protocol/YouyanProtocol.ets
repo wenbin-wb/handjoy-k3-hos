@@ -62,10 +62,13 @@ export class YouyanConst {
   static readonly GUN_GROUPS: number = 4;
   /** K5 每档压枪值的个数（power0..2） */
   static readonly K5_GUN_POWERS: number = 3;
-  /** USB 可发送 payload 上限：`aaj(300)`（编码器缓冲 300） */
-  static readonly USB_PAYLOAD_MAX: number = 300;
-  /** USB 单宏字节上限：`aby` 缓冲 300（BLE 的 250 不适用于 USB） */
-  static readonly USB_MACRO_BYTES_MAX: number = 300;
+  /**
+   * USB 可发送 payload 上限：Android 1.30.3.3326 `z1/yv.java:104` 用 `aaj(500)`（K6K7=1000）
+   * 顺序缓冲；旧包的 300 已过期，会误拦合法大包（docs/34 §14 S7，本轮按新基准修正）。
+   */
+  static readonly USB_PAYLOAD_MAX: number = 500;
+  /** USB 单宏字节上限：Android 1.30.3.3326 `z1/yx.java:41` 的 `aaj(500)`（BLE 才是 250） */
+  static readonly USB_MACRO_BYTES_MAX: number = 500;
 }
 
 /** 命令号 = (cmd1 << 8) | cmd2（`z1/aft.java` 的 `Command[a:b]`；十进制 (c1,c2) 即 wire `c1 c2`） */

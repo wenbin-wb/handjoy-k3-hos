@@ -18,21 +18,20 @@ import { PresetLibrary, PresetMeta, PresetGroup } from '../mapping/PresetLibrary
 import { CatalogConst, CatalogGame, CatalogGames } from '../mapping/CatalogModel';
 import { CatalogSync, CatalogSyncCancel, CatalogSyncResult } from '../mapping/CatalogSync';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import {
+  ActiveDeviceSnapshot, DeviceCompat, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult
+} from '../common/DeviceHub';
 import { XyConst } from '../common/XyUuids';
 import { XyPresetBridge } from '../protocol/XyPresetBridge';
 import { EditCodec, EditConst } from '../protocol/EditCodec';
 import { EditMapping } from '../protocol/EditModel';
-import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
 import { SettingsStore } from '../common/SettingsStore';
-import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { SectionCard, InfoRow, EmptyTip, LoadingRow } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 import { AppLog } from '../common/AppLog';
-import { MacroStore, MacroWritePlan } from '../protocol/MacroStore';
-import { MacroCodec } from '../protocol/MacroCodec';
+import { MacroStore } from '../protocol/MacroStore';
 import { ConfigShare, ShareExtractResult, SHARE_FORMAT_JSON } from '../mapping/ConfigShare';
 import { SegmentedControl, UiButton } from '../view/DesignComponents';
 import { ConfigShareSheet } from '../view/ConfigShareSheet';
@@ -92,6 +91,8 @@ export struct PresetPage {
   @State developerMode: boolean = false;
   /** 外设连接态：一键「应用」仅在已连接时可用（未连接点击给出先连接提示） */
   @State connected: boolean = false;
+  /** 统一“当前设备”快照：按型号筛选配置、写入走哪条通道都以它为准 */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   /** 正在写入 A 空间：期间禁用全部「应用」入口，防重复覆盖 */
   @State applying: boolean = false;
   /** 「我的配置」：本地 EditStore 里保存的映射 */
@@ -101,10 +102,15 @@ export struct PresetPage {
   @State shareVisible: boolean = false;
   @State receiveVisible: boolean = false;
   @State detailSheetVisible: boolean = false;
+  /** 与当前设备不匹配的推荐配置收进这里（默认可展开查看） */
+  @State otherGroups: Array<PresetGroup> = [];
+  @State otherCount: number = 0;
+  @State otherExpanded: boolean = false;
+  @State visibleCount: number = 0;
   private static readonly DETAIL_KEY_PREVIEW: number = 12;
   private pathStack: NavPathStack | undefined = undefined;
-  private session: HjSession = HjSession.get();
-  private listener: HjListener = new HjListener();
+  private hub: DeviceHub = DeviceHub.get();
+  private listener: DeviceListener = new DeviceListener();
   /** selectMeta 的请求序号：快速连点预置时只接受最新选择的结果（防高亮/详情错配） */
   private selectSeq: number = 0;
   /** 正在进行的在线检查的取消令牌（用户点「取消检查」或页面销毁时 cancel()） */
@@ -113,13 +119,19 @@ export struct PresetPage {
   private static readonly APPLY_SPACE_LABEL: string = '配置 1（常用 / 自动）';
 
   aboutToAppear(): void {
-    this.developerMode = HjSession.get().snapshot().developerMode;
+    this.hub.init();
+    this.hubSnap = this.hub.snapshot();
+    this.developerMode = this.hubSnap.developerMode;
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    this.connected = this.session.snapshot().connected;
-    this.listener.onState = (s: ConnSnapshot): void => {
+    this.connected = this.hubSnap.connected;
+    this.listener.onState = (s: ActiveDeviceSnapshot): void => {
+      this.hubSnap = s;
       this.connected = s.connected;
+      this.developerMode = s.developerMode;
+      // 连接/断开/换设备后要按新型号重新筛选推荐配置
+      this.applyFilter();
     };
-    this.session.addListener(this.listener);
+    this.hub.addListener(this.listener);
     this.sourceUrl = SettingsStore.getCatalogUrl();
     this.sourceDraft = this.sourceUrl;
     const syncedAt: string = SettingsStore.getCatalogSyncedAt();
@@ -129,7 +141,7 @@ export struct PresetPage {
   }
 
   aboutToDisappear(): void {
-    this.session.removeListener(this.listener);
+    this.hub.removeListener(this.listener);
     // 页面销毁：取消在途的在线检查，避免 await 回来后继续改已销毁页面的状态、白等网络
     if (this.syncCancel !== null) {
       this.syncCancel.cancel();
@@ -239,23 +251,28 @@ export struct PresetPage {
     return out;
   }
 
-  /** 合并预置：同一个预设 id 的在线版本覆盖内置版本（带「在线」标签），其余合并 */
+  /**
+   * 合并预置：同名以内置为准；在线只补充内置还没有的新预设。
+   * 原因（2026-12-18 修复）：旧在线缓存里的 16 份推荐配置只有紧凑 keys（无 direction/mouse），
+   * 会覆盖新版内置 → 「推荐配置 → 写入」被 EditCodec.validate 拦下（type13 缺 mouse）。
+   * 内置预置随 App 版本发布，已包含原始 direction/mouse，必须能盖住过期的同名在线缓存。
+   */
   private static mergeMetas(builtin: Array<PresetMeta>, online: Array<PresetMeta>): Array<PresetMeta> {
     const out: Array<PresetMeta> = [];
     for (let i = 0; i < builtin.length; i++) {
-      let replaced: boolean = false;
-      for (let j = 0; j < online.length; j++) {
-        if (online[j].name === builtin[i].name) {
-          replaced = true;
+      out.push(builtin[i]);
+    }
+    for (let i = 0; i < online.length; i++) {
+      let dup: boolean = false;
+      for (let j = 0; j < builtin.length; j++) {
+        if (online[i].name === builtin[j].name) {
+          dup = true;
           break;
         }
       }
-      if (!replaced) {
-        out.push(builtin[i]);
+      if (!dup) {
+        out.push(online[i]);
       }
-    }
-    for (let i = 0; i < online.length; i++) {
-      out.push(online[i]);
     }
     return out;
   }
@@ -263,7 +280,37 @@ export struct PresetPage {
   /** 按当前关键词重新分组（按游戏中文名 / 别名 / 包名搜索，大小写不敏感） */
   private applyFilter(): void {
     const filtered: Array<PresetMeta> = PresetLibrary.filterByQuery(this.games, this.metas, this.query);
-    this.groups = PresetLibrary.grouped(this.games, filtered);
+    this.visibleCount = filtered.length;
+    const canFilter: boolean = this.hubSnap.connected && this.hubSnap.capability.presetFamily >= 0;
+    if (!canFilter) {
+      this.groups = PresetLibrary.grouped(this.games, filtered);
+      this.otherGroups = [];
+      this.otherCount = 0;
+      return;
+    }
+    const applicable: Array<PresetMeta> = [];
+    const others: Array<PresetMeta> = [];
+    const snapshot: ActiveDeviceSnapshot = this.hubSnap;
+    for (let i = 0; i < filtered.length; i++) {
+      if (DeviceCompat.isMappingApplicable(filtered[i].device, snapshot)) {
+        applicable.push(filtered[i]);
+      } else {
+        others.push(filtered[i]);
+      }
+    }
+    this.groups = PresetLibrary.grouped(this.games, applicable);
+    this.otherGroups = PresetLibrary.grouped(this.games, others);
+    this.otherCount = others.length;
+    this.visibleCount = applicable.length;
+  }
+
+  /** 按当前设备型号筛选的提示（未连接时说明显示全部） */
+  private deviceFilterHint(): string {
+    if (!this.hubSnap.connected || this.hubSnap.capability.presetFamily < 0) {
+      return '连接设备后可按型号筛选：当前显示全部方案';
+    }
+    return `已按当前设备 ${this.hubSnap.modelLabel} 筛选：${this.visibleCount} 个适用` +
+      (this.otherCount > 0 ? `，另有 ${this.otherCount} 个其他机型方案` : '');
   }
 
   private static metaKey(meta: PresetMeta): string {
@@ -551,8 +598,11 @@ export struct PresetPage {
     })
     .onShown(() => {
       // 从编辑器保存/删除本地配置后返回本页：刷新「我的配置」与连接态
-      this.connected = this.session.snapshot().connected;
+      this.hubSnap = this.hub.snapshot();
+      this.connected = this.hubSnap.connected;
+      this.developerMode = this.hubSnap.developerMode;
       this.loadSaved();
+      this.applyFilter();
     })
     // 系统返回：按覆盖层级先关浮层，不直接退出预设页（避免丢失正在粘贴/查看的配置）。
     .onBackPressed(() => {
@@ -579,7 +629,7 @@ export struct PresetPage {
 
   @Builder
   listCard(): void {
-    SectionCard({ title: '推荐配置', subtitle: `${this.metas.length} 个` }) {
+    SectionCard({ title: '推荐配置', subtitle: `${this.visibleCount} 个` }) {
       Column({ space: 10 }) {
         Text('安卓版 App 自带的键位方案，可直接写入键盘。游戏中文名按包名推断，仅供参考。')
           .fontSize(13)
@@ -597,6 +647,12 @@ export struct PresetPage {
             this.query = v;
             this.applyFilter();
           })
+        Text(this.deviceFilterHint())
+          .fontSize($r('app.float.font_caption'))
+          .fontColor(this.hubSnap.connected ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
+          .lineHeight(18)
+          .width('100%')
+          .accessibilityText(this.deviceFilterHint())
 
         Row() {
           Blank()
@@ -725,9 +781,12 @@ export struct PresetPage {
           } else {
             EmptyTip('没有可用的内置预设')
           }
-        } else if (this.groups.length === 0) {
+        } else if (this.groups.length === 0 && this.otherCount === 0) {
           EmptyTip('没有匹配的预置，换个关键词试试')
         } else {
+          if (this.groups.length === 0) {
+            EmptyTip(`当前设备没有适用的推荐配置；下方 ${this.otherCount} 个其他机型方案可查看`)
+          }
           ForEach(this.groups, (group: PresetGroup) => {
             Column({ space: 8 }) {
               Row({ space: 8 }) {
@@ -816,6 +875,80 @@ export struct PresetPage {
             }
             .width('100%')
           }, (group: PresetGroup) => group.gameId.length > 0 ? group.gameId : 'other')
+
+          if (this.otherCount > 0) {
+            Column({ space: 8 }) {
+              Row() {
+                Column({ space: 2 }) {
+                  Text(`其他机型方案（${this.otherCount}）`)
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_primary'))
+                  Text(`不适用于当前 ${this.hubSnap.modelLabel}，可能键位错位`)
+                    .fontSize($r('app.float.font_caption'))
+                    .fontColor($r('app.color.text_tertiary'))
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                Text(this.otherExpanded ? '收起' : '展开')
+                  .fontSize(13)
+                  .fontColor($r('app.color.brand_text'))
+                  .padding({ left: 12, right: 4, top: 12, bottom: 12 })
+                  .constraintSize({ minHeight: $r('app.float.touch_min') })
+                  .onClick(() => {
+                    this.otherExpanded = !this.otherExpanded;
+                  })
+                  .accessibilityText(this.otherExpanded ? '收起其他机型方案' : '展开其他机型方案')
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              .padding({ top: 8, bottom: 2 })
+              if (this.otherExpanded) {
+                ForEach(this.otherGroups, (group: PresetGroup) => {
+                  Column({ space: 4 }) {
+                    Text(group.gameName)
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_secondary'))
+                      .width('100%')
+                    ForEach(group.presets, (meta: PresetMeta) => {
+                      Row({ space: 8 }) {
+                        Column({ space: 2 }) {
+                          Text(meta.title.length > 0 ? meta.title : meta.name)
+                            .fontSize($r('app.float.font_body'))
+                            .fontColor($r('app.color.text_primary'))
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(`${meta.keyCount} 键${meta.ratio.length > 0 ? ' · ' + meta.ratio : ''} · ` +
+                            `适用 ${PresetPage.deviceLabel(meta.device)}`)
+                            .fontSize($r('app.float.font_caption'))
+                            .fontColor($r('app.color.text_tertiary'))
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .layoutWeight(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(16)
+                          .fontColor([$r('app.color.text_tertiary')])
+                      }
+                      .width('100%')
+                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                      .constraintSize({ minHeight: $r('app.float.touch_min') })
+                      .backgroundColor($r('app.color.bg_card_alt'))
+                      .borderRadius($r('app.float.radius_card_sm'))
+                      .onClick(() => {
+                        this.openPresetDetail(meta);
+                      })
+                      .accessibilityText(`其他机型方案 ${meta.title}，不适用于当前设备，打开详情`)
+                      .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    }, (meta: PresetMeta) => `other-${meta.source}-${meta.name}`)
+                  }
+                  .width('100%')
+                }, (group: PresetGroup) => `other-${group.gameId.length > 0 ? group.gameId : 'other'}`)
+              }
+            }
+            .width('100%')
+          }
         }
       }
       .width('100%')
@@ -826,6 +959,18 @@ export struct PresetPage {
    * 「我的配置」（#82-2）：本地 EditStore 里的存档，每条旁带「应用」直达 0x2102 A 空间，
    * 不必先载入编辑器再「保存到外设」。
    */
+  /** 「我的配置」某条记录是否适用于当前设备（未连接/未知型号时不拦） */
+  private savedApplicable(meta: EditedMappingMeta): boolean {
+    return DeviceCompat.isMappingApplicable(meta.deviceType, this.hubSnap);
+  }
+
+  private savedInapplicableText(meta: EditedMappingMeta): string {
+    if (!this.hubSnap.connected || this.savedApplicable(meta)) {
+      return '';
+    }
+    return DeviceCompat.mismatchText(meta.deviceType, this.hubSnap);
+  }
+
   /** 打开本地配置详情：从 EditStore 读出控件，按「键名 + 功能」列出——「我的配置」也能看键位布局。 */
   private openSavedDetail(meta: EditedMappingMeta): void {
     let m: EditMapping | null = null;
@@ -922,12 +1067,24 @@ export struct PresetPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
               .width('100%')
+            if (this.savedInapplicableText(this.savedDetailMeta).length > 0) {
+              Text(this.savedInapplicableText(this.savedDetailMeta))
+                .fontSize($r('app.float.font_caption'))
+                .fontColor($r('app.color.danger'))
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .backgroundColor($r('app.color.danger_soft'))
+                .borderRadius($r('app.float.radius_card_sm'))
+            }
 
             UiButton({
-              label: '写入键盘（推荐）',
+              label: this.savedApplicable(this.savedDetailMeta)
+                ? (this.hubSnap.isUsb() ? '发送到 USB 幽眼' : '写入键盘（推荐）')
+                : '不适用于当前设备',
               kind: 0,
               showIcon: true,
               icon: $r('sys.symbol.bolt'),
+              isEnabled: this.savedApplicable(this.savedDetailMeta) && !this.applying,
               onTap: (): void => {
                 this.savedDetailVisible = false;
                 this.askApplySaved(this.savedDetailMeta);
@@ -991,15 +1148,29 @@ export struct PresetPage {
               // 左侧可点：打开本地配置的键位布局详情（右侧「写入」是兄弟节点，不嵌套点击）。
               Row({ space: 4 }) {
                 Column({ space: 3 }) {
-                  Text(meta.title.length > 0 ? meta.title : meta.name)
-                    .fontSize($r('app.float.font_body'))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.text_primary'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(meta.game.length > 0 ? `${meta.controls} 个控件 · ${meta.game}` : `${meta.controls} 个控件`)
+                  Row({ space: 6 }) {
+                    Text(meta.title.length > 0 ? meta.title : meta.name)
+                      .fontSize($r('app.float.font_body'))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_primary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                    if (this.hub.isLocalMirrorName(meta.name)) {
+                      Text('当前设备')
+                        .fontSize($r('app.float.font_micro'))
+                        .fontColor($r('app.color.brand_text'))
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .backgroundColor($r('app.color.brand_soft'))
+                        .borderRadius($r('app.float.radius_pill'))
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  Text((meta.game.length > 0 ? `${meta.controls} 个控件 · ${meta.game}` : `${meta.controls} 个控件`) +
+                    (this.savedApplicable(meta) ? '' : ` · 不适用于当前 ${this.hubSnap.modelLabel}`))
                     .fontSize($r('app.float.font_caption'))
-                    .fontColor($r('app.color.text_tertiary'))
+                    .fontColor(this.savedApplicable(meta) ? $r('app.color.text_tertiary') : $r('app.color.danger'))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
@@ -1018,19 +1189,23 @@ export struct PresetPage {
               .accessibilityText(`查看本地配置 ${meta.title.length > 0 ? meta.title : meta.name} 的按键布局`)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
 
-              Text(this.applying ? '写入中' : '写入')
+              Text(this.applying ? '写入中' : (this.savedApplicable(meta) ? '写入' : '不适用'))
                 .fontSize(13)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.connected ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
+                .fontColor(this.connected && this.savedApplicable(meta)
+                  ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
                 .padding({ left: 13, right: 13, top: 11, bottom: 11 })
-                .backgroundColor(this.connected ? $r('app.color.brand_soft') : $r('app.color.neutral_soft'))
+                .backgroundColor(this.connected && this.savedApplicable(meta)
+                  ? $r('app.color.brand_soft') : $r('app.color.neutral_soft'))
                 .borderRadius($r('app.float.radius_button'))
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
-                .enabled(!this.applying)
+                .enabled(!this.applying && this.savedApplicable(meta))
                 .onClick(() => {
                   this.askApplySaved(meta);
                 })
-                .accessibilityText(`将本地配置 ${meta.title} 写入键盘配置 1（常用 / 自动）`)
+                .accessibilityText(this.savedApplicable(meta)
+                  ? `将本地配置 ${meta.title} 写入当前设备`
+                  : `${meta.title} 不适用于当前设备`)
                 .accessibilityRole(AccessibilityRoleType.BUTTON)
             }
             .width('100%')
@@ -1119,11 +1294,14 @@ export struct PresetPage {
           }
           // 把主要操作放在按键列表之前，避免用户先扫过长列表才找到「写入键盘」。
           UiButton({
-            label: this.applying ? '正在写入键盘…' : '写入键盘（推荐）',
+            label: this.applying ? '正在写入键盘…'
+              : (DeviceCompat.isMappingApplicable(this.detailDevice, this.hubSnap)
+                ? (this.hubSnap.isUsb() ? '发送到 USB 幽眼' : '写入键盘（推荐）')
+                : '不适用于当前设备'),
             kind: 0,
             showIcon: true,
             icon: $r('sys.symbol.bolt'),
-            isEnabled: !this.applying,
+            isEnabled: !this.applying && DeviceCompat.isMappingApplicable(this.detailDevice, this.hubSnap),
             onTap: (): void => {
               this.askApplyDetail();
             }
@@ -1153,7 +1331,9 @@ export struct PresetPage {
           }
           .width('100%')
 
-          Text('写入会覆盖键盘的「配置 1（常用 / 自动）」，写前确认并自动备份；分享不会改动键盘。')
+          Text(this.hubSnap.isUsb()
+            ? 'USB 写入会覆盖设备当前映射，无回读校验；发送成功后会自动保存本地副本，方便下次微调。分享不会改动设备。'
+            : '写入会覆盖键盘的「配置 1（常用 / 自动）」，写前确认并自动备份；分享不会改动键盘。')
             .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .lineHeight(18)
@@ -1164,6 +1344,16 @@ export struct PresetPage {
             .fontColor($r('app.color.text_secondary'))
             .lineHeight(21)
             .width('100%')
+          if (DeviceCompat.mismatchText(this.detailDevice, this.hubSnap).length > 0) {
+            Text(DeviceCompat.mismatchText(this.detailDevice, this.hubSnap))
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.danger'))
+              .lineHeight(18)
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .backgroundColor($r('app.color.danger_soft'))
+              .borderRadius($r('app.float.radius_card_sm'))
+          }
           if (this.developerMode) {
             InfoRow({ label: '游戏包名', value: this.detailGame.length > 0 ? this.detailGame : '-' })
             InfoRow({ label: '型号号段', value: `${this.detailDevice}` })
@@ -1477,16 +1667,12 @@ export struct PresetPage {
 
   /** 写入前把「当前连接设备」的真实画像同步到映射副本（与 EditorPage.syncDeviceProfile 同口径） */
   private syncDeviceProfile(m: EditMapping): void {
-    const snap: ConnSnapshot = this.session.snapshot();
-    if (snap.capability.type >= 0) {
-      m.deviceType = snap.capability.type;
-    }
-    if (snap.firmwareMajor >= 0 && snap.firmwareMinor >= 0 && snap.firmwareGit >= 0) {
-      m.firmwareMajor = snap.firmwareMajor;
-      m.firmwareMinor = snap.firmwareMinor;
-      m.firmwareGit = snap.firmwareGit;
-    }
-    m.strategyCode = 0;
+    const p: EditMapping = this.hub.profileForWrite(m, XyConst.SLOT_A, this.screenMin());
+    m.deviceType = p.deviceType;
+    m.firmwareMajor = p.firmwareMajor;
+    m.firmwareMinor = p.firmwareMinor;
+    m.firmwareGit = p.firmwareGit;
+    m.strategyCode = p.strategyCode;
     m.slot = XyConst.SLOT_A;
     m.screenMin = this.screenMin();
   }
@@ -1496,7 +1682,7 @@ export struct PresetPage {
     if (this.applying) {
       return false;
     }
-    if (!this.session.snapshot().connected) {
+    if (!this.hubSnap.connected) {
       showToast(this.getUIContext(), '请先连接键盘，再应用到外设', AppConst.TOAST_DEFAULT_MS);
       return false;
     }
@@ -1505,8 +1691,7 @@ export struct PresetPage {
 
   /** 把 MappingPreset 物化为可写入的 EditMapping（走编辑器同一条 fromPresetText 链路） */
   private presetToMapping(preset: MappingPreset): EditMapping | null {
-    const snap: ConnSnapshot = this.session.snapshot();
-    const deviceType: number = snap.capability.type >= 0 ? snap.capability.type : preset.device;
+    const deviceType: number = this.hubSnap.type >= 0 ? this.hubSnap.type : preset.device;
     const mapping: EditMapping = EditCodec.fromPresetText(PresetCodec.serialize(preset), 0,
       XyConst.SLOT_A, deviceType, this.currentRatio());
     if (EditCodec.lastPresetError.length > 0) {
@@ -1531,14 +1716,7 @@ export struct PresetPage {
 
   /** 预置里的 device 是安卓型号号段（3=King 系 / 6=K3 系），转成玩家看得懂的型号名 */
   private static deviceLabel(device: number): string {
-    const list: Array<HjModelInfo> = HjDeviceName.candidates();
-    const names: Array<string> = [];
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].type === device && names.indexOf(list[i].label) < 0) {
-        names.push(list[i].label);
-      }
-    }
-    return names.length > 0 ? names.join(' / ') : '其他机型';
+    return DeviceCompat.typeLabel(device);
   }
 
   private askApplyMeta(meta: PresetMeta): void {
@@ -1552,7 +1730,7 @@ export struct PresetPage {
       }
       const mapping: EditMapping | null = this.presetToMapping(r.preset);
       if (mapping !== null) {
-        this.confirmApply(mapping, PresetPage.metaLabel(meta), r.preset.ratio);
+        this.confirmApply(mapping, PresetPage.metaLabel(meta), r.preset.ratio, r.preset.device);
       }
     }).catch((e: BusinessError): void => {
       AppLog.warn('ui', `应用预置前读取失败：${e.code}`, e);
@@ -1564,6 +1742,11 @@ export struct PresetPage {
     if (!this.canApplyNow()) {
       return;
     }
+    if (!DeviceCompat.isMappingApplicable(this.detailDevice, this.hubSnap)) {
+      showToast(this.getUIContext(),
+        DeviceCompat.mismatchText(this.detailDevice, this.hubSnap) + '；请先切换设备或先「微调键位」再保存', AppConst.TOAST_LONG_MS);
+      return;
+    }
     if (this.detailKeys.length === 0) {
       showToast(this.getUIContext(), '当前没有可应用的方案', AppConst.TOAST_DEFAULT_MS);
       return;
@@ -1571,7 +1754,8 @@ export struct PresetPage {
     const preset: MappingPreset = this.currentPreset();
     const mapping: EditMapping | null = this.presetToMapping(preset);
     if (mapping !== null) {
-      this.confirmApply(mapping, this.detailTitle.length > 0 ? this.detailTitle : '当前方案', this.detailRatio);
+      this.confirmApply(mapping, this.detailTitle.length > 0 ? this.detailTitle : '当前方案', this.detailRatio,
+        this.detailDevice);
     }
   }
 
@@ -1584,8 +1768,9 @@ export struct PresetPage {
       showToast(this.getUIContext(), '读取本地配置失败，可能已被删除', AppConst.TOAST_DEFAULT_MS);
       return;
     }
+    const sourceDevice: number = meta.deviceType;
     this.syncDeviceProfile(mapping);
-    this.confirmApply(mapping, meta.title.length > 0 ? meta.title : meta.name, mapping.ratio);
+    this.confirmApply(mapping, meta.title.length > 0 ? meta.title : meta.name, mapping.ratio, sourceDevice);
   }
 
   /** iOS F3：「添加到我的配置」——把当前详情方案保存成一份本地存档（不改设备、不覆盖已有存档） */
@@ -1604,6 +1789,8 @@ export struct PresetPage {
     const name: string = this.uniqueSavedName(base);
     mapping.title = name;
     mapping.desc = '从推荐配置添加';
+    // docs/35 §5.1：添加到我的配置时保留「来源机型段」，不要写成当前连接型号（否则会被误判为当前设备适用）。
+    mapping.deviceType = preset.device;
     const ok: boolean = EditStore.save(name, mapping);
     if (!ok) {
       showToast(this.getUIContext(), '添加到我的配置失败，请检查存储空间后重试', AppConst.TOAST_LONG_MS);
@@ -1642,14 +1829,12 @@ export struct PresetPage {
     return clean.substring(0, Math.max(1, 40 - fallbackSuffix.length)) + fallbackSuffix;
   }
 
-  /** 覆盖 A 空间前必须确认（#82 红线：不允许没确认就覆盖用户 A 空间） */
-  private confirmApply(mapping: EditMapping, label: string, ratio: string = ''): void {
-    const issues: Array<string> = EditCodec.validate(mapping);
-    // code 中-4：把宏校验并入写前校验，宏不合法（缺宏/缺动作/超槽位）时阻止一键应用
-    const macroIssues: Array<string> = MacroStore.validateForWrite(mapping);
-    for (let i = 0; i < macroIssues.length; i++) {
-      issues.push(macroIssues[i]);
-    }
+  /**
+   * 覆盖设备当前映射前必须确认（#82 红线：不允许没确认就覆盖用户 A 空间）。
+   * 统一走 DeviceHub 的校验与写入；USB 无回读 → 文案不再说“校验一致”，改为提示会保存本地副本。
+   */
+  private confirmApply(mapping: EditMapping, label: string, ratio: string = '', sourceDevice: number = 0): void {
+    const issues: Array<string> = this.hub.validateMapping(mapping);
     if (issues.length > 0) {
       showToast(this.getUIContext(), `无法应用：${issues[0]}`, AppConst.TOAST_LONG_MS);
       return;
@@ -1660,14 +1845,22 @@ export struct PresetPage {
       ? `\n注意：该配置与当前手机分辨率不匹配（配置按 ${ratio} 制作，当前屏幕为 ${curRatio}）。` +
         '应用后需要自行调整按键位置。'
       : '';
-    const message: string = `将把「${label}」（${mapping.controls.length} 个按键）写入键盘` +
-      `${PresetPage.APPLY_SPACE_LABEL}，覆盖当前映射。${ratioNote}是否继续？`;
+    const mismatch: string = DeviceCompat.mismatchText(sourceDevice, this.hubSnap);
+    const mismatchNote: string = mismatch.length > 0 ? `\n注意：${mismatch}。` : '';
+    const usb: boolean = this.hubSnap.isUsb();
+    const model: string = this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB 幽眼';
+    const message: string = usb
+      ? `将把「${label}」（${mapping.controls.length} 个按键）发送到 ${model}。\n\n` +
+        'USB 写入没有回读校验（无 ACK），发送成功只代表已发送到设备，是否生效请到游戏里验证；' +
+        '发送成功后会自动在「我的配置」保存一份本地副本，方便下次微调。' + ratioNote + mismatchNote + '\n是否继续？'
+      : `将把「${label}」（${mapping.controls.length} 个按键）写入键盘` +
+        `${PresetPage.APPLY_SPACE_LABEL}，覆盖当前映射。` + ratioNote + mismatchNote + '是否继续？';
     try {
       this.getUIContext().showAlertDialog({
-        title: '写入键盘',
+        title: usb ? '发送到 USB 幽眼' : '写入键盘',
         message: message,
         primaryButton: {
-          value: '覆盖并写入',
+          value: usb ? '覆盖并发送' : '覆盖并写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doApply(mapping, label);
@@ -1688,7 +1881,7 @@ export struct PresetPage {
     if (this.applying) {
       return;
     }
-    if (!this.session.snapshot().connected) {
+    if (!this.hubSnap.connected) {
       showToast(this.getUIContext(), '请先连接键盘，再应用到外设', AppConst.TOAST_DEFAULT_MS);
       return;
     }
@@ -1696,130 +1889,34 @@ export struct PresetPage {
     try {
       // 确认期间设备画像/连接可能变化：写入前按最新快照再同步一次并复校验
       this.syncDeviceProfile(mapping);
-      const issues: Array<string> = EditCodec.validate(mapping);
-      const macroIssues: Array<string> = MacroStore.validateForWrite(mapping);
-      for (let i = 0; i < macroIssues.length; i++) {
-        issues.push(macroIssues[i]);
-      }
+      const issues: Array<string> = this.hub.validateMapping(mapping);
       if (issues.length > 0) {
         showToast(this.getUIContext(), `无法应用：${issues[0]}`, AppConst.TOAST_LONG_MS);
         return;
       }
       // 与 EditorPage.doWrite 同口径：写前把宏库顺序整理成槽位顺序（不改任何字节）
       MacroStore.normalizeLibraryOrder(mapping);
-      const screenMin: number = this.screenMin();
-      const cfg = EditCodec.toXy(mapping, screenMin);
-      cfg.slot = XyConst.SLOT_A;
-      const blob: Uint8Array = XiaoyaoCodec.encode(cfg, screenMin);
-      if (XiaoyaoCodec.lastEncodeTruncated) {
-        showToast(this.getUIContext(), '内容太长，已停止（避免写坏键盘）', AppConst.TOAST_LONG_MS);
+      const opts: DeviceWriteOptions = new DeviceWriteOptions();
+      opts.slot = XyConst.SLOT_A;
+      opts.screenMin = this.screenMin();
+      const result: DeviceWriteResult = await this.hub.writeMapping(mapping, opts);
+      if (!result.ok) {
+        if (result.message.length > 0) {
+          showToast(this.getUIContext(), result.message, AppConst.TOAST_LONG_MS);
+        }
         return;
       }
-      if (blob.length > XyConst.MAX_BLOB) {
-        showToast(this.getUIContext(), this.developerMode
-          ? `编码后 ${blob.length} 字节，超过 ${XyConst.MAX_BLOB} 上限`
-          : '内容太长，已停止（避免写坏键盘）', AppConst.TOAST_LONG_MS);
-        return;
-      }
-      // 写前备份 A 空间；读失败 != 空间为空 → 无备份不允许覆盖
-      const before: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
-      if (before.length > 0) {
-        SettingsStore.setXyBackup(XyConst.SLOT_A, PresetPage.bytesToHex(before));
-        AppLog.info('xy', `预置页写入前已备份 A 空间（${before.length} 字节）`);
-      } else {
-        const readErr: number = this.session.getLastMapReadError();
-        if (readErr !== 0) {
-          showToast(this.getUIContext(), this.developerMode
-            ? `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`
-            : '写前读取失败，无法备份，已取消写入；请靠近键盘后重试', AppConst.TOAST_LONG_MS);
-          AppLog.warn('xy', `预置页写前回读失败（${readErr}），取消写入`);
-          return;
-        }
-        AppLog.info('xy', '预置页写前 A 空间为空（读取成功，按首次写入处理）');
-      }
-      const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
-      const rcText: string = XyConst.describeError(rc);
-      if (rc !== XyConst.ERR_OK) {
-        showToast(this.getUIContext(),
-          this.developerMode ? `写入失败（返回码 ${rc}）：${rcText}` : `写入失败：${rcText}`, AppConst.TOAST_LONG_MS);
-        return;
-      }
-      // 写后回读逐字节比对；header[3] 是调用方传值，设备回读恒为 0，跳过
-      const after: Uint8Array = await this.session.readDeviceMap(XyConst.SLOT_A);
-      if (after.length === 0) {
-        showToast(this.getUIContext(), `写入${rcText}，但读回来是空的（可能没真的写进去）`, AppConst.TOAST_LONG_MS);
-        return;
-      }
-      let diff: number = 0;
-      const n: number = Math.min(after.length, blob.length);
-      for (let i = 0; i < n; i++) {
-        if (i === XiaoyaoCodec.HEADER_CALLER_OFFSET) {
-          continue;
-        }
-        if (after[i] !== blob[i]) {
-          diff++;
-        }
-      }
-      diff += Math.abs(after.length - blob.length);
-      if (diff === 0) {
-        // code 中-4：映射写入一致后还要按 plans 写 0x2100（按键宏）；没有宏时不写。
-        // 参考 EditorPage.writeDeviceMacros：宏失败不报成功、不刷新「当前生效方案」。
-        const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(mapping, screenMin);
-        let macroFail: string = '';
-        for (let i = 0; i < plans.length; i++) {
-          const p: MacroWritePlan = plans[i];
-          if (p.bytes.length === 0 || p.bytes.length > MacroCodec.MAX_BYTES) {
-            macroFail = `映射已写入，但按键宏「${p.macro.name}」数据异常，已停止写入；请到编辑器检查该按键宏`;
-            AppLog.warn('xy', `预置页按键宏编码长度异常（${p.bytes.length} 字节，槽位 ${p.slot}）`);
-            break;
-          }
-          const mrc: number = await this.session.writeXiaoyaoMacro(p.bytes, p.slot);
-          if (mrc !== 0) {
-            macroFail = this.developerMode
-              ? `映射已写入，但按键宏「${p.macro.name}」写入失败（槽位 ${p.slot}，返回码 ${mrc}：` +
-                `${XyConst.describeError(mrc)}）；请靠近键盘后重试`
-              : `映射已写入，但按键宏「${p.macro.name}」写入失败；请靠近键盘后重试`;
-            AppLog.warn('xy', `预置页按键宏写入失败：${p.macro.name} slot=${p.slot} rc=${mrc}`);
-            break;
-          }
-          AppLog.info('xy', `预置页按键宏「${p.macro.name}」已写入 0x2100 槽位 ${p.slot}（${p.bytes.length} 字节）`);
-        }
-        if (macroFail.length > 0) {
-          showToast(this.getUIContext(), macroFail, AppConst.TOAST_LONG_MS);
-        } else {
-          const macroText: string = plans.length > 0 ? `，按键宏 ${plans.length} 个` : '';
-          const bytesText: string = this.developerMode ? `（${blob.length} 字节）` : '';
-          showToast(this.getUIContext(),
-            `已写入键盘${PresetPage.APPLY_SPACE_LABEL}并校验一致${macroText}${bytesText}`, AppConst.TOAST_LONG_MS);
-          this.rememberApplied(label);
-        }
-      } else {
-        showToast(this.getUIContext(),
-          this.developerMode
-            ? `已写入但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`
-            : '已写入，但回读校验不一致，请重试', AppConst.TOAST_LONG_MS);
-      }
-      AppLog.info('xy', `预置页一键应用 A 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
+      showToast(this.getUIContext(), result.message, AppConst.TOAST_LONG_MS);
+      this.rememberApplied(label);
+      // USB D4 写成功会生成/更新本地副本 → 刷新「我的配置」
+      this.loadSaved();
     } catch (e) {
-      if (XiaoyaoCodec.lastEncodeTruncated) {
-        showToast(this.getUIContext(), '内容太长，已停止（避免写坏键盘）', AppConst.TOAST_LONG_MS);
-      } else {
-        const err: BusinessError = e as BusinessError;
-        AppLog.warn('xy', `预置页应用 A 空间异常：code=${err.code} message=${err.message}`, e);
-        showToast(this.getUIContext(), `应用失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
-      }
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('xy', `预置页写入异常：code=${err.code} message=${err.message}`, e);
+      showToast(this.getUIContext(), `应用失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
     } finally {
       this.applying = false;
     }
-  }
-
-  private static bytesToHex(bytes: Uint8Array): string {
-    let s: string = '';
-    for (let i = 0; i < bytes.length; i++) {
-      const h: string = bytes[i].toString(16).toUpperCase();
-      s += (h.length < 2 ? '0' + h : h) + (i === bytes.length - 1 ? '' : ' ');
-    }
-    return s;
   }
 
   /**
@@ -1833,8 +1930,8 @@ export struct PresetPage {
     if (this.pathStack !== undefined) {
       // 未连接也允许进入编辑器查看/编辑（写入键盘仍需连接）；否则用户无法在无键盘时预览键位。
       this.pathStack.pushPath({ name: RouteName.EDITOR });
-      showToast(this.getUIContext(), HjSession.get().snapshot().connected ? '已载入到编辑器'
-        : '未连接键盘：可查看和编辑，写入需连接', AppConst.TOAST_LONG_MS);
+      showToast(this.getUIContext(), this.hubSnap.connected ? '已载入到编辑器'
+        : '未连接设备：可查看和编辑，写入需连接', AppConst.TOAST_LONG_MS);
       return;
     }
     showToast(this.getUIContext(), '已暂存；请进入键位设置载入', AppConst.TOAST_LONG_MS);
@@ -1984,9 +2081,11 @@ export struct PresetPage {
     }
     const warn: string = result.warnings.length > 0 ? `；警告 ${result.warnings.length} 条：${result.warnings[0]}` : '';
     const ratioText: string = result.preset.ratio.length > 0 ? `，比例 ${result.preset.ratio}` : '，未标比例（custom.d）';
+    const compatText: string = DeviceCompat.mismatchText(result.preset.device, this.hubSnap);
     this.importResult =
       `解析成功：${result.preset.title}（${result.preset.keys.length} 键，适用机型 ` +
-      `${PresetPage.deviceLabel(result.preset.device)}${ratioText}）${warn}`;
+      `${PresetPage.deviceLabel(result.preset.device)}${ratioText}）${warn}` +
+      (compatText.length > 0 ? `；${compatText}` : '');
     // #29：把导入结果接到详情/载入链路，避免「解析成功但无处可用」
     // 先递增选择序号，挡住仍在途的列表行读取结果覆盖刚导入的方案。
     this.selectSeq += 1;

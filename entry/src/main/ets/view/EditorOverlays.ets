@@ -189,6 +189,8 @@ export struct LoadDataPanel {
   @Prop presetNames: Array<string> = [];
   /** 当前编辑器的数据来源（'A空间' / 'M空间' / '预置:xxx' / 存档名），用于预选与「当前」标记 */
   @Prop loadedFrom: string = '';
+  /** 当前设备是否能回读（BLE=true；USB D4=false → 隐藏「从键盘读取」两组） */
+  @Prop canReadDevice: boolean = true;
   /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
   @Prop insetLeft: number = 0;
   @Prop insetTop: number = 0;
@@ -352,18 +354,26 @@ export struct LoadDataPanel {
 
       List() {
         // ---- 分组 1：从键盘读取（#86 用玩家语言：配置 1 / 配置 2，括号里保留 A/M 便于排障）----
-        ListItem() {
-          Text('键盘里的两套键位（游戏内按 Win+Alt+1 / 2 切换）')
-            .fontSize(12).fontColor($r('app.color.editor_text_tertiary')).width('100%')
-            .padding({ top: 6, bottom: 4, left: 8 })
-        }
-        ListItem() {
-          this.loadRow('配置 1（常用 / 自动）',
-            this.loadedFrom === 'A空间' ? '当前 · Win+Alt+1' : 'Win+Alt+1', 1)
-        }
-        ListItem() {
-          this.loadRow('配置 2（备用 / 手动）',
-            this.loadedFrom === 'M空间' ? '当前 · Win+Alt+2' : 'Win+Alt+2', 2)
+        if (this.canReadDevice) {
+          ListItem() {
+            Text('键盘里的两套键位（游戏内按 Win+Alt+1 / 2 切换）')
+              .fontSize(12).fontColor($r('app.color.editor_text_tertiary')).width('100%')
+              .padding({ top: 6, bottom: 4, left: 8 })
+          }
+          ListItem() {
+            this.loadRow('配置 1（常用 / 自动）',
+              this.loadedFrom === 'A空间' ? '当前 · Win+Alt+1' : 'Win+Alt+1', 1)
+          }
+          ListItem() {
+            this.loadRow('配置 2（备用 / 手动）',
+              this.loadedFrom === 'M空间' ? '当前 · Win+Alt+2' : 'Win+Alt+2', 2)
+          }
+        } else {
+          ListItem() {
+            Text('当前设备不支持回读：USB 幽眼没有读取映射的命令，请从本地存档或预置载入。')
+              .fontSize(11).fontColor($r('app.color.editor_text_tertiary')).width('100%')
+              .padding({ top: 6, bottom: 4, left: 8, right: 8 })
+          }
         }
 
         // ---- 分组 2：本地存档（原版列表主体）----

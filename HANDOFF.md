@@ -2,7 +2,7 @@
 
 > 本仓库是「HandJoy K3 键鼠 → 鸿蒙端工具」的完整工程与文档。
 > 目标：在一台**能连真机**的电脑上继续完成「逍遥模式写入」的真机验证与编辑器开发。
-> 最后更新：2026-12-16（第六轮整体审查；第五轮 #83/#84/#86 与第四轮 #48–#82 已合入 main 并关闭；第一/二/三轮已修复并真机回归；第二轮报告的数字与声明已按 #77 在 [docs/18](docs/18-second-round-report.md) 文末「第四轮勘误」订正；第四轮清单位于 Lead 的 docs/22）
+> 最后更新：2026-12-18（统一设备模型最终改造 P0–P4 已落地与真机 D4 验收，见 [docs/35](docs/35-unified-device-refactor.md) §6；上一轮 UI 重设计与 D4 联调见 [docs/34](docs/34-ui-redesign.md) §13–§16）
 
 ---
 
@@ -202,6 +202,7 @@ git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 `
 > 宏 55、编辑器 62、预置 33）与 225B 回读夹具逐字节回归；`devecocli build` 成功、`check lint` 0 error、`check arkts` 0 error。
 > **2026-12-16 第四轮（#48–#82）**：自检 协议 102 / 逍遥 90 / 桥接 54 / 宏 79 / 编辑 87 / 预置 34；`check lint` 0 error / 10 warning；`check arkts` 0 error / 58 文件 / 21 warning；明细见 `docs/22-fourth-round-report.md` 与 docs/18 文末勘误。
 > **2026-12-16 第五轮（#83–#86）**：预置 34→65（CatalogModel 27 + CatalogSync 4）、内置预置库 37（16 预置/8 游戏）、`check lint` 0 error / 9 warning、`check arkts` 0 error / 65 文件 / 22 warning；新增 catalog/、HelpPage、SafeArea 等，明细见 `docs/23-fifth-round-report.md`；iOS 对照见 `docs/24-ios-parity-audit.md`。
+> **2026-12-18 统一设备模型最终改造（docs/35）**：DeviceHub 统一 BLE/USB 当前设备；首页一张当前设备卡；预设/编辑器/输入测试/设置/设备页全部收口；D4「推荐→写入→D4 当前配置本地副本→微调→再发送」真机闭环；能力矩阵自检 16/16。同轮修复 16 份内置预置缺 direction/mouse、副本名冒号非法、USB 上下限 300→500。**K3 BLE 真机写入本轮未复验**（见 docs/35 §6.7）。
 > **2026-12-17 K3 真机验证（docs/33）**：已装 12:40 构建，K3 V2 在线；推荐配置去技术词/确认框比例提醒/压枪档命名/帮助 4 步/编辑器菜单/诊断页自检（105·54·79·89·49）通过；`helpVisible` 遮挡物理键用户确认；仓库已 **PUBLIC** + 启用 GitHub Pages → 在线同步「更新成功 16 项」→「已是最新」。未验写入类（当前生效方案刷新/saveAuto/引导卡）。下一步：用户新开会话重做 UI。
 > **2026-12-17 第九轮（幽眼 USB 静态补齐）**：K5/K6/K7 连发周期公式 `(50-freq)*5`（type20/type7）；USB 宏 10 槽/300B（`MacroStore`/`MacroCodec` 可选参数，BLE 默认不变）；K6 音频反向/麦克风 UI；Youyan 自检 49。剩余缺口见 `docs/32`。
 > **2026-12-17 第八轮（幽眼 USB；基于新基准 1.30.3.3326）**：新增 `protocol/YouyanProtocol.ets`、`ble/YouyanUsb.ets`、`ble/YouyanSession.ets`、`pages/YouyanPage.ets`（首页「USB 幽眼」入口）；D4（USB AOA 259）+ K5/K6/New K5（USB Host 387/388/389）；USB 包头版本字节 3/4（`XiaoyaoCodec.headerVersion`）；Youyan 自检 45；明细见 `docs/31-round8-youyan-usb.md`。

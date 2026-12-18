@@ -8,6 +8,8 @@
  * - 位置/安全区由页面包装层负责；这里只渲染卡片本体。
  */
 export class EditorGuideCardParams {
+  /** USB 幽眼：没有「配置 1 / 配置 2」，引导文案改「发送到 USB 幽眼」 */
+  usbMode: boolean = false;
   /** 点「选择相册截图」：页面调用既有 importBackground() */
   onPick: () => void = (): void => {
   };
@@ -50,7 +52,7 @@ export function EditorGuideCard(p: EditorGuideCardParams) {
       .fontColor($r('app.color.editor_text_primary'))
       .width('100%')
     Text('③ 把按键圆圈拖到游戏按钮上方（可用顶部透明度滑杆看清底层），点「保存 / 更多 → ' +
-      '保存到键盘 · 配置 1（常用 / 自动）」，再直接切回游戏就能开玩。')
+      (p.usbMode ? '发送到 USB 幽眼' : '保存到键盘 · 配置 1（常用 / 自动）') + '」，再直接切回游戏就能开玩。')
       .fontSize(13)
       .fontColor($r('app.color.editor_text_primary'))
       .width('100%')

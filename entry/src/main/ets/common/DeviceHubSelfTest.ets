@@ -1,0 +1,119 @@
+/**
+ * DeviceHub 能力矩阵自检（纯逻辑，不需要连接设备）：
+ * BLE K3 / USB D4 / USB K5 三种画像下 ActiveCapabilities 是否正确；
+ * D4 的配置兼容族、本地副本名字合法性、USB 单包上限（500，Android 1.30.3.3326）。
+ */
+import { ConnSnapshot } from '../ble/HjSession';
+import { YouyanSnapshot } from '../ble/YouyanSession';
+import { HjProtoGen } from '../ble/HjBleCentral';
+import { DeviceCapabilities } from './DeviceCapability';
+import { HjDeviceName } from './HjConst';
+import { ActiveDeviceSnapshot, DeviceCompat, DeviceHub, LinkKind } from './DeviceHub';
+import { EditStore } from './EditStore';
+import { YouyanConst } from '../protocol/YouyanProtocol';
+
+export class DeviceHubTestItem {
+  name: string = '';
+  expected: string = '';
+  actual: string = '';
+  pass: boolean = false;
+}
+
+function equal(items: Array<DeviceHubTestItem>, name: string, expected: string, actual: string): void {
+  const it: DeviceHubTestItem = new DeviceHubTestItem();
+  it.name = name;
+  it.expected = expected;
+  it.actual = actual;
+  it.pass = expected === actual;
+  items.push(it);
+}
+
+function bleSnap(name: string, connected: boolean, xy: boolean): ConnSnapshot {
+  const s: ConnSnapshot = new ConnSnapshot();
+  s.connected = connected;
+  s.deviceName = name;
+  s.capability = DeviceCapabilities.of(HjDeviceName.toModel(name, -1));
+  s.gen = HjProtoGen.V2;
+  s.xyAvailable = xy;
+  s.firmwareMajor = 8;
+  s.firmwareMinor = 5;
+  s.firmwareGit = 884;
+  return s;
+}
+
+function usbSnap(model: string, deviceType: number): YouyanSnapshot {
+  const s: YouyanSnapshot = new YouyanSnapshot();
+  s.model = model;
+  s.deviceType = deviceType;
+  s.connected = true;
+  s.fw.major = 8;
+  s.fw.minor = 9;
+  s.fw.git = 256;
+  return s;
+}
+
+export function runDeviceHubSelfTest(): Array<DeviceHubTestItem> {
+  const items: Array<DeviceHubTestItem> = [];
+  const k3: ConnSnapshot = bleSnap('HJ K3', true, true);
+  const d4: YouyanSnapshot = usbSnap('D4', 259);
+  const k5: YouyanSnapshot = usbSnap('K5', 387);
+
+  // 1) BLE K3 能力矩阵
+  const k3cap = DeviceHub.capabilityFor(LinkKind.BLE, k3, new YouyanSnapshot());
+  equal(items, '能力: BLE K3 → 可回读/可备份/2 槽', 'true/true/2',
+    `${k3cap.canReadback}/${k3cap.canBackup}/${k3cap.slots}`);
+  equal(items, '能力: BLE K3 → 键位槽+HID 切换+压枪', 'true/true/true',
+    `${k3cap.hasKeymapSlot}/${k3cap.hasHidSwitch}/${k3cap.hasRecoil}`);
+  equal(items, '能力: BLE K3 presetFamily=6', '6/King1 / K3',
+    `${k3cap.presetFamily}/${k3cap.presetFamilyLabel}`);
+
+  // 2) USB D4 能力矩阵：无回读、无备份、1 槽、压枪+间隔、无 flash/K5 设置
+  const dcap = DeviceHub.capabilityFor(LinkKind.USB, new ConnSnapshot(), d4);
+  equal(items, '能力: USB D4 → 不可回读/不可备份/1 槽', 'false/false/1',
+    `${dcap.canReadback}/${dcap.canBackup}/${dcap.slots}`);
+  equal(items, '能力: USB D4 → 压枪+间隔+可写映射', 'true/true/true',
+    `${dcap.hasGun}/${dcap.hasIntervals}/${dcap.canEditMapping}`);
+  equal(items, '能力: USB D4 → 无 flash log / 无 HID 切换', 'false/false',
+    `${dcap.hasFlashLog}/${dcap.hasHidSwitch}`);
+  equal(items, '能力: USB D4 presetFamily=3（产品兼容族，非 Android 严格行为）', '3',
+    `${dcap.presetFamily}`);
+
+  // 3) USB K5：新编码未移植 → 能力层拦写入
+  const k5cap = DeviceHub.capabilityFor(LinkKind.USB, new ConnSnapshot(), k5);
+  equal(items, '能力: USB K5 → 映射写入被能力门禁拦下', 'false/true',
+    `${k5cap.canEditMapping}/${k5cap.mappingBlockReason.length > 0}`);
+  equal(items, '能力: USB K5 → flash+K5 设置', 'true/true',
+    `${k5cap.hasFlashLog}/${k5cap.hasK5Settings}`);
+
+  // 4) 配置机型兼容：D4(259) ↔ device3 族；K3(6) 不适用 D4；旧 K3 存档对 D4 禁用
+  const d4active: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  d4active.kind = LinkKind.USB;
+  d4active.connected = true;
+  d4active.type = 259;
+  d4active.modelLabel = 'D4';
+  d4active.capability = dcap;
+  const k3active: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  k3active.kind = LinkKind.BLE;
+  k3active.connected = true;
+  k3active.type = 6;
+  k3active.modelLabel = 'K3';
+  k3active.capability = k3cap;
+  equal(items, '兼容: 映射 deviceType 259 → 族 3', '3', `${DeviceCompat.mappingFamily(259)}`);
+  equal(items, '兼容: 非 D4 的 K3 存档 device6 不映射成 3', '6', `${DeviceCompat.mappingFamily(6)}`);
+  equal(items, '兼容: D4 适用 device3 族配置 / 不适用 K3(6) 存档', 'true/false',
+    `${DeviceCompat.isMappingApplicable(3, d4active)}/${DeviceCompat.isMappingApplicable(6, d4active)}`);
+  equal(items, '兼容: K3 适用 device6 存档 / 不适用 device3 推荐', 'true/false',
+    `${DeviceCompat.isMappingApplicable(6, k3active)}/${DeviceCompat.isMappingApplicable(3, k3active)}`);
+
+  // 5) 本地副本名合法（EditStore 拒绝半角冒号，时间必须用 - 分隔）
+  equal(items, '副本名: D4 · 当前配置 · 12-18 13-02 合法', '',
+    EditStore.nameError('D4 · 当前配置 · 12-18 13-02'));
+  equal(items, '副本名: 含半角冒号 12:02 非法（防回归）', 'true',
+    `${EditStore.nameError('D4 · 当前配置 · 12-18 13:02').length > 0}`);
+
+  // 6) USB 单包/单宏上限：Android 1.30.3.3326 = 500（旧值 300 会误拦合法大包）
+  equal(items, 'USB 上限: payload=500 / macro=500', '500/500',
+    `${YouyanConst.USB_PAYLOAD_MAX}/${YouyanConst.USB_MACRO_BYTES_MAX}`);
+
+  return items;
+}

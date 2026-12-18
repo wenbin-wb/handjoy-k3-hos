@@ -4,9 +4,9 @@
  */
 import { pasteboard } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { HjSession, ConnSnapshot, HjListener, InputRow } from '../ble/HjSession';
-import { YouyanSession, YouyanSnapshot, YouyanListener } from '../ble/YouyanSession';
-import { HjConnectType } from '../common/HjConst';
+import { ConnSnapshot, InputRow } from '../ble/HjSession';
+import { YouyanSnapshot } from '../ble/YouyanSession';
+import { ActiveDeviceSnapshot, DeviceHub, DeviceListener, LinkKind } from '../common/DeviceHub';
 import { HjDeviceFamily } from '../common/DeviceCapability';
 import { AppLog } from '../common/AppLog';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
@@ -52,6 +52,8 @@ class TrailPt {
 @Component
 export struct InputPage {
   @State tier: number = ScreenTier.COMPACT;
+  /** 统一“当前设备”快照：按键测试只读 DeviceHub（同时兼容 BLE 与 USB 的 1,1 输入事件） */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   @State snap: ConnSnapshot = new ConnSnapshot();
   /** USB 幽眼连接快照（D4=AOA 259）：按键测试同时认 BLE 与 USB 两条会话 */
   @State youyan: YouyanSnapshot = new YouyanSnapshot();
@@ -81,10 +83,8 @@ export struct InputPage {
   /** #74：CONFIG/HID 切换失败时的可见提示（正常为空） */
   @State configHint: string = '';
 
-  private session: HjSession = HjSession.get();
-  private listener: HjListener = new HjListener();
-  private youyanSession: YouyanSession = YouyanSession.get();
-  private youyanListener: YouyanListener = new YouyanListener();
+  private hub: DeviceHub = DeviceHub.get();
+  private listener: DeviceListener = new DeviceListener();
   private pending: Array<InputRow> = [];
   private flushTimer: number = -1;
   private pressedCodes: Set<number> = new Set<number>();
@@ -147,77 +147,60 @@ export struct InputPage {
 
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    this.rows = this.session.recentInputs().slice(-200).reverse();
-    this.eventCount = this.session.recentInputs().length;
-    // #14：置「需要配置模式」标记（退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG）
-    this.session.setConfigModeRequired(true);
-    this.listener.onState = (s: ConnSnapshot): void => {
-      this.snap = s;
-      this.applyDeveloperMode(s);
+    this.hub.init();
+    this.hubSnap = this.hub.snapshot();
+    this.snap = this.hubSnap.ble;
+    this.youyan = this.hubSnap.usb;
+    const recent: Array<InputRow> = this.hub.recentInputs();
+    this.rows = recent.slice(-200).reverse();
+    this.eventCount = recent.length;
+    this.listener.onState = (s: ActiveDeviceSnapshot): void => {
+      this.hubSnap = s;
+      this.snap = s.ble;
+      this.youyan = s.usb;
+      this.applyDeveloperMode(s.ble);
     };
     this.listener.onEvent = (ev: HjInputEvent): void => {
       this.onInputEvent(ev);
     };
-    this.listener.onInput = (row: InputRow): void => {
+    this.listener.onInputRow = (row: InputRow): void => {
       this.pending.push(row);
       this.pendingEventCount++;
       this.scheduleFlush();
     };
-    this.session.addListener(this.listener);
-    this.snap = this.session.snapshot();
-    // USB 幽眼（D4）与蓝牙 HjSession 是两条独立会话：按键测试要同时认 USB 连接并接 1,1 输入事件。
-    this.youyanListener.onState = (s: YouyanSnapshot): void => {
-      this.youyan = s;
-    };
-    this.youyanListener.onInput = (ev: HjInputEvent): void => {
-      this.onInputEvent(ev);
-    };
-    this.youyanSession.addListener(this.youyanListener);
-    this.youyan = this.youyanSession.snapshot();
-    // Android HjDevTestActivity.onStart → setConnectType(1) → afv.a(1) → afz.a(1) → ReportMode(1)；
-    // USB 设备要处于配置模式才会把 1,1 输入帧发出来（同 BLE 的 CONFIG 模式）。
-    if (this.youyan.connected) {
-      this.youyanSession.writeReportMode(1);
-    }
-    this.applyDeveloperMode(this.snap);
-    // 设备测试也要切配置模式（HjDevTestActivity.onStart：f.a().a(f.a().f(), 1)）——
-    // 否则键盘停在 HID 模式，按键直接给系统，本页收不到（用户实测踩坑）。
-    // #74：先注册监听再 await 返回值，避免等待 BLE 回调期间漏收事件；失败给出可见提示而不打成功日志。
-    if (this.snap.connected) {
-      // #44：临时切换，persist=false，不覆盖用户持久化偏好
-      const ok: boolean = await this.session.setConnectType(HjConnectType.CONFIG, false);
+    this.hub.addListener(this.listener);
+    this.applyDeveloperMode(this.hubSnap.ble);
+    // 设备测试要切配置模式：BLE → connectType=1；USB → ReportMode(1)。
+    // #74：先注册监听再 await 返回值，避免等待回调期间漏收事件；失败给出可见提示而不打成功日志。
+    if (this.hubSnap.connected) {
+      const ok: boolean = await this.hub.enterConfigMode();
       if (ok) {
-        AppLog.info('xy', '进入设备测试：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
+        AppLog.info('xy', '进入设备测试：当前设备切换为配置模式（临时，不覆盖偏好）');
       } else {
-        this.configHint = '切换失败：键盘可能仍在普通蓝牙键盘模式，按键可能收不到；请回首页重新连接后重试';
-        AppLog.warn('xy', '进入设备测试：设备切换为配置模式失败（connectType=1）');
+        this.configHint = '切换失败：设备可能仍在普通模式，按键可能收不到；请回首页重新连接后重试';
+        AppLog.warn('xy', '进入设备测试：设备切换为配置模式失败');
         showToast(this.getUIContext(), this.configHint);
       }
     }
   }
 
   async aboutToDisappear(): Promise<void> {
-    this.session.removeListener(this.listener);
-    this.youyanSession.removeListener(this.youyanListener);
-    // Android onStop → setConnectType(0) → ReportMode(0)（恢复 HID 模式，避免键盘一直停在配置模式）。
-    if (this.youyan.connected) {
-      this.youyanSession.writeReportMode(0);
-    }
+    this.hub.removeListener(this.listener);
     if (this.flushTimer !== -1) {
       clearTimeout(this.flushTimer);
       this.flushTimer = -1;
     }
-    // #14：清除配置模式标记并恢复 HID（HjDevTestActivity.onStop：f.a().a(f.a().f(), 0)）
-    this.session.setConfigModeRequired(false);
-    if (this.session.snapshot().connected) {
-      // #44：临时恢复 HID，persist=false，不覆盖用户持久化偏好
-      const ok: boolean = await this.session.setConnectType(HjConnectType.HID, false);
+    // #14：清除配置模式标记并恢复 HID / ReportMode(0)（HjDevTestActivity.onStop）
+    const wasConnected: boolean = this.hubSnap.connected;
+    // #44：临时恢复，persist=false，不覆盖用户持久化偏好
+    const ok: boolean = await this.hub.leaveConfigMode();
+    if (wasConnected) {
       if (ok) {
-        AppLog.info('xy', '退出设备测试：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
+        AppLog.info('xy', '退出设备测试：设备恢复普通模式（临时，不覆盖偏好）');
       } else {
-        AppLog.warn('xy', '退出设备测试：设备恢复 HID(connectType=0) 失败');
+        AppLog.warn('xy', '退出设备测试：设备恢复普通模式失败');
         try {
-          showToast(this.getUIContext(), '恢复普通键盘模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应');
+          showToast(this.getUIContext(), '恢复普通模式失败：请回首页重新连接设备，避免游戏里键鼠无响应');
         } catch (e) {
           AppLog.warn('ui', '退出设备测试：HID 恢复失败提示无法显示', e);
         }
@@ -461,37 +444,28 @@ export struct InputPage {
 
   /** USB 幽眼当前是否已连接（D4 等）：按键测试同时认 BLE 与 USB 两条会话。 */
   private usbActive(): boolean {
-    return this.youyan.connected;
+    return this.hubSnap.isUsb();
   }
 
   private isConnected(): boolean {
-    return this.snap.connected || this.usbActive();
+    return this.hubSnap.connected;
   }
 
   private activeName(): string {
-    if (this.usbActive()) {
-      return this.youyan.model.length > 0 ? this.youyan.model : 'USB 幽眼';
-    }
-    return this.snap.deviceName;
+    return this.hubSnap.connected ? this.hubSnap.name : '';
   }
 
   private activeType(): number {
-    if (this.usbActive()) {
-      return this.youyan.deviceType;
-    }
-    return this.snap.capability.type;
+    return this.hubSnap.type;
   }
 
   private supportsPad(): boolean {
-    return !this.usbActive() && this.snap.capability.supportsPadType;
+    return this.hubSnap.capability.supportsPad;
   }
 
   /** 原版设备测试按型号选 Fragment：2/4/8 走手柄+摇杆布局，其余按 K3 键鼠布局；D4(259) 走键鼠。 */
   private isGamepadLayout(): boolean {
-    if (this.usbActive()) {
-      return HjDeviceFamily.isGamepad(this.youyan.deviceType);
-    }
-    return HjDeviceFamily.isGamepad(this.snap.capability.type);
+    return HjDeviceFamily.isGamepad(this.hubSnap.type);
   }
 
   private isKeyboardLayout(): boolean {
@@ -516,11 +490,12 @@ export struct InputPage {
     .title($r('app.string.nav_input'))
     .backgroundColor($r('app.color.bg_page'))
     .onShown(() => {
-      this.snap = this.session.snapshot();
-      this.youyan = this.youyanSession.snapshot();
+      this.hubSnap = this.hub.snapshot();
+      this.snap = this.hubSnap.ble;
+      this.youyan = this.hubSnap.usb;
       this.applyDeveloperMode(this.snap);
       // #14：每次显示都置配置模式标记（返回本页/回前台时由 HjSession 按标记恢复 CONFIG）
-      this.session.setConfigModeRequired(true);
+      this.hub.setConfigModeRequired(true);
     })
   }
 
@@ -530,8 +505,7 @@ export struct InputPage {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
         Image(deviceModelImage(this.activeType(),
-          this.usbActive() ? this.activeName()
-            : (this.snap.capability.label.length > 0 ? this.snap.capability.label : this.snap.deviceName)))
+          this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : this.hubSnap.name))
           .width(66)
           .height(44)
           .objectFit(ImageFit.Contain)
@@ -550,10 +524,10 @@ export struct InputPage {
           .fontColor($r('app.color.text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.usbActive()
+        Text(this.hubSnap.isUsb()
           ? `USB 直连 · ${this.isGamepadLayout() ? '手柄测试布局 · 按键 + 摇杆 / 触摸板' : '键鼠测试布局 · 键盘 + 鼠标'}`
-          : (this.snap.capability.recognized
-            ? `${familyLabel(this.snap.capability.type)}测试布局 · ${this.isGamepadLayout() ? '按键 + 摇杆 / 触摸板' : '键盘 + 鼠标'}`
+          : (this.hubSnap.ble.capability.recognized
+            ? `${familyLabel(this.hubSnap.type)}测试布局 · ${this.isGamepadLayout() ? '按键 + 摇杆 / 触摸板' : '键盘 + 鼠标'}`
             : '未识别型号，默认按 K3 键鼠布局显示'))
           .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
@@ -562,13 +536,13 @@ export struct InputPage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
-      if (this.snap.rssi !== 0 && this.snap.connected) {
-        Image(rssiImage(this.snap.rssi))
+      if (this.hubSnap.isBle() && this.hubSnap.rssi !== 0) {
+        Image(rssiImage(this.hubSnap.rssi))
           .width(20)
           .height(20)
           .objectFit(ImageFit.Contain)
           .draggable(false)
-          .accessibilityText(rssiLabel(this.snap.rssi))
+          .accessibilityText(rssiLabel(this.hubSnap.rssi))
       }
     }
     .width('100%')
@@ -1080,8 +1054,12 @@ export struct InputPage {
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .onClick(() => {
-                const n: number = this.session.runDemo();
-                showToast(this.getUIContext(), `已回放 ${n} 个演示帧（无需硬件）`);
+                const n: number = this.hub.runDemo();
+                if (n < 0) {
+                  showToast(this.getUIContext(), '演示数据仅用于蓝牙键盘；当前是 USB 设备');
+                } else {
+                  showToast(this.getUIContext(), `已回放 ${n} 个演示帧（无需硬件）`);
+                }
               })
               .accessibilityText('回放演示数据')
               .accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -1097,7 +1075,7 @@ export struct InputPage {
                 this.pending = [];
                 this.pendingEventCount = 0;
                 this.eventCount = 0;
-                this.session.clearInputs();
+                this.hub.clearInputs();
               })
           }
           .width('100%')

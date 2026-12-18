@@ -44,6 +44,8 @@ export class EditedMappingMeta {
   controls: number = 0;
   /** 最后修改时间（毫秒时间戳） */
   updatedAt: number = 0;
+  /** 映射保存时的目标机型（EditMapping.deviceType；K3=6，D4 USB=259）——按型号筛选/适用性提示用 */
+  deviceType: number = 0;
 }
 
 /** 存储层常量（禁止裸数字/裸字符串散落） */
@@ -384,6 +386,7 @@ export class EditStore {
       meta.game = m.game;
       meta.controls = m.controls.length;
       meta.updatedAt = m.updatedAt;
+      meta.deviceType = m.deviceType;
       out.push(meta);
     }
     out.sort((a: EditedMappingMeta, b: EditedMappingMeta): number => {

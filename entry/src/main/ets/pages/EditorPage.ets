@@ -9,19 +9,20 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
+import { ConnSnapshot } from '../ble/HjSession';
+import {
+  ActiveDeviceSnapshot, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult, LinkKind
+} from '../common/DeviceHub';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint, XY_WIDTH_PRECISION, XY_HEIGHT_PRECISION } from '../protocol/XiaoyaoModel';
 import { XiaoyaoCodec, XyOp, XyHeaderInfo } from '../protocol/XiaoyaoCodec';
 import { XyPresetBridge } from '../protocol/XyPresetBridge';
 import { XyConst } from '../common/XyUuids';
-import { HjConnectType } from '../common/HjConst';
 import { EditControl, EditMapping } from '../protocol/EditModel';
 import { EditCodec, EditConst } from '../protocol/EditCodec';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
 import { MACRO_RUN_LOOP, MACRO_RUN_SINGLE, MACRO_TYPE_SLIDE, MacroAction, MacroDef } from '../protocol/MacroModel';
-import { MacroCodec } from '../protocol/MacroCodec';
-import { MacroBindingInfo, MacroStore, MacroWritePlan } from '../protocol/MacroStore';
+import { MacroBindingInfo, MacroStore } from '../protocol/MacroStore';
 import { EditorMacroPanel, EditorMacroPanelCallbacks } from '../view/EditorMacroPanel';
 import { SettingsStore } from '../common/SettingsStore';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -84,6 +85,8 @@ import {
 export struct EditorPage {
   @State tier: number = ScreenTier.COMPACT;
   @State snap: ConnSnapshot = new ConnSnapshot();
+  /** 统一“当前设备”快照（类型/固件/连接方式都看它） */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   @State mapping: EditMapping = EditCodec.blank();
   @State selectedUid: string = '';
   @State canvasW: number = 320;
@@ -304,8 +307,8 @@ export struct EditorPage {
   private dragLastOffsetX: number = 0;
   private dragLastOffsetY: number = 0;
 
-  private session: HjSession = HjSession.get();
-  private listener: HjListener = new HjListener();
+  private hub: DeviceHub = DeviceHub.get();
+  private listener: DeviceListener = new DeviceListener();
   /** 顶部工具栏回调绑定（#17 拆分；aboutToAppear 里一次性绑定到本页方法） */
   private toolbarCb: EditorToolbarCallbacks = new EditorToolbarCallbacks();
   /** #82：宏面板回调绑定（aboutToAppear 里一次性绑定到本页方法） */
@@ -467,22 +470,26 @@ export struct EditorPage {
       AppStorage.setOrCreate<boolean>(EditorPage.GUIDE_KEY, false);
     }
     // 先取一次真实连接快照：新建映射的 deviceType 要用当前设备型号（#5/#9）
-    this.snap = this.session.snapshot();
+    this.hub.init();
+    this.hubSnap = this.hub.snapshot();
+    this.snap = this.hubSnap.ble;
     this.mapping = EditCodec.blank();
     // #40：新建映射的画布半径口径必须与写入编码一致（原实现按默认短边，真机屏幕会差 ~15%）
     this.mapping.screenMin = this.screenMin();
-    this.mapping.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
+    this.mapping.deviceType = this.hubSnap.type >= 0 ? this.hubSnap.type : EditConst.DEVICE_TYPE_DEFAULT;
     this.markClean();
-    this.listener.onState = (s: ConnSnapshot): void => {
-      this.snap = s;
+    this.listener.onState = (s: ActiveDeviceSnapshot): void => {
+      this.hubSnap = s;
+      this.snap = s.ble;
     };
     this.listener.onEvent = (ev: HjInputEvent): void => {
       this.handleInput(ev);
     };
-    this.session.addListener(this.listener);
+    this.hub.addListener(this.listener);
     this.loadSavedList();
     this.loadPresetNames();
     this.consumePendingPreset();
+    this.consumePendingSaved();
     this.bindToolbarCallbacks();
     this.bindPanelHost();
     this.bindMacroCallbacks();
@@ -492,10 +499,8 @@ export struct EditorPage {
     this.applyOrientation(true);
     // #83：注册窗口避让区监听（在第一个 await 之前同步发起；监听回调在各面板/工具栏等 @State 上生效）
     this.bindAvoidArea();
-    // 进入编辑：把设备切到配置模式（connectType=1），按键数据才会上报给 App。
-    // 依据 drag/DragViewActivity.java:167-169：onStart 里 f.a().a(f.a().f(), 1)
-    // #14：同时置「需要配置模式」标记，退后台/回前台时由 HjSession.onAppForeground 按标记恢复 CONFIG
-    this.session.setConfigModeRequired(true);
+    // 进入编辑：把当前设备切到配置模式（BLE connectType=1 / USB ReportMode=1），按键数据才会上报给 App。
+    // DeviceHub.enterConfigMode 同时置「需要配置模式」标记（回前台时恢复）。
     await this.enterConfigMode();
     // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）。
     // 这个 await 的续体只更新 bgPixelMap/bgPath，不再包含任何生命周期副作用。
@@ -506,14 +511,14 @@ export struct EditorPage {
   /** 进入键位编辑：设备切到配置模式（connectType=1），否则键盘停在 HID 模式、App 收不到按键。
    * #44：进入页面属于临时切换（persist=false），不覆盖用户持久化偏好（偏好只由设备页显式操作设置）。 */
   private async enterConfigMode(): Promise<void> {
-    if (this.snap.connected) {
-      const ok: boolean = await this.session.setConnectType(HjConnectType.CONFIG, false);
+    if (this.hubSnap.connected) {
+      const ok: boolean = await this.hub.enterConfigMode();
       if (ok) {
-        AppLog.info('xy', '进入编辑：设备切换为配置模式(connectType=1)（临时，不覆盖偏好）');
+        AppLog.info('xy', '进入编辑：设备已切换为配置模式（临时，不覆盖偏好）');
       } else {
         // #74：失败时不能写「成功」日志，且必须让用户看到原因（否则会以为按键失灵）
-        this.status = '切换配置模式失败：键盘可能仍处于 HID 模式，按键可能无法在编辑器内上报；请回首页检查连接后重试';
-        AppLog.warn('xy', '进入编辑：设备切换为配置模式失败（connectType=1），未切换成功');
+        this.status = '切换配置模式失败：设备可能仍处于普通模式，按键可能无法在编辑器内上报；请回首页检查连接后重试';
+        AppLog.warn('xy', '进入编辑：设备切换为配置模式失败，未切换成功');
         showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
       }
     }
@@ -523,8 +528,8 @@ export struct EditorPage {
    * 依据 drag/DragViewActivity.java:173-179（onStop）与 app/a.java:84-89（退后台写 0）
    * #44：临时恢复 HID，persist=false，不覆盖用户偏好（否则偏好被改成 HID，重连初始化发 HID）。 */
   private async leaveConfigMode(): Promise<void> {
-    if (this.snap.connected) {
-      const ok: boolean = await this.session.setConnectType(HjConnectType.HID, false);
+    if (this.hubSnap.connected) {
+      const ok: boolean = await this.hub.leaveConfigMode();
       if (ok) {
         AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
       } else {
@@ -578,11 +583,11 @@ export struct EditorPage {
     this.bgPixelMap = undefined;
     this.releasePixelMap(oldBg);
     // 成对退订，避免离开页面后仍收到回调
-    this.session.removeListener(this.listener);
+    this.hub.removeListener(this.listener);
     // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
     this.applyOrientation(false);
     // #14：清除配置模式标记并恢复 HID，避免玩家切回游戏时键鼠无响应
-    this.session.setConfigModeRequired(false);
+    this.hub.setConfigModeRequired(false);
     this.leaveConfigMode();
     // 清掉未完成的交互状态（飞行动画、按键捕获、删除图标态）
     this.flyActive = false;
@@ -883,12 +888,14 @@ export struct EditorPage {
         // 原版：工具栏顶部居中、topMargin=100px；同时它就是删除区（拖按键进来松手即删）
         Row() {
           EditorToolbar({
-            deviceLabel: this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3',
+            deviceLabel: this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel
+              : (this.snap.capability.label.length > 0 ? this.snap.capability.label : 'K3'),
             dragInProgress: this.dragInProgress,
             showBg: this.bgPixelMap !== undefined,
             bgVisible: this.bgVisible,
             bgOpacity: this.bgOpacity,
             developerMode: this.snap.developerMode,
+            usbMode: this.hubSnap.isUsb(),
             toolbarOffsetX: this.toolbarShiftX,
             toolbarOffsetY: this.toolbarShiftY,
             callbacks: this.toolbarCb
@@ -906,6 +913,7 @@ export struct EditorPage {
         if (this.guideCardShowing()) {
           Column() {
             EditorGuideCard({
+              usbMode: this.hubSnap.isUsb(),
               onPick: (): void => {
                 this.importBackground();
               },
@@ -1044,9 +1052,11 @@ export struct EditorPage {
     .onShown(() => {
       // 重新显示：恢复处理输入事件（覆盖期间暂停，见 pageCovered）
       this.pageCovered = false;
-      this.snap = this.session.snapshot();
+      this.hubSnap = this.hub.snapshot();
+      this.snap = this.hubSnap.ble;
       this.loadSavedList();
       this.consumePendingPreset();
+      this.consumePendingSaved();
       // 覆盖期间可能清过按下态/面板态（如去设备测试返回）：把按键/摇杆/子触点/方向/视角视图状态对齐当前模型与页面状态
       this.syncKeyStates();
       this.syncMotionStates();
@@ -1059,7 +1069,7 @@ export struct EditorPage {
       }
       // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
       // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
-      this.session.setConfigModeRequired(true);
+      this.hub.setConfigModeRequired(true);
       if (this.shownOnce) {
         this.enterConfigMode();
       }
@@ -1387,7 +1397,7 @@ export struct EditorPage {
 
   /** 「添加按键」按机型分档（Issue #24）：1/3/6=键鼠方向键；2/4/5=手柄方向键；8=Xmax 菜单为空 */
   private addSpecialKey(kind: string): void {
-    const t: number = this.snap.capability.type >= 0 ? this.snap.capability.type : this.mapping.deviceType;
+    const t: number = this.hubSnap.type >= 0 ? this.hubSnap.type : this.mapping.deviceType;
     if (t === 8) {
       this.status = 'Xmax 不支持添加方向键（原版「添加按键」菜单为空）';
       showToast(this.getUIContext(), this.status);
@@ -1442,6 +1452,7 @@ export struct EditorPage {
           savedList: this.savedList,
           presetNames: this.presetNames,
           loadedFrom: this.loadedFrom,
+          canReadDevice: this.hubSnap.capability.canReadback,
           insetLeft: this.insetLeft,
           insetTop: this.insetTop,
           insetRight: this.insetRight,
@@ -2428,66 +2439,14 @@ export struct EditorPage {
     this.touch();
   }
 
-  /** 写外设前的校验：EditCodec.validate + 宏相关（MacroStore.validateForWrite） */
-  private writeIssues(m: EditMapping): Array<string> {
-    const issues: Array<string> = EditCodec.validate(m);
-    const more: Array<string> = MacroStore.validateForWrite(m);
-    for (let i = 0; i < more.length; i++) {
-      issues.push(more[i]);
-    }
-    return issues;
-  }
-
-  /**
-   * 映射写入并校验一致后，按 acv.java:255-272 的收集顺序（type23 按键顺序 → 0 起槽位）
-   * 逐个写 0x2100（MacroCodec.encode → HjSession.writeXiaoyaoMacro → HjBleCentral.writeXiaoyaoMacro）。
-   * 没有可下发宏时不写（保持现状）。返回空串 = 成功；否则为失败原因（已 toast/日志）。
-   * 原版 abx 不重试；写 0x2100 失败不改「映射已写成功」的事实，但本轮不刷新干净基线，让用户可重试。
-   */
-  private async writeDeviceMacros(): Promise<string> {
-    const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(this.mapping, this.screenMin());
-    if (plans.length === 0) {
-      return '';
-    }
-    let fail: string = '';
-    for (let i = 0; i < plans.length; i++) {
-      const p: MacroWritePlan = plans[i];
-      if (p.bytes.length === 0 || p.bytes.length > MacroCodec.MAX_BYTES) {
-        const bad: string = this.snap.developerMode
-          ? `按键宏「${p.macro.name}」编码长度异常（${p.bytes.length} 字节），已停止写 0x2100`
-          : `按键宏「${p.macro.name}」的数据异常，已停止写入`;
-        AppLog.warn('xy', bad);
-        showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
-        return bad;
-      }
-      const rc: number = await this.session.writeXiaoyaoMacro(p.bytes, p.slot);
-      if (rc !== 0) {
-        const bad: string = this.snap.developerMode
-          ? `映射已写入，但按键宏「${p.macro.name}」写入失败` +
-            `（槽位 ${p.slot}，返回码 ${rc}：${XyConst.describeError(rc)}）`
-          : `映射已写入，但按键宏「${p.macro.name}」没有写成功，请再试一次`;
-        AppLog.warn('xy', bad);
-        showToast(this.getUIContext(), bad, AppConst.TOAST_LONG_MS);
-        fail = bad; // 循环外再写 @State（lint: 循环内避免状态写入）
-        break;
-      }
-      AppLog.info('xy', `按键宏「${p.macro.name}」已写入 0x2100 槽位 ${p.slot}（${p.bytes.length} 字节）`);
-    }
-    if (fail.length > 0) {
-      this.status = fail;
-      return fail;
-    }
-    return '';
-  }
-
   /**
    * 固件是否低于 8.2.846（DeviceVersionBean.compareTo：major → minor → git 依次比较）。
    * 版本号不完整（任一 <0，如未连接/未读到固件）时不算「低于下限」，避免误报不支持。
    */
   private isFirmwareBelowMacroMin(): boolean {
-    const major: number = this.snap.firmwareMajor;
-    const minor: number = this.snap.firmwareMinor;
-    const git: number = this.snap.firmwareGit;
+    const major: number = this.hubSnap.firmwareMajor;
+    const minor: number = this.hubSnap.firmwareMinor;
+    const git: number = this.hubSnap.firmwareGit;
     if (major < 0 || minor < 0 || git < 0) {
       return false;
     }
@@ -2818,7 +2777,7 @@ export struct EditorPage {
    * 而 hjdevice/a.java:151-154 的 a.b() 为「deviceType == 4 或 8」。
    */
   private supportsMouseProtect(): boolean {
-    const type: number = this.snap.capability.type;
+    const type: number = this.hubSnap.type >= 0 ? this.hubSnap.type : this.snap.capability.type;
     return type !== 4 && type !== 8;
   }
 
@@ -3458,6 +3417,28 @@ export struct EditorPage {
     this.applyPendingPreset(pending);
   }
 
+  /**
+   * 首页「微调当前键位」为 USB D4 写入成功后自动保存的本地副本名
+   * （USB 无回读 → 用本地镜像作基线；BLE 不走这个入口）。
+   */
+  private consumePendingSaved(): void {
+    const name: string | undefined = AppStorage.get<string>('editor.pendingSavedName');
+    if (name === undefined || name.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate<string>('editor.pendingSavedName', '');
+    if (this.isDirty()) {
+      this.askDiscardChanges('载入当前设备配置会替换当前未保存的编辑内容，确定放弃修改吗？', () => {
+        this.doLoad(name);
+      }, () => {
+        this.status = '已取消载入当前设备配置：保留当前编辑内容';
+      });
+      return;
+    }
+    this.doLoad(name);
+    AppLog.info('ui', `已载入当前设备本地副本：${name}`);
+  }
+
   /** 真正载入暂存预置（#9：传当前设备类型与屏幕比例选行；#15：成功后刷新 dirty 基线；失败不替换当前内容） */
   private applyPendingPreset(pending: string): void {
     const loaded: EditMapping = EditCodec.fromPresetText(pending, this.mapping.gameId, XyConst.SLOT_A,
@@ -3469,6 +3450,9 @@ export struct EditorPage {
     this.mapping = loaded;
     // #40：暂存预置同样统一 screenMin 口径
     this.mapping.screenMin = this.screenMin();
+    if (this.hubSnap.type >= 0) {
+      this.mapping.deviceType = this.hubSnap.type;
+    }
     this.selectedUid = '';
     // 来源是预置页的暂存文本（列表里没有对应文件名），不保留旧来源标记（独立验收低-6）
     this.loadedFrom = '';
@@ -3789,6 +3773,9 @@ export struct EditorPage {
       this.mapping = loaded;
       // #40：预置里 screenMin 为默认短边，导入后统一到当前屏幕短边，避免画布/写入半径偏差
       this.mapping.screenMin = this.screenMin();
+      if (this.hubSnap.type >= 0) {
+        this.mapping.deviceType = this.hubSnap.type;
+      }
       this.loadedFrom = '预置:' + name;
       this.selectedUid = '';
       // 载入替换后刷新未保存基线（#15）
@@ -3806,7 +3793,8 @@ export struct EditorPage {
    * 通过才解码进编辑器，同时备份到本机（写前有备份可用）。
    */
   private async readToEditor(slot: number): Promise<void> {
-    if (!this.snap.connected || !this.snap.xyAvailable) {
+    if (!this.hubSnap.connected || !this.hubSnap.capability.canReadback ||
+      (this.hubSnap.isBle() && !this.snap.xyAvailable)) {
       this.status = '未连接或键盘未就绪，无法读取';
       return;
     }
@@ -3820,9 +3808,9 @@ export struct EditorPage {
     const slotName: string = this.slotLabel(slot);
     this.status = '正在读取「' + slotName + '」…';
     try {
-      const bytes: Uint8Array = await this.session.readDeviceMap(slot);
+      const bytes: Uint8Array = await this.hub.readDeviceMap(slot);
       if (bytes.length === 0) {
-        const err: number = this.session.getLastMapReadError();
+        const err: number = this.hub.getLastMapReadError();
         if (err !== 0) {
           // 错误码只给专业模式；玩家只需知道「不是空的、靠近重试」
           this.status = this.snap.developerMode
@@ -3936,22 +3924,15 @@ export struct EditorPage {
     this.status = `已加载存档：${name}（${EditCodec.summary(m)}）`;
   }
 
-  /** 写入前置条件（Issue #26）：未连接/逍遥通道未就绪时先给出具体原因，而不是等设备返回 -2 */
+  /** 写入前置条件：未连接 / 当前设备未就绪时给出具体原因（由 DeviceHub 统一判断） */
   private writeBlockedReason(): string {
-    if (!this.snap.connected) {
-      return '未连接键盘，请先回首页连接';
-    }
-    if (!this.snap.xyAvailable) {
-      return this.snap.developerMode
-        ? '该设备未就绪或未探测到逍遥模式通道，无法写入键盘'
-        : '键盘还没准备好，暂时无法写入；请靠近键盘后重试';
-    }
-    return '';
+    return this.hub.writeBlockedReason();
   }
 
   /**
-   * 「保存到外设」确认（#80）：A/M 两个入口共用 0x2102 写入通道，仅包头 header[3]（cfg.slot）不同；
-   * A=1 为默认入口（不传参即 A），M=2 会明确提示覆盖 M 空间且不影响 A 空间。
+   * 「保存到外设」确认：
+   * - BLE：A/M 两个入口共用 0x2102 写入通道，仅包头 header[3]（cfg.slot）不同；A=1 默认，M=2 会明确提示覆盖 M 空间。
+   * - USB D4：没有槽位/没有回读，文案明确写“USB 无回读、发送成功≠已生效”，发送后自动存本地副本。
    */
   private confirmWrite(slot: number = XyConst.SLOT_A): void {
     const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
@@ -3969,14 +3950,35 @@ export struct EditorPage {
       return;
     }
     // 与 doWrite 用同一份「已同步当前设备画像」的副本校验：如连接 Tmax(type=4) 时能提示鼠标段会被丢弃
-    const profiled: EditMapping = this.syncDeviceProfile();
-    profiled.slot = target;
-    const issues: Array<string> = this.writeIssues(profiled);
+    const profiled: EditMapping = this.hub.profileForWrite(this.mapping, target, this.screenMin());
+    const issues: Array<string> = this.hub.validateMapping(profiled);
     if (issues.length > 0) {
       this.status = `无法写入：${issues[0]}`;
       return;
     }
     try {
+      if (this.hubSnap.isUsb()) {
+        const model: string = this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB 幽眼';
+        this.getUIContext().showAlertDialog({
+          title: `发送到 ${model}（USB）`,
+          message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）发送到 ${model}。\n\n` +
+            'USB 写入没有回读校验（无 ACK），发送成功只代表已发送到设备，是否生效请到游戏里验证；' +
+            '发送成功后会自动在「我的配置」保存一份本地副本，方便下次微调。继续吗？',
+          primaryButton: {
+            value: '发送',
+            fontColor: $r('app.color.danger'),
+            action: (): void => {
+              this.doWrite(false, XyConst.SLOT_A);
+            }
+          },
+          secondaryButton: {
+            value: '取消',
+            action: (): void => {
+            }
+          }
+        });
+        return;
+      }
       this.getUIContext().showAlertDialog({
         title: `保存到键盘 · ${slotName}`,
         message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的` +
@@ -4007,187 +4009,67 @@ export struct EditorPage {
     // #82：把宏库数组整理成当前槽位顺序（不改字节）；设备回读只有槽位索引，归序后 relinkReadback 才能反查 macroId
     MacroStore.normalizeLibraryOrder(this.mapping);
     const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
-    const spaceName: string = target === XyConst.SLOT_M ? 'M' : 'A';
     const slotName: string = this.slotLabel(target);
-    const shortcut: string = this.slotShortcut(target);
     // #15（独立验收严重项）：记录「本次要写入的内容」指纹；写入期间即使发生编辑，
     // 成功后也只把这一份指纹记为干净基线，不会把未写入的新编辑误标为已保存。
     const writeFp: string = this.mappingFingerprint();
+    const usb: boolean = this.hubSnap.isUsb();
     this.busy = true;
-    this.status = `正在保存到键盘「${slotName}」…`;
+    this.status = usb ? `正在发送到 ${this.hubSnap.modelLabel}…` : `正在保存到键盘「${slotName}」…`;
     try {
-      // #5：写入前把当前连接设备的真实画像（deviceType/firmware/strategyCode）写到 clone 上再编码，
-      // 不改 this.mapping（不污染 #15 未保存指纹；写失败也不会留下脏画像）。
-      const profiled: EditMapping = this.syncDeviceProfile();
-      // #80：写包槽位由入口决定（A=1 / M=2），包头 header[3] 由 encode 按 cfg.slot 写入
-      profiled.slot = target;
       // 确认弹窗打开期间设备画像可能变化：编码前用同一份画像副本再校验一次（独立验收低-5）。
-      const issues: Array<string> = this.writeIssues(profiled);
+      const profiled: EditMapping = this.hub.profileForWrite(this.mapping, target, this.screenMin());
+      const issues: Array<string> = this.hub.validateMapping(profiled);
       if (issues.length > 0) {
         this.status = `无法写入：${issues[0]}`;
-        this.busy = false;
         return;
       }
-      // 固件未知/不完整（任一字段 <0）：保留 mapping 默认画像（8.5.884），在状态/日志注明「按最新固件拼包」
-      const fwUnknown: boolean = this.snap.firmwareMajor < 0 || this.snap.firmwareMinor < 0 ||
-        this.snap.firmwareGit < 0;
-      if (fwUnknown) {
-        AppLog.warn('xy', `未读到完整设备固件版本，按最新固件拼包（${profiled.firmwareMajor}.` +
-          `${profiled.firmwareMinor}.${profiled.firmwareGit}）`);
+      const opts: DeviceWriteOptions = new DeviceWriteOptions();
+      opts.slot = target;
+      opts.screenMin = this.screenMin();
+      // 统一写入：BLE 保留「写前备份 + 回读比对 + 宏」；USB D4 先宏后参数、无回读、写后自动存本地副本。
+      const result: DeviceWriteResult = await this.hub.writeMapping(this.mapping, opts);
+      if (result.message.length > 0) {
+        this.status = result.message;
       }
-      AppLog.info('xy', `写入画像：deviceType=${profiled.deviceType} firmware=${profiled.firmwareMajor}.` +
-        `${profiled.firmwareMinor}.${profiled.firmwareGit} strategyCode=${profiled.strategyCode}`);
-      const cfg: XyConfig = EditCodec.toXy(profiled, this.screenMin());
-      // #80：对齐 acv.java:276-281——A/M 写通道恒 0x2102，只有 slot 写进包头第 4 字节
-      cfg.slot = target;
-      // gameId 由 mapping 携带（设备回读/本地存档），不再用恒 0 的旧 @State 覆盖
-      cfg.gameId = profiled.gameId;
-      const blob: Uint8Array = XiaoyaoCodec.encode(cfg, this.screenMin());
-      if (XiaoyaoCodec.lastEncodeTruncated) {
-        this.status = '内容太长，已停止（避免写坏键盘）';
-        this.busy = false;
+      if (!result.ok) {
         return;
       }
-      if (blob.length > XyConst.MAX_BLOB) {
-        this.status = this.snap.developerMode
-          ? `编码后 ${blob.length} 字节，超过 ${XyConst.MAX_BLOB} 上限`
-          : '内容太长，已停止（避免写坏键盘）';
-        this.busy = false;
-        return;
-      }
-      // 先检查空间（避免白备份），再备份，最后写
-      await this.session.refreshXiaoyaoStatus();
-      // 不再用「剩余空间 < 包长」提前拦截：Java 写入路径（adl.a(abw,...)）没有该检查，
-      // 空间不足由设备在写入时返回错误（adl 的 -1）；真机复测 free=108 < 225 时重写同尺寸映射仍成功，
-      // 说明该值不含当前映射可回收空间，提前拦截会误堵死保存（Issue #15/#21 真机验证发现）。
-      const space: number = this.snap.xySpace;
-      if (space >= 0 && space < blob.length) {
-        AppLog.warn('xy', `剩余空间 ${space} < ${blob.length}，仍按原版直接写入，由设备判定是否足够`);
-      }
-      // 备份目标空间（写入哪个空间就读/备份哪个空间，避免覆盖前丢失原内容）
-      const before: Uint8Array = await this.session.readDeviceMap(target);
-      let backupNote: string = '';
-      if (before.length > 0) {
-        SettingsStore.setXyBackup(target, this.bytesToHex(before));
-        AppLog.info('xy', `编辑器写入前已备份 ${spaceName} 空间（${before.length} 字节）`);
+      // #86：成功写入后同步首页「当前生效方案」
+      this.rememberAppliedPlan(target);
+      // 用**写入前捕获的指纹**刷新干净基线（#15），而非当前 mapping；写入期间的新编辑仍保持 dirty。
+      // USB D4：fromPresetText 的 deviceType 合法范围只到 8，可能整份映射仍是 6；写成功后按当前设备型号
+      // 校正 mapping.deviceType（这样「保存到本地」的 deviceType 才能被「我的配置」正确判断适用性）。
+      if (this.hubSnap.type >= 0 && this.mapping.deviceType !== this.hubSnap.type) {
+        const editedDuringWrite: boolean = this.mappingFingerprint() !== writeFp;
+        this.mapping.deviceType = this.hubSnap.type;
+        this.cleanFingerprint = editedDuringWrite ? writeFp : this.mappingFingerprint();
       } else {
-        const readErr: number = this.session.getLastMapReadError();
-        if (readErr !== 0) {
-          if (target === XyConst.SLOT_M) {
-            // #80 真机实测：K3 上读 M 空间（0x2103）返回 2900099（读不到/未初始化），
-            // 但原版安卓写 M 前并不读备份、直接经 0x2102 + header[3]=2 下发（acv.java:276-281）。
-            // M 首次写入只能在没有备份的情况下进行——明确告知而不是悄悄跳过备份；A 空间不受影响。
-            backupNote = this.snap.developerMode
-              ? `；写前读不到「${slotName}」（错误码 ${readErr}），未能备份原内容（配置 1 不受影响）`
-              : '；写前读不到原内容，未能备份（不影响配置 1）';
-            AppLog.warn('xy', `编辑器写前读取 M 空间失败（${readErr}），按原版继续写入 M（无备份）`);
-          } else {
-            // #21：读失败 != 空间为空。无备份不允许静默覆盖；直接拦下并让用户重试读取。
-            this.status = this.snap.developerMode
-              ? `写前回读失败（错误码 ${readErr}），无法备份，已取消写入；请靠近键盘后重试`
-              : '写前读取失败，无法备份，已取消写入；请靠近键盘后重试';
-            AppLog.warn('xy', `编辑器写前回读失败（${readErr}），取消写入`);
-            this.busy = false;
-            return;
-          }
-        } else {
-          backupNote = `；写前「${slotName}」为空（读取成功，按首次写入处理）`;
-          AppLog.info('xy', `编辑器写入前 ${spaceName} 空间为空（读取成功）`);
-        }
+        this.cleanFingerprint = writeFp;
       }
-      const rc: number = await this.session.writeDeviceConfig(blob, cfg.support);
-      const rcText: string = XyConst.describeError(rc);
-      if (rc !== 0) {
-        // 失败提示用 XyConst.describeError(rc)（#10/#15），保留返回码方便排障
-        this.status = this.snap.developerMode ? `写入失败（返回码 ${rc}）：${rcText}` : `写入失败：${rcText}`;
+      this.loadedFrom = usb ? `已发送到 ${this.hubSnap.modelLabel}` : (target === XyConst.SLOT_M ? 'M空间' : 'A空间');
+      EditStore.clearAuto();
+      if (closeAfter) {
+        this.status = usb ? `已发送到 ${this.hubSnap.modelLabel}，正在关闭…`
+          : `已保存到键盘「${slotName}」，正在关闭…`;
         this.busy = false;
+        this.doPop();
         return;
       }
-      // 写后回读比对（目标空间）
-      const after: Uint8Array = await this.session.readDeviceMap(target);
-      let diff: number = 0;
-      const fwNote: string = fwUnknown && this.snap.developerMode ? '；固件版本未知，按最新固件拼包' : '';
-      if (after.length === 0) {
-        const rbErr: number = this.session.getLastMapReadError();
-        if (rbErr !== 0 && target === XyConst.SLOT_M) {
-          // #80：M 空间写后回读同样可能 2900099；写返回 0 但无法校验 → 如实告知，不刷新 clean 基线
-          this.status = (this.snap.developerMode
-            ? `已向「${slotName}」下发写入（返回码 0 / ${rcText}），但回读失败（错误码 ${rbErr}），无法校验是否生效`
-            : `已向「${slotName}」写入，但回读失败，暂时无法确认是否生效`) + backupNote + fwNote;
-          AppLog.warn('xy', `编辑器 M 空间写后回读失败（${rbErr}），无法校验`);
-          this.busy = false;
-          return;
-        }
-        this.status = `写入${rcText}，但读回来是空的（可能没真的写进去）` + backupNote + fwNote;
+      if (result.verified) {
+        // 与原版一致：写入校验一致后显示使用指南（BLE / 有回读设备）
+        this.showSaveSuccessGuide();
       } else {
-        const n: number = Math.min(after.length, blob.length);
-        for (let i = 0; i < n; i++) {
-          // 包头偏移 3 是调用方传值（acv 写 1），设备回读恒为 0（真机验证；docs/11 §3），不属于内容差异。
-          if (i === XiaoyaoCodec.HEADER_CALLER_OFFSET) {
-            continue;
-          }
-          if (after[i] !== blob[i]) {
-            diff++;
-          }
-        }
-        diff += Math.abs(after.length - blob.length);
-        const dev: boolean = this.snap.developerMode;
-        this.status = (diff === 0
-          ? (dev ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅`
-            : `写入「${slotName}」并校验一致 ✅`) +
-            `；游戏内按 ${shortcut} 使用，直接切回桌面打开游戏即可`
-          : (dev ? `写入「${slotName}」完成但回读不一致：差异 ${diff} 字节（返回码 ${rc}：${rcText}）`
-            : `写入「${slotName}」完成，但校验不一致，请再试一次`)) +
-          backupNote + fwNote;
-        if (diff === 0) {
-          // #82：映射写成功并校验一致后，按 acv.java:255-272 的收集顺序逐个写 0x2100。
-          // 没有可下发宏（无绑定/无动作）时 plans 为空 → 一个都不写，保持现状。
-          const macroFail: string = await this.writeDeviceMacros();
-          if (macroFail.length > 0) {
-            // 映射已写成功但宏没写完：不刷新 clean 基线（让用户可重试），不能假装成功
-            this.status = macroFail + backupNote + fwNote;
-            this.busy = false;
-            return;
-          }
-          const macroCount: number = MacroStore.collectDeviceMacros(profiled).length;
-          if (macroCount > 0) {
-            this.status = (dev ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅`
-              : `写入「${slotName}」并校验一致 ✅`) +
-              (dev ? `；按键宏 ${macroCount} 个已写入 0x2100` : `；按键宏 ${macroCount} 个已写入键盘`) +
-              `；游戏内按 ${shortcut} 使用，直接切回桌面打开游戏即可` + backupNote + fwNote;
-          }
-          // #86：成功写入（映射一致 + 宏写完）后同步首页「当前生效方案」，不再显示上一次预置名
-          this.rememberAppliedPlan(target);
-          // 写入校验一致：用**写入前捕获的指纹**刷新干净基线（#15），而非当前 mapping；
-          // 若写入期间仍有编辑，当前 mapping 与 writeFp 不同，仍保持 dirty。
-          this.cleanFingerprint = writeFp;
-          // A 空间内容已与当前（写入时）内容一致，切换数据列表里的「当前」来源随之更新
-          this.loadedFrom = spaceName === 'M' ? 'M空间' : 'A空间';
-          EditStore.clearAuto();
-          if (closeAfter) {
-            // #20：保存并关闭——写入成功才 pop；失败路径已经留在页内并显示原因
-            this.status = `已保存到键盘「${slotName}」，正在关闭…`;
-            this.busy = false;
-            this.doPop();
-            return;
-          }
-          // 与原版一致：写入成功后显示使用指南（DragViewContainer.java:624-640，
-          // 由 key_show_save_guide 控制；勾「不再提醒」后不再显示）
-          this.showSaveSuccessGuide();
-        }
+        // USB 无回读：不弹“保存到键盘成功/系统蓝牙配对”文案（那是 K3 的指南），用明确的结果 toast。
+        showToast(this.getUIContext(), result.message, AppConst.TOAST_LONG_MS);
       }
-      AppLog.info('xy', `编辑器写入 ${spaceName} 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
     } catch (e) {
-      if (XiaoyaoCodec.lastEncodeTruncated) {
-        // 编码溢出：XiaoyaoCodec.encode 现在与 Java 一致地抛错并置 lastEncodeTruncated
-        this.status = '内容太长，已停止（避免写坏键盘）';
-      } else {
-        const err: BusinessError = e as BusinessError;
-        this.status = `写入异常：code=${err.code} ${err.message}`;
-        AppLog.warn('xy', `编辑器写入异常：code=${err.code} message=${err.message}`, e);
-      }
+      const err: BusinessError = e as BusinessError;
+      this.status = `写入异常：code=${err.code} ${err.message}`;
+      AppLog.warn('xy', `编辑器写入异常：code=${err.code} message=${err.message}`, e);
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
   }
 
   /**
@@ -4197,7 +4079,9 @@ export struct EditorPage {
    */
   private rememberAppliedPlan(slot: number): void {
     const title: string = this.mapping.title.length > 0 ? this.mapping.title : '自定义键位';
-    const label: string = `${title} · ${this.slotLabel(slot)}`;
+    const label: string = this.hubSnap.isUsb()
+      ? `${title} · ${this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB'}`
+      : `${title} · ${this.slotLabel(slot)}`;
     try {
       SettingsStore.setLastAppliedPresetName(label);
       AppStorage.setOrCreate<string>('last_applied_preset', label);
@@ -4305,11 +4189,14 @@ export struct EditorPage {
     try {
       this.getUIContext().showAlertDialog({
         title: '未保存的修改',
-        message: '可以把当前键位写进键盘「配置 1（常用 / 自动）」后再关闭（游戏内按 Win+Alt+1 使用）；' +
-          '写入失败会留在本页。也可以直接放弃修改。',
+        message: this.hubSnap.isUsb()
+          ? '可以把当前键位发送到 USB 幽眼后再关闭（USB 无回读，发送后请到游戏里验证）；' +
+            '发送失败会留在本页。也可以直接放弃修改。'
+          : '可以把当前键位写进键盘「配置 1（常用 / 自动）」后再关闭（游戏内按 Win+Alt+1 使用）；' +
+            '写入失败会留在本页。也可以直接放弃修改。',
         autoCancel: true,
         primaryButton: {
-          value: '保存并关闭',
+          value: this.hubSnap.isUsb() ? '发送并关闭' : '保存并关闭',
           action: (): void => {
             this.doWrite(true);
           }
@@ -4381,13 +4268,16 @@ export struct EditorPage {
     }
     if (loaded === null) {
       loaded = EditCodec.blank();
-      loaded.deviceType = this.snap.capability.type >= 0 ? this.snap.capability.type : EditConst.DEVICE_TYPE_DEFAULT;
+      loaded.deviceType = this.hubSnap.type >= 0 ? this.hubSnap.type : EditConst.DEVICE_TYPE_DEFAULT;
       loaded.screenMin = this.screenMin();
       source = '';
     } else {
       loaded.screenMin = this.screenMin();
     }
     this.mapping = loaded;
+    if (this.hubSnap.type >= 0) {
+      this.mapping.deviceType = this.hubSnap.type;
+    }
     this.selectedUid = '';
     this.panelTab = 0;
     this.loadedFrom = '';
@@ -4428,7 +4318,7 @@ export struct EditorPage {
 
   /** 当前编码目标机型（#9）：已连接且识别到型号时用实测型号，否则用映射现有值 */
   private currentDeviceType(): number {
-    return this.snap.capability.type >= 0 ? this.snap.capability.type : this.mapping.deviceType;
+    return this.hubSnap.type >= 0 ? this.hubSnap.type : this.mapping.deviceType;
   }
 
   /** 当前屏幕比例档位（#9）：XyPresetBridge.ratioOfScreen（长/短边 → 16:9 / 18:9 / 19.5:9）；失败回退默认 */
@@ -4440,30 +4330,6 @@ export struct EditorPage {
       AppLog.warn('ui', '读取屏幕比例失败，按默认比例选预置行', e);
       return EditConst.RATIO_DEFAULT;
     }
-  }
-
-  /**
-   * 设备真实画像 → 写入用映射副本（#5）。返回 clone，不修改 this.mapping（保持 #15 指纹稳定）：
-   * - deviceType：snap.capability.type >= 0 时覆盖，否则保留 mapping.deviceType；
-   * - firmwareMajor/Minor/Git：对应 snap 字段 >= 0 时覆盖；snap.firmwareMajor < 0（未读到固件）时保留
-   *   mapping 默认（8/5/884），由 doWrite 在状态/日志注明「按最新固件拼包」；
-   * - strategyCode：固定 0。依据 acj.k()（strategy == 0 || 3 才走 Utman 面板与写入）与 acv.java 写入路径，
-   *   本端只实现 Utman（acj 系列面板 + acv 写入），其它策略没有对应面板/编码实现。
-   */
-  private syncDeviceProfile(): EditMapping {
-    const profiled: EditMapping = EditCodec.clone(this.mapping);
-    if (this.snap.capability.type >= 0) {
-      profiled.deviceType = this.snap.capability.type;
-    }
-    // 固件三字段必须都读到才覆盖；任一缺失则整套保留 mapping 默认（8/5/884），
-    // 避免拼出「9.5.884」这类混合版本（独立验收低-9）。doWrite 的 fwUnknown 据此提示。
-    if (this.snap.firmwareMajor >= 0 && this.snap.firmwareMinor >= 0 && this.snap.firmwareGit >= 0) {
-      profiled.firmwareMajor = this.snap.firmwareMajor;
-      profiled.firmwareMinor = this.snap.firmwareMinor;
-      profiled.firmwareGit = this.snap.firmwareGit;
-    }
-    profiled.strategyCode = EditorPage.STRATEGY_UTMAN;
-    return profiled;
   }
 
   private bytesToHex(bytes: Uint8Array): string {

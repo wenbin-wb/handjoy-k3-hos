@@ -193,5 +193,36 @@
       "endX": 3827,
       "endY": 2235
     }
-  ]
+  ],
+  "direction": {
+    "attribute": {
+      "acceleration": 0,
+      "centerX": 838,
+      "centerY": 2397,
+      "maxSpeed": 0,
+      "radius": 122,
+      "type": 3
+    },
+    "down": 108,
+    "entity": "direction",
+    "id": 0,
+    "keycode_walk": 0,
+    "left": 107,
+    "right": 109,
+    "up": 94,
+    "viewKeyCode": 10006,
+    "walk_on": 1
+  },
+  "mouse": {
+    "attribute": {
+      "centerX": 3411,
+      "centerY": 858,
+      "radius": -2,
+      "speed": 2,
+      "type": 1
+    },
+    "devType": 0,
+    "entity": "mouse",
+    "id": 0
+  }
 }

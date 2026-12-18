@@ -2,8 +2,9 @@
  * 设备页：设备信息、设备侧设置、GATT 服务树。
  * 规范：NavDestination 页面；设置项按设备能力矩阵置灰并给出原因，不做「看起来能用其实不支持」的假按钮。
  */
-import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
-import { AppConst } from '../common/AppConst';
+import { ConnSnapshot } from '../ble/HjSession';
+import { ActiveDeviceSnapshot, DeviceHub, DeviceListener, LinkKind } from '../common/DeviceHub';
+import { AppConst, RouteName } from '../common/AppConst';
 import { HjProtoGen } from '../ble/HjBleCentral';
 import { HjConnectType, HjPadType } from '../common/HjConst';
 import { XyConst } from '../common/XyUuids';
@@ -18,10 +19,14 @@ import { PageContainer } from '../view/PageContainer';
 import { compactDeviceName, deviceModelImage, rssiImage, rssiLabel } from '../view/DeviceArt';
 import { showToast } from '../view/Toast';
 import { RecoilEditDialog } from '../view/Dialogs';
+import { UsbDevicePanel } from '../view/UsbDevicePanel';
+import { UiButton } from '../view/DesignComponents';
 
 @Component
 export struct DevicePage {
   @State tier: number = ScreenTier.COMPACT;
+  /** 统一“当前设备”快照：usb 分支、能力门禁与页头都看它 */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   @State snap: ConnSnapshot = new ConnSnapshot();
   @State showServices: boolean = false;
   @State keymapHint: string = '';
@@ -41,8 +46,9 @@ export struct DevicePage {
   private static readonly RECOIL_MAX: number = 100;
   private static readonly RECOIL_COUNT: number = 4;
 
-  private session: HjSession = HjSession.get();
-  private listener: HjListener = new HjListener();
+  private hub: DeviceHub = DeviceHub.get();
+  private listener: DeviceListener = new DeviceListener();
+  private pathStack: NavPathStack | undefined = undefined;
 
   /**
    * 压枪力度编辑弹窗（原版 dialog_gunconfig_setting：一个数值 + 滑动条 0..100）。
@@ -70,17 +76,19 @@ export struct DevicePage {
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    this.listener.onState = (s: ConnSnapshot): void => {
-      this.snap = s;
+    this.hub.init();
+    this.hubSnap = this.hub.snapshot();
+    this.snap = this.hubSnap.ble;
+    this.listener.onState = (s: ActiveDeviceSnapshot): void => {
+      this.hubSnap = s;
+      this.snap = s.ble;
       // #82-3：首次读到 0x2010（设备当前档）时把编辑目标对齐过去；用户手动点选后不再覆盖
-      if (!this.recoilSlotTouched && s.xyRecoilCur >= 0 && s.xyRecoilCur < DevicePage.RECOIL_COUNT) {
-        this.recoilEditIdx = s.xyRecoilCur;
+      if (!this.recoilSlotTouched && s.ble.xyRecoilCur >= 0 && s.ble.xyRecoilCur < DevicePage.RECOIL_COUNT) {
+        this.recoilEditIdx = s.ble.xyRecoilCur;
       }
     };
     this.listener.onError = (msg: string): void => {
       showToast(this.getUIContext(), msg, AppConst.TOAST_DEFAULT_MS);
-    };
-    this.listener.onInput = (): void => {
     };
     this.listener.onEvent = (ev: HjInputEvent): void => {
       if (ev.kind === HjEventKind.CJZC_SET_ACK) {
@@ -107,20 +115,19 @@ export struct DevicePage {
         this.keymapHint = '已录满 7 个键，可点「写入槽位」';
       }
     };
-    this.session.addListener(this.listener);
-    this.snap = this.session.snapshot();
+    this.hub.addListener(this.listener);
     if (!this.recoilSlotTouched && this.snap.xyRecoilCur >= 0 &&
       this.snap.xyRecoilCur < DevicePage.RECOIL_COUNT) {
       this.recoilEditIdx = this.snap.xyRecoilCur;
     }
     // 进页即读一次压枪配置（原版 DeviceInfoActivity:213-222 只对 adh/adl 策略显示 csConfig 并读 0x2010/0x2011）
-    if (this.canSetRecoil()) {
-      this.session.refreshXiaoyaoStatus();
+    if (this.hubSnap.isBle() && this.canSetRecoil()) {
+      this.hub.refreshXiaoyaoStatus();
     }
   }
 
   aboutToDisappear(): void {
-    this.session.removeListener(this.listener);
+    this.hub.removeListener(this.listener);
   }
 
   /** 固件升级链路的人类可读判定（来自设备能力矩阵） */
@@ -151,7 +158,7 @@ export struct DevicePage {
   private async doWriteKeymap(): Promise<void> {
     try {
       this.keymapHint = `正在写入槽位 ${this.targetSlot}…`;
-      await this.session.writeKeymap(this.targetSlot, this.capturedKeys);
+      await this.hub.writeKeymap(this.targetSlot, this.capturedKeys);
       this.keymapHint = `已下发写入槽位 ${this.targetSlot}，请点该槽位按钮回读核对`;
     } catch (e) {
       AppLog.warn('ui', `写入键位槽失败：${(e as BusinessError).code}`, e);
@@ -210,24 +217,178 @@ export struct DevicePage {
   build() {
     NavDestination() {
       PageContainer({ tier: this.tier }) {
-        this.basicCard()
-        this.infoCard()
-        this.xyHelpCard()
-        this.actionCard()
-        this.recoilCard()
-        // #86：旧款设备（非 V2）的键位槽 / 触摸板设置保留；V2 默认界面不再出现「不支持」的灰控件
-        if (this.snap.connected && (this.snap.developerMode || !this.isV2())) {
-          this.settingCard()
-        }
-        // #86：固件升级链路 / GATT 服务属于技术数据，只收进专业模式
-        if (this.snap.developerMode) {
-          this.firmwareCard()
-          this.servicesCard()
+        if (this.hubSnap.isUsb()) {
+          // P3：USB 幽眼与蓝牙共用同一张设备页（压枪/间隔/写入映射都按能力在这里）。
+          this.usbDeviceCard()
+          UsbDevicePanel({ tier: this.tier })
+        } else {
+          this.basicCard()
+          this.infoCard()
+          this.xyHelpCard()
+          this.actionCard()
+          this.recoilCard()
+          // #86：旧款设备（非 V2）的键位槽 / 触摸板设置保留；V2 默认界面不再出现「不支持」的灰控件
+          if (this.snap.connected && (this.snap.developerMode || !this.isV2())) {
+            this.settingCard()
+          }
+          // #86：固件升级链路 / GATT 服务属于技术数据，只收进专业模式
+          if (this.snap.developerMode) {
+            this.firmwareCard()
+            this.servicesCard()
+          }
         }
       }
     }
     .title($r('app.string.nav_device'))
+    .onReady((ctx: NavDestinationContext) => {
+      this.pathStack = ctx.pathStack;
+    })
     .backgroundColor($r('app.color.bg_page'))
+  }
+
+  /** USB 设备（D4 / K5 / K6）的页头卡：连接信息 + 刷新/断开 + 选择方案/微调入口。 */
+  @Builder
+  usbDeviceCard(): void {
+    SectionCard({ title: '连接', subtitle: 'USB 直连' }) {
+      Column({ space: 8 }) {
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(deviceModelImage(this.hubSnap.type, this.hubSnap.modelLabel))
+              .width(78)
+              .height(52)
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+          }
+          .width(98)
+          .height(64)
+          .backgroundColor($r('app.color.device_plate'))
+          .borderRadius(12)
+          .clip(true)
+          Column({ space: 6 }) {
+            Text(this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB 幽眼')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_primary'))
+            Row({ space: 8 }) {
+              StatusChip({ text: '已连接', kind: 1 })
+              Text('USB 直连')
+                .fontSize($r('app.float.font_micro'))
+                .fontColor($r('app.color.brand_text'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .backgroundColor($r('app.color.brand_soft'))
+                .borderRadius($r('app.float.radius_pill'))
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        InfoRow({ label: '固件版本', value: this.hubSnap.firmwareText })
+        InfoRow({ label: '升级器版本',
+          value: this.hubSnap.usb.updaterGit >= 0 ? `${this.hubSnap.usb.updaterGit}` : '-' })
+        if (this.hubSnap.usb.accessory !== null && this.hubSnap.usb.accessory.serialNumber.length > 0) {
+          InfoRow({ label: '序列号', value: this.hubSnap.usb.accessory.serialNumber })
+        }
+        if (this.hubSnap.developerMode && this.hubSnap.usb.accessory !== null &&
+          this.hubSnap.usb.accessory.productId >= 0) {
+          InfoRow({ label: 'USB 标识',
+            value: `VID ${this.hubSnap.usb.accessory.vendorId} / PID ${this.hubSnap.usb.accessory.productId}` })
+        }
+        if (this.hubSnap.statusText.length > 0) {
+          Text(this.hubSnap.statusText)
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        }
+        if (this.hubSnap.errorText.length > 0) {
+          Text(this.hubSnap.errorText)
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.danger'))
+            .width('100%')
+        }
+
+        Row({ space: 10 }) {
+          ActionTile({
+            title: '重新检测',
+            desc: '重新检测 USB 配件',
+            isEnabled: this.hubSnap.connected,
+            onTap: (): void => {
+              this.hub.refreshUsbAccessory();
+              showToast(this.getUIContext(), '已重新检测 USB 配件', AppConst.TOAST_DEFAULT_MS);
+            }
+          })
+            .layoutWeight(1)
+          ActionTile({
+            title: '断开连接',
+            desc: '断开 USB 幽眼',
+            isEnabled: this.hubSnap.connected,
+            onTap: (): void => {
+              this.hub.disconnect();
+            }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+
+        UiButton({
+          label: '选择方案 / 换游戏',
+          kind: 0,
+          showIcon: true,
+          icon: $r('sys.symbol.keyboard'),
+          onTap: (): void => {
+            if (this.pathStack !== undefined) {
+              this.pathStack.pushPath({ name: RouteName.PRESET });
+            }
+          }
+        })
+        UiButton({
+          label: '微调当前键位',
+          kind: 1,
+          showIcon: true,
+          icon: $r('sys.symbol.slider_horizontal_2'),
+          onTap: (): void => {
+            this.openFineTune();
+          }
+        })
+      }
+      .width('100%')
+    }
+  }
+
+  /** 微调当前键位（USB D4 无回读 → 用 hub 的本地副本；没有副本则引导去选择方案）。 */
+  private openFineTune(): void {
+    const mirror: string = this.hub.localMirrorName();
+    if (mirror.length === 0) {
+      try {
+        this.getUIContext().showAlertDialog({
+          title: '还没有可微调的当前配置',
+          message: `${this.hubSnap.modelLabel} 走 USB 直连，协议没有回读，App 读不到设备里现有的键位。\n\n` +
+            '请先在「推荐配置」或「我的配置」里选一份并写入；写入成功后会自动保存本地副本，下次可直接微调。',
+          primaryButton: {
+            value: '去选择方案',
+            action: (): void => {
+              if (this.pathStack !== undefined) {
+                this.pathStack.pushPath({ name: RouteName.PRESET });
+              }
+            }
+          },
+          secondaryButton: {
+            value: '取消',
+            action: (): void => {
+            }
+          }
+        });
+      } catch (e) {
+        AppLog.warn('ui', '无本地副本引导弹窗失败', e);
+      }
+      return;
+    }
+    AppStorage.setOrCreate<string>('editor.pendingSavedName', mirror);
+    if (this.pathStack !== undefined) {
+      this.pathStack.pushPath({ name: RouteName.EDITOR });
+    }
   }
 
   @Builder
@@ -413,7 +574,7 @@ export struct DevicePage {
             desc: '重新读一次设备信息',
             isEnabled: this.snap.connected,
             onTap: async (): Promise<void> => {
-              await this.session.refreshInfo();
+              await this.hub.refreshInfo();
               showToast(this.getUIContext(), '设备信息查询已发送', AppConst.TOAST_DEFAULT_MS);
             }
           })
@@ -446,7 +607,7 @@ export struct DevicePage {
               desc: '刷新连接的详细参数',
               isEnabled: this.snap.connected,
               onTap: (): void => {
-                this.session.refreshInfo();
+                this.hub.refreshInfo();
               }
             })
               .layoutWeight(1)
@@ -456,9 +617,9 @@ export struct DevicePage {
               isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
               onTap: (): void => {
                 if (this.snap.connected) {
-                  this.session.disconnect();
+                  this.hub.disconnect();
                 } else {
-                  this.session.connect(this.snap.deviceId, this.snap.deviceName);
+                  this.hub.connectBle(this.snap.deviceId, this.snap.deviceName);
                 }
               }
             })
@@ -473,9 +634,9 @@ export struct DevicePage {
               isEnabled: this.snap.connected || this.snap.deviceId.length > 0,
               onTap: (): void => {
                 if (this.snap.connected) {
-                  this.session.disconnect();
+                  this.hub.disconnect();
                 } else {
-                  this.session.connect(this.snap.deviceId, this.snap.deviceName);
+                  this.hub.connectBle(this.snap.deviceId, this.snap.deviceName);
                 }
               }
             })
@@ -574,7 +735,7 @@ export struct DevicePage {
               .enabled(this.snap.connected && !this.recoilBusy)
               .onClick(() => {
                 this.recoilSlotTouched = false;
-                this.session.refreshXiaoyaoStatus();
+                this.hub.refreshXiaoyaoStatus();
               })
               .accessibilityText('从键盘读取 4 档辅助射击存档')
           }
@@ -713,7 +874,7 @@ export struct DevicePage {
     }
     this.recoilBusy = true;
     try {
-      const rc: number = await this.session.writeRecoilConfig(payload);
+      const rc: number = await this.hub.writeRecoilConfig(payload);
       if (rc === XyConst.ERR_OK) {
         showToast(this.getUIContext(), `已保存第 ${slot} 组压枪力度：${cur[idx]}`, AppConst.TOAST_DEFAULT_MS);
       } else {
@@ -800,7 +961,7 @@ export struct DevicePage {
     }
     this.recoilBusy = true;
     try {
-      const rc: number = await this.session.writeRecoilConfig(payload);
+      const rc: number = await this.hub.writeRecoilConfig(payload);
       if (rc === XyConst.ERR_OK) {
         showToast(this.getUIContext(),
           `已复制键盘存档 ${sourceIdx + 1} 到当前压枪档（压枪档 ${target + 1}）`, AppConst.TOAST_DEFAULT_MS);
@@ -844,7 +1005,7 @@ export struct DevicePage {
               .borderRadius($r('app.float.radius_button'))
               .enabled(this.canSetPadType())
               .onClick(async () => {
-                const ok: boolean = await this.session.setPadType(HjPadType.ABSOLUTE);
+                const ok: boolean = await this.hub.setPadType(HjPadType.ABSOLUTE);
                 showToast(this.getUIContext(), ok ? '触摸板=绝对 已生效' : '触摸板=绝对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为绝对模式')
@@ -859,7 +1020,7 @@ export struct DevicePage {
               .borderRadius($r('app.float.radius_button'))
               .enabled(this.canSetPadType())
               .onClick(async () => {
-                const ok: boolean = await this.session.setPadType(HjPadType.RELATIVE);
+                const ok: boolean = await this.hub.setPadType(HjPadType.RELATIVE);
                 showToast(this.getUIContext(), ok ? '触摸板=相对 已生效' : '触摸板=相对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为相对模式')
@@ -958,7 +1119,7 @@ export struct DevicePage {
           .enabled(this.canSetKeymap())
           .onClick(() => {
             this.targetSlot = slot;
-            this.session.requestKeymap(slot);
+            this.hub.requestKeymap(slot);
             this.keymapHint = `已请求键位槽 ${slot}，回包稍后显示`;
           })
           .accessibilityText(`读取键位槽 ${slot}`)
@@ -1042,7 +1203,7 @@ export struct DevicePage {
 
   /** #44：用户主动在设备页切回配置模式（App 管理）→ 写入持久化偏好 CONFIG（与「当普通蓝牙键盘用」互逆） */
   private async switchConfig(): Promise<void> {
-    const ok: boolean = await this.session.setConnectType(HjConnectType.CONFIG, true);
+    const ok: boolean = await this.hub.setConnectType(HjConnectType.CONFIG, true);
     if (ok) {
       showToast(this.getUIContext(), '已切换为配置模式（App 管理），并记为偏好', AppConst.TOAST_DEFAULT_MS);
     } else {
@@ -1053,7 +1214,7 @@ export struct DevicePage {
   private async switchHid(): Promise<void> {
     // #44：用户主动在设备页选择「当普通蓝牙键盘用」→ 写入持久化偏好（persist=true 默认值），
     // 下次连接初始化会直接以 HID 启动；进入编辑器/设备测试时仍会临时切 CONFIG。
-    const ok: boolean = await this.session.setConnectType(HjConnectType.HID, true);
+    const ok: boolean = await this.hub.setConnectType(HjConnectType.HID, true);
     if (ok) {
       showToast(this.getUIContext(), '已发送切换命令；请断开后到系统蓝牙里配对', AppConst.TOAST_DEFAULT_MS);
     } else {

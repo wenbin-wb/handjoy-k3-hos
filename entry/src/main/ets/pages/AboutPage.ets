@@ -18,7 +18,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { AppConst } from '../common/AppConst';
 import { AppLog } from '../common/AppLog';
 import { SettingsStore } from '../common/SettingsStore';
-import { HjSession } from '../ble/HjSession';
+import { DeviceHub } from '../common/DeviceHub';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
@@ -202,10 +202,9 @@ export struct AboutPage {
     this.tapCount = 0;
     this.tapLastAt = 0;
     // 翻转「专业模式」：等价于原版 firmware_debug 可见性切换。
-    // 必须走 HjSession.setDeveloperMode：它同时更新 HjSession.state.developerMode（其它页面
-    // 读的是快照），并负责落盘（HjSession.ets:308-312 的契约）。
+    // 必须走 DeviceHub.setDeveloperMode：内部调 HjSession.setDeveloperMode（更新快照+落盘），并同步 USB 会话。
     const next: boolean = !this.devMode;
-    HjSession.get().setDeveloperMode(next);
+    DeviceHub.get().setDeveloperMode(next);
     this.devMode = next;
     showToast(this.getUIContext(), next ? '已开启专业模式' : '已关闭专业模式', AppConst.TOAST_DEFAULT_MS);
     AppLog.info('ui', `关于页版本号连击：专业模式=${next}`);

@@ -15,9 +15,12 @@ export struct DeviceSwitcherSheet {
   @Prop bleDeviceName: string = '';
   @Prop bleRssi: number = 0;
   @Prop usbConnected: boolean = false;
+  @Prop usbConnecting: boolean = false;
   @Prop usbHasAccessory: boolean = false;
   @Prop usbModel: string = '';
   @Prop usbError: string = '';
+  /** 当前 active 的连接方式（0 无 / 1 蓝牙 / 2 USB） */
+  @Prop activeKind: number = 0;
   onClose: () => void = (): void => {
   };
   onOpenBleInfo: () => void = (): void => {
@@ -61,9 +64,11 @@ export struct DeviceSwitcherSheet {
   private usbCaption(): string {
     let text: string = '未检测到 USB 幽眼。插入数据线后会自动出现在这里。';
     if (this.usbConnected) {
-      text = 'USB 直连已连接，进入后可调节压枪、工作间隔并写入配置。';
+      text = 'USB 直连已连接，进入设备设置可调节压枪、工作间隔并写入配置。';
+    } else if (this.usbConnecting) {
+      text = '正在连接 USB 幽眼，请稍候…';
     } else if (this.usbHasAccessory) {
-      text = `已自动识别 ${this.usbTitle()}，进入 USB 页面完成授权与连接。`;
+      text = `已自动识别 ${this.usbTitle()}，点下方按钮完成授权与连接。`;
     }
     if (this.usbError.length > 0) {
       text += ' ' + this.usbError;
@@ -156,7 +161,7 @@ export struct DeviceSwitcherSheet {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
                 if (this.bleConnected) {
-                  StatusChip({ text: '已连接', kind: 1 })
+                  StatusChip({ text: this.activeKind === 1 ? '当前设备' : '已连接', kind: this.activeKind === 1 ? 4 : 1 })
                 }
               }
               .width('100%')
@@ -206,9 +211,11 @@ export struct DeviceSwitcherSheet {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
                 if (this.usbConnected) {
-                  StatusChip({ text: '已连接', kind: 1 })
+                  StatusChip({ text: this.activeKind === 2 ? '当前设备' : '已连接', kind: this.activeKind === 2 ? 4 : 1 })
                 } else if (this.usbHasAccessory) {
                   StatusChip({ text: '已检测到', kind: 4 })
+                } else if (this.usbConnecting) {
+                  StatusChip({ text: '正在连接', kind: 2 })
                 }
               }
               .width('100%')
@@ -221,9 +228,11 @@ export struct DeviceSwitcherSheet {
                 .width('100%')
 
               UiButton({
-                label: this.usbConnected ? '打开 USB 设置'
-                  : (this.usbHasAccessory ? '去连接 USB 幽眼' : '打开 USB 页面'),
-                kind: this.usbActionKind(),
+                label: this.usbConnected ? '设备设置'
+                  : (this.usbConnecting ? '正在连接 USB 幽眼…'
+                    : (this.usbHasAccessory ? '连接 USB 幽眼' : '重新检测 USB')),
+                kind: this.usbConnected ? 1 : this.usbActionKind(),
+                isEnabled: !this.usbConnecting,
                 showIcon: false,
                 onTap: (): void => {
                   this.onOpenUsb();

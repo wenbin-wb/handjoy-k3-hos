@@ -208,6 +208,22 @@ def compact_keys(obj):
     return keys
 
 
+def compact_non_key_controls(obj):
+    """
+    保留原始 ParamsBean JSON 里除 keys 之外的控件段（direction / mouse / motions）。
+
+    旧版生成只带了紧凑 keys → App 内「推荐配置 → 写入」必过不了 EditCodec.validate：
+    吃鸡视角控件（type13）依赖 mouse 控件，会报「存在吃鸡视角控件但没有 mouse 控件」。
+    原厂 .d 的 JSON 本来就带这些段，照原样保留即可让 fromJsonText 正确还原。
+    """
+    out = {}
+    for name in ("direction", "mouse", "motions"):
+        value = obj.get(name)
+        if value is not None:
+            out[name] = value
+    return out
+
+
 def build(touchdata: str, date: str):
     dmap = load_d_lines(touchdata)
     all_dirs = set(dmap)
@@ -267,6 +283,7 @@ def build(touchdata: str, date: str):
                 "description": f"安卓版出厂预置（{ratio} {'通用' if ratio == '16:9' else '全面屏'}）",
                 "tags": ["官方", ratio],
                 "keys": keys,
+                **compact_non_key_controls(obj),
             }, ensure_ascii=False, indent=2) + "\n"
             if pid in preset_files:
                 raise SystemExit(f"preset id 冲突: {pid}")

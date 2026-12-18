@@ -51,8 +51,6 @@ export class StoreKey {
   static readonly DEVICE_TYPE_OVERRIDE: string = 'device_type_override';
   /** 手动型号的展示名（KING1 与 K3 同为 type 6，只存 type 无法还原用户选的是哪个） */
   static readonly DEVICE_TYPE_OVERRIDE_NAME: string = 'device_type_override_name';
-  /** AppStorage-only：USB 幽眼页面在前台活跃时，Index 暂停重复轮询 USB（不持久化）。 */
-  static readonly YOUYAN_PAGE_ACTIVE: string = 'youyan_page_active';
   /**
    * gameId → 游戏名 的本地映射（形如 `0:通用|5:和平精英`）。
    * 对应安卓「A/M 配置名」：设备里只存 gameId（包头第 5 字节），原版用本地游戏库反查名字，
@@ -76,4 +74,6 @@ export class StoreKey {
   static readonly XY_SUPPORT_A: string = 'xy_support_A';
   static readonly XY_SUPPORT_M: string = 'xy_support_M';
   static readonly PREF_FILE: string = 'handjoy_settings';
+  /** 无回读设备的「当前配置」本地副本名（键后缀为设备 deviceType，如 259） */
+  static readonly DEVICE_MIRROR_NAME_PREFIX: string = 'device_mirror_name_';
 }

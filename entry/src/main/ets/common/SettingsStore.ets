@@ -440,4 +440,17 @@ export class SettingsStore {
   static setLastAppliedPresetName(name: string): void {
     SettingsStore.put('last_applied_preset', name === undefined || name === null ? '' : name);
   }
+
+  /**
+   * 无回读设备（USB D4）写入成功后自动保存的「当前配置」本地副本名。
+   * 同一 deviceType 复用同一个名字（每次写成功覆盖更新，不重复新增）；空串 = 还没有。
+   */
+  static getDeviceMirrorName(key: string): string {
+    return SettingsStore.getStr(StoreKey.DEVICE_MIRROR_NAME_PREFIX + key, '');
+  }
+
+  static setDeviceMirrorName(key: string, name: string): void {
+    SettingsStore.put(StoreKey.DEVICE_MIRROR_NAME_PREFIX + key,
+      name === undefined || name === null ? '' : name);
+  }
 }

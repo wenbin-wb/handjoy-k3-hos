@@ -8,6 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { HjSession } from '../ble/HjSession';
+import { ActiveDeviceSnapshot, DeviceHub, DeviceListener } from '../common/DeviceHub';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
 import { TutorialLinks, TutorialDeviceOption } from '../common/TutorialLinks';
@@ -42,9 +43,20 @@ export struct SettingsPage {
   @State modelOverrideName: string = '';
   /** 当前设备广播名（教程 tid / K3 激活说明都按设备名判定，与安卓 b.java 一致） */
   @State deviceName: string = '';
+  /** 统一“当前设备”快照：USB 设备时不显示 BLE 专属的型号纠正 / 自动重连。 */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  private hub: DeviceHub = DeviceHub.get();
+  private hubListener: DeviceListener = new DeviceListener();
   private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
+    this.hub.init();
+    this.hubSnap = this.hub.snapshot();
+    this.hubListener.onState = (s: ActiveDeviceSnapshot): void => {
+      this.hubSnap = s;
+      this.deviceName = s.connected ? s.name : s.ble.deviceName;
+    };
+    this.hub.addListener(this.hubListener);
     this.modelOverride = SettingsStore.getDeviceTypeOverride();
     // 名字从偏好读回：只凭 type 反查会在 KING1/K3（同为 6）时错成先命中的那个
     const savedName: string = SettingsStore.getDeviceTypeOverrideName();
@@ -55,17 +67,24 @@ export struct SettingsPage {
     this.keepAlive = SettingsStore.getKeepAlive();
     this.layoutOverride = SettingsStore.getLayoutOverride();
     this.developerMode = SettingsStore.getDeveloperMode();
-    this.deviceName = HjSession.get().snapshot().deviceName;
+    this.deviceName = this.hubSnap.connected ? this.hubSnap.name : this.hubSnap.ble.deviceName;
     HjSession.get().autoReconnect = this.autoReconnect;
     KeepAlive.setEnabled(this.keepAlive);
+  }
+
+  aboutToDisappear(): void {
+    this.hub.removeListener(this.hubListener);
   }
 
   build() {
     NavDestination() {
       PageContainer({ tier: this.tier }) {
         this.appearanceCard()
-        this.connectionCard()
-        this.modelCard()
+        // P4：自动重连/保活/手动型号纠正都只对 BLE 有意义；USB 幽眼下隐藏，不做假灰控件。
+        if (!this.hubSnap.isUsb()) {
+          this.connectionCard()
+          this.modelCard()
+        }
         this.helpCard()
         this.dataCard()
         this.developerCard()
@@ -84,7 +103,8 @@ export struct SettingsPage {
       this.colorMode = SettingsStore.getColorMode();
       this.autoReconnect = SettingsStore.getAutoReconnect();
       this.layoutOverride = SettingsStore.getLayoutOverride();
-      this.deviceName = HjSession.get().snapshot().deviceName;
+      this.hubSnap = this.hub.snapshot();
+      this.deviceName = this.hubSnap.connected ? this.hubSnap.name : this.hubSnap.ble.deviceName;
     })
     .backgroundColor($r('app.color.bg_page'))
   }
@@ -297,8 +317,8 @@ export struct SettingsPage {
    * 注意：手动型号 override 只影响能力判定，教程始终按 snap.deviceName（真实设备名）判定。
    */
   private openTutorial(): void {
-    const name: string = HjSession.get().snapshot().deviceName.length > 0
-      ? HjSession.get().snapshot().deviceName : this.deviceName;
+    const name: string = this.deviceName.length > 0
+      ? this.deviceName : HjSession.get().snapshot().deviceName;
     const url: string = TutorialLinks.urlForDeviceName(name);
     if (url.length > 0) {
       this.openUrl(url);
@@ -480,7 +500,7 @@ export struct SettingsPage {
           Toggle({ type: ToggleType.Switch, isOn: this.developerMode })
             .onChange((on: boolean) => {
               this.developerMode = on;
-              HjSession.get().setDeveloperMode(on);
+              DeviceHub.get().setDeveloperMode(on);
               showToast(this.getUIContext(), on ? '专业模式已开启' : '专业模式已关闭');
             })
             .accessibilityText(`专业模式开关，${this.developerMode ? '已开启' : '已关闭'}`)
@@ -648,9 +668,9 @@ export struct SettingsPage {
     this.keepAlive = true;
     this.layoutOverride = -1;
     this.developerMode = false;
-    HjSession.get().setDeveloperMode(false);
+    DeviceHub.get().setDeveloperMode(false);
     HjSession.get().autoReconnect = true;
-    HjSession.get().setConfigModeRequired(false);
+    DeviceHub.get().setConfigModeRequired(false);
     KeepAlive.setEnabled(true);
     KeepAlive.start();
     // 主题真正跟随系统（旧实现只改状态，不调用 setColorMode）

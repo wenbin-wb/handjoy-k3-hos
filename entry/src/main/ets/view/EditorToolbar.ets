@@ -61,6 +61,8 @@ export struct EditorToolbar {
   @Prop bgOpacity: number = 1;
   /** 专业模式：无障碍文本里才出现 0x2100 等技术词（默认玩家语言） */
   @Prop developerMode: boolean = false;
+  /** USB 幽眼：只有一份映射（无配置 2 / 无回读）→ 菜单只留「发送到 USB 幽眼」 */
+  @Prop usbMode: boolean = false;
   @Prop toolbarOffsetX: number = 0;
   @Prop toolbarOffsetY: number = 0;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
@@ -202,31 +204,7 @@ export struct EditorToolbar {
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
       .accessibilityText('保存 / 更多：写入键盘、切换数据、按键宏、恢复默认、保存到本地、使用帮助')
       .accessibilityRole(AccessibilityRoleType.BUTTON)
-      .bindMenu([
-        {
-          value: '切换数据（配置 1 / 2 / 本地 / 预置）',
-          action: (): void => { this.callbacks.onSwitchData(); }
-        },
-        {
-          value: '按键宏（宏库与绑定）',
-          action: (): void => { this.callbacks.onMacro(); }
-        },
-        {
-          value: '保存到键盘 · 配置 1（常用 / 自动）｜Win+Alt+1',
-          action: (): void => { this.callbacks.onSaveExternal(1); }
-        },
-        {
-          value: '保存到键盘 · 配置 2（备用 / 手动）｜Win+Alt+2',
-          action: (): void => { this.callbacks.onSaveExternal(2); }
-        },
-        { value: '恢复默认', action: (): void => { this.callbacks.onRestoreDefault(); } },
-        { value: '保存到本地', action: (): void => { this.callbacks.onSaveLocal(); } },
-        { value: '恢复自动存档', action: (): void => { this.callbacks.onRestoreAuto(); } },
-        { value: '设置游戏名称', action: (): void => { this.callbacks.onGameName(); } },
-        { value: '技术信息（包名 / 分辨率，排查用）', action: (): void => { this.callbacks.onShowPkgInfo(); } },
-        { value: '演示按键（无键盘时验证）', action: (): void => { this.callbacks.onDemo(); } },
-        { value: '使用帮助（快捷键 / 物理开关 / 排查）', action: (): void => { this.callbacks.onHelp(); } }
-      ])
+      .bindMenu(this.menuItems())
 
       // 导入了对齐截图后：眼睛图标显隐 + 透明度滑杆。不导入截图时整段不出现。
       if (this.showBg) {
@@ -277,5 +255,44 @@ export struct EditorToolbar {
     .backgroundColor($r('app.color.editor_toolbar_bg'))
     .borderRadius(12)
     .border({ width: 1, color: $r('app.color.editor_divider_soft') })
+  }
+
+  /** 「保存 / 更多」菜单项：BLE 有 A/M 两套配置；USB 只有一份映射（无回读）。 */
+  private menuItems(): Array<MenuElement> {
+    const items: Array<MenuElement> = [];
+    items.push({
+      value: this.usbMode ? '切换数据（本地 / 预置）' : '切换数据（配置 1 / 2 / 本地 / 预置）',
+      action: (): void => { this.callbacks.onSwitchData(); }
+    });
+    items.push({
+      value: '按键宏（宏库与绑定）',
+      action: (): void => { this.callbacks.onMacro(); }
+    });
+    items.push({
+      value: this.usbMode
+        ? '发送到 USB 幽眼（无回读，写后自动存本地副本）'
+        : '保存到键盘 · 配置 1（常用 / 自动）｜Win+Alt+1',
+      action: (): void => { this.callbacks.onSaveExternal(1); }
+    });
+    if (!this.usbMode) {
+      items.push({
+        value: '保存到键盘 · 配置 2（备用 / 手动）｜Win+Alt+2',
+        action: (): void => { this.callbacks.onSaveExternal(2); }
+      });
+    }
+    items.push({ value: '恢复默认', action: (): void => { this.callbacks.onRestoreDefault(); } });
+    items.push({ value: '保存到本地', action: (): void => { this.callbacks.onSaveLocal(); } });
+    items.push({ value: '恢复自动存档', action: (): void => { this.callbacks.onRestoreAuto(); } });
+    items.push({ value: '设置游戏名称', action: (): void => { this.callbacks.onGameName(); } });
+    items.push({
+      value: '技术信息（包名 / 分辨率，排查用）',
+      action: (): void => { this.callbacks.onShowPkgInfo(); }
+    });
+    items.push({ value: '演示按键（无键盘时验证）', action: (): void => { this.callbacks.onDemo(); } });
+    // K3 专属帮助内容（物理开关 / 配置 2 / Win+Alt 快捷键）在 USB 模式下不适用 → 不展示入口。
+    if (!this.usbMode) {
+      items.push({ value: '使用帮助（快捷键 / 物理开关 / 排查）', action: (): void => { this.callbacks.onHelp(); } });
+    }
+    return items;
   }
 }

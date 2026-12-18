@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { AppConst, StoreKey } from '../common/AppConst';
 import { AppLog } from '../common/AppLog';
 import { HjSession } from '../ble/HjSession';
+import { DeviceHub } from '../common/DeviceHub';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
 import { EditStore } from '../common/EditStore';
@@ -26,6 +27,8 @@ export default class EntryAbility extends UIAbility {
       AppLog.warn('ui', '初始化引导状态持久化失败', e);
     }
     HjSession.get().init();
+    // 统一设备门面：两条会话（BLE / USB）只在 hub 里接一次回调，页面只订阅 hub。
+    DeviceHub.get().init();
     KeepAlive.init(this.context);
     // #28：冷启动读取保活偏好，否则关掉保活在重启后失效（原仅设置页调用 setEnabled）
     KeepAlive.setEnabled(SettingsStore.getKeepAlive());
@@ -70,7 +73,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     // 应用回前台：恢复 RSSI 轮询；若当前仍在编辑/测试页（configModeRequired=true）则恢复 CONFIG(1)
     // （Issue #14；Android 由页面 onStart 重新写 1，DragViewActivity.java:167-169）
-    HjSession.get().onAppForeground().catch((e: BusinessError) => {
+    DeviceHub.get().onAppForeground().catch((e: BusinessError) => {
       AppLog.warn('ui', `应用回前台生命周期处理失败：${e.code} ${e.message}`);
     });
   }
@@ -78,7 +81,7 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     AppLog.info('ui', '应用进入后台');
     // 应用退后台：已连接则恢复 HID(0)，避免玩家切回游戏时键鼠无响应（Android app/a.java:84-89）
-    HjSession.get().onAppBackground().catch((e: BusinessError) => {
+    DeviceHub.get().onAppBackground().catch((e: BusinessError) => {
       AppLog.warn('ui', `应用退后台生命周期处理失败：${e.code} ${e.message}`);
     });
   }
