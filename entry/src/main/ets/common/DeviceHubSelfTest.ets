@@ -11,6 +11,7 @@ import { HjDeviceName } from './HjConst';
 import { ActiveDeviceSnapshot, DeviceCompat, DeviceHub, LinkKind } from './DeviceHub';
 import { EditStore } from './EditStore';
 import { YouyanConst } from '../protocol/YouyanProtocol';
+import { YouyanUsb, YouyanUsbCode } from '../ble/YouyanUsb';
 
 export class DeviceHubTestItem {
   name: string = '';
@@ -139,6 +140,17 @@ export function runDeviceHubSelfTest(): Array<DeviceHubTestItem> {
   mouseSnap.firmwareGit = 0;
   equal(items, '#96 鼠标键宏: USB 8.11.0 允许', 'true', `${DeviceHub.usbMacroMouseAllowed(mouseSnap)}`);
   equal(items, '#96 鼠标键宏: BLE K3 仍不允许', 'false', `${DeviceHub.usbMacroMouseAllowed(k3active)}`);
+
+  // 8) #109 USB Host 读循环：只有「真实错误」才累计到掉线，超时/返回 -1 不算
+  equal(items, '#109 Host 真实错误: access denied / no device / pipe invalid → true', 'true/true/true',
+    `${YouyanUsb.isHostFatalReadError(YouyanUsbCode.HOST_ACCESS_DENIED)}/` +
+    `${YouyanUsb.isHostFatalReadError(YouyanUsbCode.HOST_NO_DEVICE)}/` +
+    `${YouyanUsb.isHostFatalReadError(YouyanUsbCode.HOST_PIPE_INVALID)}`);
+  equal(items, '#109 Host 超时/未知错误不累计掉线（code=0 / 14400012）', 'false/false',
+    `${YouyanUsb.isHostFatalReadError(0)}/${YouyanUsb.isHostFatalReadError(14400012)}`);
+
+  // 9) #115 快照默认 lastKind=NONE（未连接过时不误显示「USB 已断开」）
+  equal(items, '#115 ActiveDeviceSnapshot.lastKind 默认 NONE', '0', `${new ActiveDeviceSnapshot().lastKind}`);
 
   return items;
 }

@@ -122,6 +122,7 @@ export struct EditorKeyNode {
     // 数据保留在母键里，切回其它类型即恢复）
     .visibility(this.state.hidden ? Visibility.None : Visibility.Visible)
     .accessibilityText('按键 ' + editorKeyName(this.state.keyRaw) + '，点击编辑，拖动移动')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => {
       this.onTapKey(this.state.uid);
     })

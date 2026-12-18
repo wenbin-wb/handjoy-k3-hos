@@ -97,6 +97,7 @@ export struct EditorSubPointNode {
         })
     )
     .accessibilityText(this.state.blue ? '松开点：拖动移动，拖到删除图标删除' : '分身触点：拖动移动，拖到删除图标删除')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => {
       // 点击分身 = 打开母键的设置面板（原版 Container.c():250-253 把 Divide 转成 parent 再开面板；
       // DragViewKeyDivide 没有覆盖单击）。分身删除只有拖到删除图标一种方式。

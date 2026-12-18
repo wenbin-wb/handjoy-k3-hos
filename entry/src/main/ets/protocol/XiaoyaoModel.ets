@@ -2,10 +2,10 @@
  * 逍遥模式（把整份键位映射写进外设芯片）的设备配置模型。
  *
  * 逆向依据（行号均为 `re/android/jadx/sources/` 下反编译源码的真实行号）：
- * - 打包：`z1/abw.java#d():48-103`（记录数/总长/指令流顺序/尾部）、`z1/abw.java#e():105-114`（support 4 字节）
+ * - 打包：`z1/yv.java#d():48-103`（记录数/总长/指令流顺序/尾部）、`z1/yv.java#e():105-114`（support 4 字节）
  * - 包头：`z1/acc.java#a():17-26`
- * - 各序列化器：`z1/aca.java`（方向盘）、`z1/acf.java`（鼠标）、`z1/ace.java`（摇杆）、`z1/acd.java`（按键，239 行）
- * - 计数：`z1/abz.java#b():13-15`、`z1/abz.java#a():9-11`
+ * - 各序列化器：`z1/yz.java`（方向盘）、`z1/ze.java`（鼠标）、`z1/zd.java`（摇杆）、`z1/zc.java`（按键，239 行）
+ * - 计数：`z1/yy.java#b():13-15`、`z1/yy.java#a():9-11`
  * - 坐标/半径换算：`BaseBean.java:5-6,52-62`（WIDTH_PRECISION=5760、HEIGHT_PRECISION=3240）
  * - 键码换算：`com/handjoy/utman/hjdevice/k.java:11-57`
  *
@@ -13,7 +13,7 @@
  * 1. 点位 `x/y`（KeyBean/DirectionBean/MouseBean/MotionBean/PointBeanPercent）
  *    = **5760×3240 设计坐标系**，不是屏幕像素。依据：`KeyBean.java:465-471`
  *    `getX()` 才做 `x/5760*screenW` 的像素换算，而 `getOriginX()` 直接返回
- *    `attribute.onDown.x` 原值；`acd.java:71` 传的是 `getOriginX()/getOriginY()`，
+ *    `attribute.onDown.x` 原值；`zc.java:71` 传的是 `getOriginX()/getOriginY()`，
  *    再交给 `BaseBean.devicePointTransform`。Direction/Mouse/Motion 的同名
  *    `getOriginCenterX/Y` 结论相同（`DirectionBean.java:184-198`、
  *    `MouseBean.java:130-144`、`MotionBean.java:173-179`）。
@@ -23,13 +23,13 @@
  *    `this.p`，`this.p = getMeasuredWidth()/2`（`DragViewItem.java:487-489`、`:211`）——视图宽度的
  *    一半，即 px。编码时才按 `BaseBean.transformRForDirection`（`BaseBean.java:59-62`）
  *    用 `r*3240/min(W,H)` 换成设备坐标单位（短边=3240）。
- * 3. `XyKey.freq` = 连发频率档位（0..10 交互域）。`acd.java:236-238` 的公式
+ * 3. `XyKey.freq` = 连发频率档位（0..10 交互域）。`zc.java:236-238` 的公式
  *    `round((((10-freq)/9)*1970+30)/10)` 会把档位换成设备周期字节；>10 会得到负值，
  *    原版**不做裁剪**，本移植同样不裁剪。
  * 4. `XyMouse.moveSpeed` = 视角灵敏度（设备单位，非坐标）。`0` 在源实现里被
  *    `MouseBean.getMoveSpeed()`（`MouseBean.java:166-171`）替换为 32，本移植按同一语义处理。
  * 5. `XyConfig.support` = `abw.e()` 的 4 字节：取**第一个 type==20** 的按键的
- *    `support1..4`，没有则全 0（`abw.java:105-114`）。
+ *    `support1..4`，没有则全 0（`yv.java:105-114`）。
  *
  * ── 显式化说明 ────────────────────────────────────────────────────────────
  * 源实现的若干分支来自全局单例（当前设备型号/固件版本/策略），ArkTS 侧无此全局，
@@ -73,7 +73,7 @@ export class XyKey {
   freq: number = 0;
   /** 半径 px（`KeyBean.r`），仅 type 3 写进包（经 transformRForDirection） */
   r: number = 0;
-  /** MOBA 施法控制量（`KeyBean.mobaController`），仅 `==1` 时写 1，否则写 0（acd.java:217） */
+  /** MOBA 施法控制量（`KeyBean.mobaController`），仅 `==1` 时写 1，否则写 0（zc.java:217） */
   mobaController: number = 0;
   /** 辅助射击切换键（`KeyBean.KeyAttribute.support.switchKey`），内部键码 */
   switchKey: number = 0;
@@ -88,26 +88,41 @@ export class XyKey {
   support4: number = 0;
   /**
    * 仅 type 20 有效：强制写「不支持 repeatSupport」的标记形态（opcode 16）。
-   * 源实现按设备能力二选一（`acd.java:106-111`），本移植默认跟随
+   * 源实现按设备能力二选一（`zc.java:106-111`），本移植默认跟随
    * `XyDeviceProfile.supportRepeatSupport()`；解码遇到 16 时置 true 以保证往返一致。
    */
   forceNoRepeat: boolean = false;
   /** 按键宏 id（`attribute.macroAttribute.macroId`），仅 type 23 使用 */
   macroId: number = 0;
+  /**
+   * #105：多宏绑定（`attribute.macroAttributes[]`，`KeyBean.java:66,647-664`）。
+   * 非空时取代 `macroId`，`getMacroIds()` 返回本数组全部 id；空数组 = 仅用 `macroId`（旧单数兼容）。
+   * 调用 `XiaoyaoCodec.effectiveMacroIds(k)` 取「生效的 id 列表」，不要直接读这两个字段。
+   */
+  macroIds: Array<number> = [];
+  /**
+   * #103：type26（TYPE_FIREKEY_CHANGE）的三段延迟（`KeyBean.KeyAttribute.deltaTime1/2/3`）。
+   * 编码写入的是累加值：dt1、dt1+dt2、dt1+dt2+dt3（`zc.java:226-228`/`450-452`）。
+   */
+  deltaTime1: number = 0;
+  deltaTime2: number = 0;
+  deltaTime3: number = 0;
   /** 分身触点（设计坐标，`PointBeanPercent.getOriginX/Y`），type 8 用 */
   points: Array<XyPoint> = [];
 
   // ── 以下为本移植新增的「解码回显」字段（编码默认不启用，不影响 UI 侧既有调用）──
   /**
-   * 宏槽位索引（设备宏表下标）。源实现由 `acv.java:257-269` 在写包前算出
+   * 宏槽位索引（设备宏表下标）。源实现由 `zo.java:257-269` 在写包前算出
    * （遍历 keys，对 type==23 且宏存在且 actions 非空者依次编号 0..N，最多占 5 槽）。
    * `-1`（默认）= 让编码器按上述规则自动推导；`>=0` = 直接使用该索引（解码时回填）。
    */
   macroIndex: number = -1;
+  /** #105 解码回显：同一键的多个宏槽位（多个 [136] 引用合并）；非空时编码按这些槽位逐个写 */
+  macroIndexes: Array<number> = [];
   /**
-   * 源实现里的「宏存在且 actions.size()>0」判定结果（`acv.java:259-265`）。
+   * 源实现里的「宏存在且 actions.size()>0」判定结果（`zo.java:259-265`）。
    * 默认 **false**：本仓无宏库（`macro/macro_touch.d` 读取/编辑未接入），type23 缺宏时
-   * 不占宏槽、不写 `[136][key][idx]`（仍按 acd 规则给记录数 +1，见 `acd.java:225`）。
+   * 不占宏槽、不写 `[136][key][idx]`（仍按 acd 规则给记录数 +1，见 `zc.java:225`）。
    * 只有能确认宏确实存在（如后续接入宏库）或读回显式 `macroIndex>=0` 时才写 136 记录。
    */
   macroValid: boolean = false;
@@ -124,7 +139,7 @@ export class XyKey {
    * `>=0` 时编码直接写这个字节，保证往返一致。
    */
   switchKeyDevice: number = -1;
-  /** 解码回显：switchKey 用的是「鼠标键前缀」形态（`acd.java:117`）而不是键盘形态 */
+  /** 解码回显：switchKey 用的是「鼠标键前缀」形态（`zc.java:117`）而不是键盘形态 */
   switchKeyMouseForm: boolean = false;
 }
 
@@ -160,18 +175,20 @@ export class XyMouse {
   centerY: number = 0;
   /** 视角灵敏度（设备单位）；0 按源实现等价于 32（`MouseBean.java:166-171`） */
   moveSpeed: number = 0;
+  /** #106：`MouseBean.MouseAttribute.resetTime`（鼠标回中延迟 ms，默认 0）；写映射后 `ahb`(1,20) 携带 */
+  resetTime: number = 0;
 }
 
 /** 摇杆/视角控件（`MotionBean`） */
 export class XyMotion {
-  /** 1 → 记录首字节 130（RShift）；其它值 → 134（Space）（`ace.java:26`） */
+  /** 1 → 记录首字节 130（RShift）；其它值 → 134（Space）（`zd.java:26`） */
   motionId: number = 1;
   /** 设计坐标圆心（`MotionBean.getOriginCenterX/Y`） */
   centerX: number = 0;
   centerY: number = 0;
   /** 半径 px（`MotionBean.getR()`） */
   r: number = 0;
-  /** 锁跑键内部键码（`MotionBean.attribute.lock_run`），>0 时追加 3 字节（`ace.java:32-37`） */
+  /** 锁跑键内部键码（`MotionBean.attribute.lock_run`），>0 时追加 3 字节（`zd.java:32-37`） */
   lockRun: number = 0;
 
   /** 解码回显，语义同 `XyKey.hasRDevice` */
@@ -210,7 +227,7 @@ export class XyDeviceProfile {
  * 结构与 `XyConfig` 契约一致；末尾三个字段是解码回显，编码时可忽略。
  */
 export class XyConfig {
-  /** 槽位：A=1 / M=2（`z1/acv.java:114` 写包时恒传 1；回读广播 EXTRA_NO_ 为 1/2） */
+  /** 槽位：A=1 / M=2（`z1/zo.java:114` 写包时恒传 1；回读广播 EXTRA_NO_ 为 1/2） */
   slot: number = 1;
   /** 游戏 id（`abt.java:101-103` 查库得到，`acc` 第 6 字节） */
   gameId: number = 0;
@@ -227,8 +244,19 @@ export class XyConfig {
   /** 解码回显：重复点击尾里 **实际写入的字节**（`k.a(repeatSwitch)` 可能为 0），`>=0` 时编码直接写它 */
   repeatSwitchDevice: number = -1;
   /**
+   * #100：解码回显：重复点击尾用的是「鼠标键前缀」形态（`[0x81,0x01,d,0x85]`，`yv.a(aajVar,int)`
+   * 的 `d>0` 分支）而不是键盘形态（`[0x84,dev,0x85]`）。语义同 `XyKey.switchKeyMouseForm`。
+   */
+  repeatSwitchMouseForm: boolean = false;
+  /**
+   * #101：`GlobalConfigBean.supportFireSwitch`（默认 0）。>0 且 `version>=8.1.777` 时，
+   * 编码器在全部按键之后写一次全局辅助射击切换键尾（`zc.java:531-548`），
+   * 取代旧基准 type20 的 per-key `switchKey` 尾。
+   */
+  supportFireSwitch: number = 0;
+  /**
    * `abw.e()` 的 4 字节 support：取**第一个 type==20** 按键的 `support1..4`，没有 type20 则全 0
-   * （`abw.java:105-114`）。**不写进 225B 配置包**，由传输层在写完配置后单独写 0x2011（`adl.java:207`）。
+   * （`yv.java:105-114`）。**不写进 225B 配置包**，由传输层在写完配置后单独写 0x2011（`adl.java:207`）。
    * 唯一权威来源是 `keys[].support1..4`：`XiaoyaoCodec.encode` 会用 `deriveSupport(keys)` 覆盖本字段
    * （即使调用方事先填了别的值），保证与 Java 一样「由按键推导」而不是「调用方自说自话」；
    * 本字段保留为「推导结果回显」，供写尾包时读取。

@@ -14,9 +14,10 @@ import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
 import { TutorialLinks, TutorialDeviceOption } from '../common/TutorialLinks';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
-import { AppConst, RouteName, StoreKey } from '../common/AppConst';
+import { AppConst, AppStorageKey, RouteName, StoreKey } from '../common/AppConst';
 import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { AppLog } from '../common/AppLog';
+import { CatalogSync } from '../mapping/CatalogSync';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
 import { SegmentedControl } from '../view/DesignComponents';
@@ -157,13 +158,17 @@ export struct SettingsPage {
             .margin({ right: 8, bottom: 8 })
             .backgroundColor(this.modelOverride < 0 ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
             .borderRadius($r('app.float.radius_chip'))
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: $r('app.float.touch_sm') })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
               this.setModelOverride(-1);
             })
             .accessibilityText('设备型号自动识别')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilitySelected(this.modelOverride < 0)
+            .accessibilityLevel('yes')
+            .focusable(true)
+            .tabIndex(0)
           ForEach(HjDeviceName.candidates(), (m: HjModelInfo) => {
             Text(m.label)
               .fontSize($r('app.float.font_body'))
@@ -173,13 +178,17 @@ export struct SettingsPage {
               .backgroundColor(this.modelOverrideName === m.label ?
                 $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
               .borderRadius($r('app.float.radius_chip'))
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: $r('app.float.touch_sm') })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 this.setModelOverride(m.type, m.label);
               })
               .accessibilityText(`指定型号 ${m.label}`)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .accessibilitySelected(this.modelOverrideName === m.label)
+              .accessibilityLevel('yes')
+              .focusable(true)
+              .tabIndex(0)
           }, (m: HjModelInfo) => `model-${m.label}`)
         }
         .width('100%')
@@ -281,7 +290,7 @@ export struct SettingsPage {
         // #86：全局「使用必看 / 快捷键速查」（首页也有入口）
         ActionTile({
           title: '使用必看 / 快捷键速查',
-          desc: '物理开关、游戏内快捷键、连不上怎么办',
+          desc: '按当前连接方式显示：连接、快捷键与连不上排查',
           onTap: (): void => {
             if (this.pathStack !== undefined) {
               this.pathStack.pushPath({ name: RouteName.HELP });
@@ -461,20 +470,28 @@ export struct SettingsPage {
 
         Divider().color($r('app.color.divider'))
 
-        Row() {
+        // #128 B：360vp 下 Row(标题 + Blank + 单行说明) 会把说明右侧裁切；改两行 Column 全宽换行。
+        Column({ space: 2 }) {
           Text('重置本地设置')
             .fontSize($r('app.float.font_body'))
+            .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.danger'))
-          Blank()
-          Text('会清除隐私同意、偏好与全部本地存档（不可恢复）')
+          Text('清除隐私同意、全部偏好、本地存档与自动存档、对齐截图、在线目录缓存与诊断日志（不可恢复）')
             .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
-            .textAlign(TextAlign.End)
+            .lineHeight(18)
+            .width('100%')
         }
+        .alignItems(HorizontalAlign.Start)
+        .padding({ top: 8, bottom: 8 })
         .width('100%')
         .constraintSize({ minHeight: $r('app.float.touch_min') })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .accessibilityText('重置本地设置，需要二次确认')
         .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityLevel('yes')
+        .focusable(true)
+        .tabIndex(0)
         .onClick(() => {
           this.confirmReset();
         })
@@ -540,7 +557,12 @@ export struct SettingsPage {
                   this.layoutOverride = mode;
                   BreakpointUtil.setOverride(mode);
                   SettingsStore.setLayoutOverride(mode);
-                  showToast(this.getUIContext(), '已切换布局档位，重新进入页面生效');
+                  // #129⑤：写 AppStorage 供 Index 等页面立即重算 tier；本页自己也立即刷新。
+                  AppStorage.setOrCreate<number>(AppStorageKey.LAYOUT_OVERRIDE, mode);
+                  const prevSeq: number = AppStorage.get<number>(AppStorageKey.LAYOUT_OVERRIDE_SEQ) ?? 0;
+                  AppStorage.setOrCreate<number>(AppStorageKey.LAYOUT_OVERRIDE_SEQ, prevSeq + 1);
+                  this.tier = BreakpointUtil.tier(this.getUIContext());
+                  showToast(this.getUIContext(), '已切换布局档位');
                 })
             }, (mode: number) => `lo-${mode}`)
           }
@@ -610,7 +632,11 @@ export struct SettingsPage {
     }
   }
 
-  /** 重置二次确认（#57：删前统计本地存档数量，并把「同时删除 N 份本地存档与自动存档」写进文案） */
+  /**
+   * 重置二次确认（#57：删前统计本地存档数量；#128：把实际会清的所有内容逐项披露——
+   * clearAll 清的是**全部** preferences，不只是隐私/开关/外观，还包括专业模式、型号纠正、游戏名、
+   * 上次设备、A/M 备份、截图 URI、上次方案、自定义在线源、同步元数据等，且会删缓存/截图/日志）。
+   */
   private confirmReset(): void {
     let archiveCount: number = 0;
     try {
@@ -621,7 +647,14 @@ export struct SettingsPage {
     try {
       this.getUIContext().showAlertDialog({
         title: '重置本地设置',
-        message: `将清除隐私同意状态、自动重连/保活开关与外观偏好，并同时删除 ${archiveCount} 份本地存档与自动存档，不可恢复。重置后将立即重新展示隐私声明要求同意。是否继续？`,
+        message: '将清空以下内容且不可恢复：\n' +
+          '• 隐私同意状态与全部本地设置（外观、自动重连/后台保活、专业模式、设备型号纠正、游戏名、' +
+          '上次设备/方案、A/M 备份、编辑背景、自定义在线源与同步记录等）\n' +
+          `• ${archiveCount} 份本地存档与自动存档\n` +
+          '• 对齐截图（editor_bg*.png）\n' +
+          '• 在线目录缓存（含同步元数据）\n' +
+          '• 诊断日志（内存与已导出文件）\n' +
+          '重置后将立即重新展示隐私声明要求同意。是否继续？',
         primaryButton: {
           value: '重置',
           fontColor: $r('app.color.danger'),
@@ -641,7 +674,7 @@ export struct SettingsPage {
     }
   }
 
-  private doReset(): void {
+  private async doReset(): Promise<void> {
     // #28：本地设置全部清空（隐私/游戏名/备份/上次设备/外观/型号…），并同步运行时状态；
     // #57：本地映射存档/自动存档也删除 —— 确认弹窗已写明会删除的存档数量（不可恢复）。
     SettingsStore.clearAll();
@@ -663,14 +696,27 @@ export struct SettingsPage {
     }
     // #94：重置还要清掉沙箱里的对齐截图（editor_bg_<game>.png / editor_bg.png，每张 1–2MB）。
     const bgRemoved: number = this.clearEditorBackgroundFiles();
-    AppLog.info('ui', `重置本地设置：已删除本地对齐截图 ${bgRemoved} 张`);
-    AppLog.info('ui', `重置本地设置：已删除本地存档 ${removedCount} 份与自动存档`);
+    // #128：清在线目录缓存（catalog_cache 及 staging/backup 残留 + sync_meta.json）与诊断日志文件。
+    let cacheCleared: boolean = false;
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      cacheCleared = await CatalogSync.clearCache(ctx.filesDir);
+    } catch (e) {
+      AppLog.warn('ui', '清空在线目录缓存失败', e);
+    }
+    const logsRemoved: number = this.clearDiagnosticLogs();
     this.modelOverride = -1;
     this.modelOverrideName = '自动识别';
     this.colorMode = 0;
     this.autoReconnect = true;
     this.keepAlive = true;
     this.layoutOverride = -1;
+    // #129⑤：布局覆盖是运行时静态字段 + AppStorage 事件，重置也要复位，否则仍停在旧档位。
+    BreakpointUtil.setOverride(-1);
+    AppStorage.setOrCreate<number>(AppStorageKey.LAYOUT_OVERRIDE, -1);
+    const prevSeq: number = AppStorage.get<number>(AppStorageKey.LAYOUT_OVERRIDE_SEQ) ?? 0;
+    AppStorage.setOrCreate<number>(AppStorageKey.LAYOUT_OVERRIDE_SEQ, prevSeq + 1);
+    this.tier = BreakpointUtil.tier(this.getUIContext());
     this.developerMode = false;
     DeviceHub.get().setDeveloperMode(false);
     HjSession.get().autoReconnect = true;
@@ -681,7 +727,14 @@ export struct SettingsPage {
     KeepAlive.stop();
     // 主题真正跟随系统（旧实现只改状态，不调用 setColorMode）
     this.setColorMode(0);
-    showToast(this.getUIContext(), '已重置本地设置与存档，请阅读并同意隐私声明后继续', AppConst.TOAST_LONG_MS);
+    // #128：清空诊断日志后记一条重置摘要（清掉的是历史日志，「已重置」本身留痕便于排障）。
+    AppLog.clear();
+    AppLog.info('ui', `重置本地设置完成：存档 ${removedCount} 份、对齐截图 ${bgRemoved} 张、` +
+      `诊断日志 ${logsRemoved} 份、在线目录缓存${cacheCleared ? '已清空' : '清空未完全成功'}`);
+    const cacheText: string = cacheCleared ? '在线目录缓存与诊断日志已清' : '在线目录缓存清空未完全成功，请稍后重试';
+    showToast(this.getUIContext(),
+      `已重置：删除 ${removedCount} 份存档、${bgRemoved} 张对齐截图，${cacheText}；请重新同意隐私声明`,
+      AppConst.TOAST_LONG_MS);
   }
 
   /** #94：删除沙箱内按游戏保存的对齐截图（editor_bg.png 与 editor_bg_*.png），返回删除张数 */
@@ -704,6 +757,30 @@ export struct SettingsPage {
       }
     } catch (e) {
       AppLog.warn('ui', '列出对齐截图失败', e);
+    }
+    return removed;
+  }
+
+  /**
+   * #128：删除沙箱 `filesDir/logs` 下导出的诊断日志文件（DiagnosePage「导出到文件」写入的位置），
+   * 返回删除文件数；目录不存在视为 0。递归删除目录本身（rmdirSync 会移除其下文件）。
+   */
+  private clearDiagnosticLogs(): number {
+    let removed: number = 0;
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const dir: string = `${ctx.filesDir}/logs`;
+      let names: Array<string> = [];
+      try {
+        names = fileIo.listFileSync(dir);
+      } catch (e) {
+        // 目录不存在（从未导出过诊断日志）→ 无需清理
+        return 0;
+      }
+      removed = names.length;
+      fileIo.rmdirSync(dir);
+    } catch (e) {
+      AppLog.warn('ui', '清除诊断日志文件失败', e);
     }
     return removed;
   }

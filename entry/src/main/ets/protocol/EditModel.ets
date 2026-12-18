@@ -59,8 +59,14 @@ export class EditControl {
    */
   /** 辅助射击切换键（内部键码，仅 type20） */
   switchKey: number = 0;
-  /** 按键宏 id（仅 type23） */
+  /** 按键宏 id（仅 type23；兼容旧单宏字段，等于 macroIds[0]） */
   macroId: number = 0;
+  /** #105：多宏绑定（`macroAttributes[]`，`getMacroIds()`）；非空时优先于 macroId */
+  macroIds: Array<number> = [];
+  /** #103：type26（TYPE_FIREKEY_CHANGE）三段延迟（编码写累加值） */
+  deltaTime1: number = 0;
+  deltaTime2: number = 0;
+  deltaTime3: number = 0;
   /** 分身触点（设计坐标，type8 用） */
   points: Array<XyPoint> = [];
   /** 展示名（如「开火」「左摇杆」） */
@@ -68,16 +74,18 @@ export class EditControl {
 
   // ── 设备回读回显字段（#3 往返保真；与 `XyKey` 同名字段一一透传，编码器优先用它们）──
   /**
-   * type20 强制写 mode16（`acd.java:106-111` 的「不支持 repeatSupport」形态）。
+   * type20 强制写 mode16（`zc.java:106-111` 的「不支持 repeatSupport」形态）。
    * 解码得到，编辑/写回必须原样保留，否则同机型重编码会变字节。
    */
   forceNoRepeat: boolean = false;
-  /** 解码回显：原样周期字节（`-1` = 由 freq 换算，`acd.java:236-238`） */
+  /** 解码回显：原样周期字节（`-1` = 由 freq 换算，`zc.java:236-238`） */
   periodRaw: number = -1;
-  /** 解码回显：宏槽位下标（`>=0` 时编码直接写该下标，`acd.java:209-213`） */
+  /** 解码回显：宏槽位下标（`>=0` 时编码直接写该下标，`zc.java:197-209`） */
   macroIndex: number = -1;
+  /** #105 解码回显：同一键的多个宏槽位（多个 [136] 引用合并）；非空时优先于 macroIndex */
+  macroIndexes: Array<number> = [];
   /**
-   * 宏是否有效（`acv.java:259-265`）：true = 本键的宏在宏库里**存在且有动作** → 占槽并写 `[136][key][idx]`；
+   * 宏是否有效（`zo.java:259-265`）：true = 本键的宏在宏库里**存在且有动作** → 占槽并写 `[136][key][idx]`；
    * false = 不占槽、不写 136 记录。回读得到的 type23 默认 false，但保留 `macroIndex>=0` 时编码器
    * 仍按显式槽位原样写回（见 XiaoyaoCodec.macroSlot）；新增绑定由 EditorPage/MacroStore 维护本字段。
    */
@@ -141,11 +149,11 @@ export class EditMapping {
   controls: Array<EditControl> = [];
   /**
    * 按键宏库（`MacroUtmanBean[]`，应用侧数据；对齐 Android `touchdata/<pkg>/macro/macro_touch.d`）。
-   * 不进 0x2102 映射包；保存到外设时按 type23 按键顺序收集（acv.java:255-265），逐个编码写 0x2100。
+   * 不进 0x2102 映射包；保存到外设时按 type23 按键顺序收集（zo.java:255-265），逐个编码写 0x2100。
    * 本地存档 JSON 字段 `macros`；旧档缺省 []。由 `protocol/MacroStore.ets` 维护。
    */
   macros: Array<MacroDef> = [];
-  /** 全局「连点键」开关（0 在编码器里等价于 171） */
+  /** 全局「连点键」开关（#100：新基准默认 0 = 不写尾；仅 >0 且固件≥8.2.844 才写） */
   repeatSwitch: number = 0;
   /**
    * 重复点击尾里**实际写入的设备字节**（#52A；对应 `XyConfig.repeatSwitchDevice`，编码器优先用它）。
@@ -155,6 +163,8 @@ export class EditMapping {
    * 用户在编辑器重新捕获开关键时应由调用方清回 `-1`（EditorPage 负责，见 #52B）。
    */
   repeatSwitchDevice: number = -1;
+  /** #101：全局辅助射击切换键（`GlobalConfigBean.supportFireSwitch`，默认 0）；>0 且固件≥8.1.777 写全局尾 */
+  supportFireSwitch: number = 0;
   /**
    * 设备回读/桥接的 4 字节 support 回显（写尾包 0x2011 用）。
    * 权威来源是各控件的 `support1..4`：`EditCodec.toXy` 与 `XiaoyaoCodec.encode` 都按

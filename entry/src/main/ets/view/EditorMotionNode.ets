@@ -70,6 +70,7 @@ export struct EditorMotionNode {
       y: this.state.vpY - this.state.sizeVp / 2
     })
     .accessibilityText('摇杆控件：点击编辑，拖动移动，双指缩放半径')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => {
       // 选中摇杆并打开它的设置（此前误设为方向盘的 id，会打开方向盘面板）
       this.onTapMotion(this.state.mid);

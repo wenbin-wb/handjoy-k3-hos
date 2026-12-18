@@ -150,7 +150,7 @@ function errSummary(errs: Array<string>): string {
 export function runMacroSelfTest(): Array<MacroTestItem> {
   const items: Array<MacroTestItem> = [];
 
-  // ════════ 1. 点击（type 101）：aby.java:39-54,73,76 ════════
+  // ════════ 1. 点击（type 101）：yx.java:39-54,73,76 ════════
   // 设计坐标 (1000,2000) → 设备 (3240-2000, 1000) = (1240, 1000) = D8 04 / E8 03
   const clickPlain: MacroDef = mkMacro(1, [mkClick(1000, 2000, 0, 0)]);
   check(items, '点击：无延时无时长 → 01 X Y 03 00',
@@ -173,7 +173,7 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   check(items, '点击：设计坐标(0,0) → 设备(3240,0)',
     '01 A8 0C 00 00 03 00', hex(MacroCodec.encode(clickOrigin, SCREEN_MIN)));
 
-  // ════════ 2. 滑动（type 102）：aby.java:55-71 ════════
+  // ════════ 2. 滑动（type 102）：yx.java:55-71 ════════
   // 起 (1000,2000)→设备(1240,1000)；终 (2000,1000)→设备(2240,2000)=C0 08/D0 07
   // dist = sqrt(1000²+1000²) = 1414.21 → (int)1414 → 1414/90 = 15 → 15*15 = 225 = E1
   const slidePlain: MacroDef = mkMacro(2, [mkSlide(1000, 2000, 2000, 1000, 0, 0, 0, 90)]);
@@ -194,7 +194,7 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   check(items, '滑动：速度整型除法 900/90*15=150(0x96)',
     '01 D8 04 E8 03 02 96 D8 04 6C 07 03 00', hex(MacroCodec.encode(slideSpeed, SCREEN_MIN)));
 
-  // 速度表达式次序（aby.java:62）：先对 sqrt 截断、再整除、再 *15
+  // 速度表达式次序（yx.java:62）：先对 sqrt 截断、再整除、再 *15
   checkNum(items, '速度：dist1414/slide90 → 225（若先算 1414.21/90*15 会得 235）', 225,
     MacroCodec.slideSpeed([1240, 1000], [2240, 2000], 90));
   checkNum(items, '速度：dist89/slide45 → 15（89/45 整除=1）', 15,
@@ -212,7 +212,7 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
 
   // ════════ 3. 空动作 / 非法 type ════════
   const empty: MacroDef = mkMacro(5, []);
-  checkNum(items, '空动作：encode 长度=0（aby.java:75 的尾部 00 也不写）', 0,
+  checkNum(items, '空动作：encode 长度=0（yx.java:75 的尾部 00 也不写）', 0,
     MacroCodec.encode(empty, SCREEN_MIN).length);
   checkBool(items, '空动作：validate 报错', true,
     hasError(MacroCodec.validate(empty), '没有任何动作'));
@@ -271,7 +271,7 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   checkBool(items, '速度：99120 > 255 被 validate 拦下', true,
     hasError(MacroCodec.validate(fastSlide), '速度值 99120'));
 
-  // ════════ 7. 槽位映射（acv.java:255-265 + acd.a 覆盖语义）════════
+  // ════════ 7. 槽位映射（zo.java:255-265 + acd.a 覆盖语义）════════
   // 7 个宏：id22 没有动作（不占槽），其余 6 个竞争 5 个槽位
   const set: MacroSet = new MacroSet();
   set.macros = [
@@ -289,7 +289,7 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
     orderIds += (i > 0 ? ',' : '') + `${order[i].macroId}`;
   }
   check(items, '槽位：前 5 个且有动作的宏（空动作宏不占槽）', '11,33,44,55,66', orderIds);
-  checkNum(items, '槽位：上限 = 5（acv.java:262）', 5, MacroCodec.MAX_MACROS);
+  checkNum(items, '槽位：上限 = 5（zo.java:262）', 5, MacroCodec.MAX_MACROS);
   checkNum(items, '槽位：MAX_MACROS 与 MacroSet 上限常量一致', MACRO_SLOT_MAX, MacroCodec.MAX_MACROS);
   check(items, '槽位：id11/33/44/55/66 → 0..4',
     '0,1,2,3,4', [
@@ -329,10 +329,10 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   check(items, '整宏：两个动作首尾相接 + 宏尾 00',
     '01 D8 04 E8 03 03 01 A8 0C 00 00 03 00', hex(MacroCodec.encode(twoClicks, SCREEN_MIN)));
   checkNum(items, '整宏：两个点击 = 13 字节', 13, MacroCodec.encodedLength(twoClicks));
-  checkNum(items, '整宏：最后一个字节是 00（aby.java:76）', 0,
+  checkNum(items, '整宏：最后一个字节是 00（yx.java:76）', 0,
     MacroCodec.encode(twoClicks, SCREEN_MIN)[MacroCodec.encode(twoClicks, SCREEN_MIN).length - 1]);
 
-  // ════════ 9. 参数独立性：screenMin 不参与字节（aby.java 无屏幕换算）════════
+  // ════════ 9. 参数独立性：screenMin 不参与字节（yx.java 无屏幕换算）════════
   const scr0: Uint8Array = MacroCodec.encode(twoClicks, 0);
   const scr1: Uint8Array = MacroCodec.encode(twoClicks, 4320);
   checkBool(items, '参数：screenMin 不影响宏字节（0 与 4320 输出相同）', true,
@@ -426,7 +426,7 @@ export function runMacroSelfTest(): Array<MacroTestItem> {
   check(items, '#82 槽位：交换后写包计划 = b 在槽 0、a 在槽 1', `${b2.macroId},${a2.macroId}`,
     `${plans2b.length === 2 ? plans2b[0].macro.macroId : -1},${plans2b.length === 2 ? plans2b[1].macro.macroId : -1}`);
 
-  // 同一宏被两个 type23 引用：占 2 个槽，按键都指向最后槽位（HashMap 覆盖，acv.java:260）
+  // 同一宏被两个 type23 引用：占 2 个槽，按键都指向最后槽位（HashMap 覆盖，zo.java:260）
   const mapD: EditMapping = EditCodec.blank();
   const dm: MacroDef = MacroStore.addMacro(mapD.macros);
   dm.actions.push(mkClick(1000, 2000, 0, 0));

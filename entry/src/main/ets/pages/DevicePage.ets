@@ -223,6 +223,9 @@ export struct DevicePage {
           // P3：USB 幽眼与蓝牙共用同一张设备页（压枪/间隔/写入映射都按能力在这里）。
           this.usbDeviceCard()
           UsbDevicePanel({ tier: this.tier, refreshTick: this.panelRefreshTick })
+        } else if (this.usbDisconnected()) {
+          // #115：USB 刚断开（拔线/点断开）→ 明确空态，不再无提示跳成旧蓝牙数据的页面
+          this.usbDisconnectedCard()
         } else {
           this.basicCard()
           this.infoCard()
@@ -255,6 +258,53 @@ export struct DevicePage {
     .backgroundColor($r('app.color.bg_page'))
   }
 
+  /** #115：最近一次实际连接的是 USB，但现在已经断开（拔线/手动断开） */
+  private usbDisconnected(): boolean {
+    return !this.hubSnap.connected && this.hubSnap.lastKind === LinkKind.USB;
+  }
+
+  /** #115：USB 已断开的空态卡（不展示旧蓝牙名/旧数据/「重新连接」） */
+  @Builder
+  usbDisconnectedCard(): void {
+    SectionCard({ title: 'USB 幽眼已断开' }) {
+      Column({ space: 10 }) {
+        Text('USB 幽眼已断开，请重新插好数据线。')
+          .fontSize($r('app.float.font_body'))
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+        Text('插上后会自动识别；若想改用蓝牙键盘，请回首页扫描或重连蓝牙设备。')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .lineHeight(18)
+          .width('100%')
+        UiButton({
+          label: '重新检测 USB',
+          kind: 0,
+          showIcon: true,
+          icon: $r('sys.symbol.arrow_clockwise'),
+          onTap: (): void => {
+            this.hub.refreshUsbAccessory();
+            if (this.hub.snapshot().usbDetected) {
+              this.hub.connectUsb();
+            } else {
+              showToast(this.getUIContext(), '仍未检测到 USB 幽眼，请检查数据线', AppConst.TOAST_DEFAULT_MS);
+            }
+          }
+        })
+        UiButton({
+          label: '回首页',
+          kind: 1,
+          onTap: (): void => {
+            if (this.pathStack !== undefined) {
+              this.pathStack.pop();
+            }
+          }
+        })
+      }
+      .width('100%')
+    }
+  }
+
   /** USB 设备（D4 / K5 / K6）的页头卡：连接信息 + 刷新/断开 + 选择方案/微调入口。 */
   @Builder
   usbDeviceCard(): void {
@@ -275,7 +325,7 @@ export struct DevicePage {
           .clip(true)
           Column({ space: 6 }) {
             Text(this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB 幽眼')
-              .fontSize(17)
+              .fontSize($r('app.float.font_card_title'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
             Row({ space: 8 }) {
@@ -421,7 +471,7 @@ export struct DevicePage {
 
           Column({ space: 6 }) {
             Text(this.snap.deviceName.length > 0 ? compactDeviceName(this.snap.deviceName) : '未连接')
-              .fontSize(17)
+              .fontSize($r('app.float.font_card_title'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
               .maxLines(1)
@@ -514,11 +564,14 @@ export struct DevicePage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Text('?')
-            .fontSize(16)
+            .fontSize($r('app.float.font_card_title'))
             .fontColor($r('app.color.brand_text'))
             .width($r('app.float.touch_min'))
             .height($r('app.float.touch_min'))
             .textAlign(TextAlign.Center)
+            .focusable(true)
+            .tabIndex(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
               this.showXyHelp();
             })
@@ -686,16 +739,16 @@ export struct DevicePage {
                   .fontSize($r('app.float.font_caption'))
                   .fontColor($r('app.color.text_tertiary'))
                 Text(this.recoilReady() ? `${v}` : '--')
-                  .fontSize(20)
+                  .fontSize($r('app.float.font_metric'))
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_text') : $r('app.color.text_primary'))
                 if (this.snap.xyRecoilCur === idx) {
                   Text('键盘当前档')
-                    .fontSize(9)
+                    .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.brand_text'))
                 } else if (this.recoilEditIdx === idx) {
                   Text('正在编辑')
-                    .fontSize(9)
+                    .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_tertiary'))
                 }
               }
@@ -705,6 +758,10 @@ export struct DevicePage {
               .borderRadius($r('app.float.radius_card'))
               .backgroundColor(this.recoilEditIdx === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
               .onClick(() => {
+                if (this.recoilBusy) {
+                  showToast(this.getUIContext(), '正在写入压枪配置，请稍候…', AppConst.TOAST_DEFAULT_MS);
+                  return;
+                }
                 this.recoilEditIdx = idx;
                 this.recoilSlotTouched = true;
                 if (!this.canSetRecoil()) {
@@ -861,6 +918,7 @@ export struct DevicePage {
   /** 保存某一组压枪力度：整包写回 0x2011（原版对 4 组一起写） */
   private async saveRecoil(slot: number, value: number): Promise<void> {
     if (this.recoilBusy) {
+      showToast(this.getUIContext(), '正在写入压枪配置，请稍候…', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     if (!this.canSetRecoil()) {
@@ -907,6 +965,7 @@ export struct DevicePage {
    */
   private confirmCopyRecoil(sourceIdx: number): void {
     if (this.recoilBusy) {
+      showToast(this.getUIContext(), '正在写入压枪配置，请稍候…', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     if (!this.canSetRecoil()) {
@@ -947,6 +1006,7 @@ export struct DevicePage {
 
   private async doCopyRecoil(sourceIdx: number): Promise<void> {
     if (this.recoilBusy) {
+      showToast(this.getUIContext(), '正在写入压枪配置，请稍候…', AppConst.TOAST_DEFAULT_MS);
       return;
     }
     if (!this.canSetRecoil()) {
@@ -1176,6 +1236,9 @@ export struct DevicePage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
+      .focusable(true)
+      .tabIndex(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         this.showServices = !this.showServices;
       })

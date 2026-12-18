@@ -9,6 +9,7 @@ import { rssiLabel } from './DeviceArt';
 import { common } from '@kit.AbilityKit';
 import { SafeAreaWatcher, SafeInsets } from './SafeArea';
 import { AppLog } from '../common/AppLog';
+import { HjScanItem } from '../ble/HjBleCentral';
 
 @Component
 export struct DeviceSwitcherSheet {
@@ -17,6 +18,10 @@ export struct DeviceSwitcherSheet {
   @Prop bleConnecting: boolean = false;
   @Prop bleDeviceName: string = '';
   @Prop bleRssi: number = 0;
+  /** #108：扫描结果列表（由 Index 透传 hub.scanResult()，与首页同一份数据） */
+  @Prop scanItems: Array<HjScanItem> = [];
+  /** 最近一次扫描自动停止时发现的设备数（-1 = 还没扫过） */
+  @Prop bleScanHit: number = -1;
   @Prop usbConnected: boolean = false;
   @Prop usbConnecting: boolean = false;
   @Prop usbHasAccessory: boolean = false;
@@ -31,6 +36,9 @@ export struct DeviceSwitcherSheet {
   onScanBle: () => void = (): void => {
   };
   onOpenUsb: () => void = (): void => {
+  };
+  /** #108：扫描结果行点「连接」——面板保持打开，连接/切换确认由调用方处理 */
+  onConnectScan: (item: HjScanItem) => void = (): void => {
   };
   /** #95：底部弹层不在 PageContainer 内 → 自监听窗口避让区（左右挖孔 + 底部导航条） */
   @State insetLeft: number = 0;
@@ -140,7 +148,7 @@ export struct DeviceSwitcherSheet {
         Row({ space: 8 }) {
           Column({ space: 3 }) {
             Text('切换设备')
-              .fontSize(20)
+              .fontSize($r('app.float.font_metric'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
             Text('蓝牙与 USB 设备都在这里；USB 插入后自动识别。')
@@ -152,11 +160,14 @@ export struct DeviceSwitcherSheet {
 
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontColor([$r('app.color.text_secondary')])
           }
           .width($r('app.float.touch_min'))
           .height($r('app.float.touch_min'))
+          .focusable(true)
+          .tabIndex(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             this.onClose();
           })
@@ -177,7 +188,7 @@ export struct DeviceSwitcherSheet {
                     .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_tertiary'))
                   Text(this.bleTitle())
-                    .fontSize(16)
+                    .fontSize($r('app.float.font_card_title'))
                     .fontWeight(FontWeight.Medium)
                     .fontColor($r('app.color.text_primary'))
                     .maxLines(1)
@@ -213,6 +224,76 @@ export struct DeviceSwitcherSheet {
                   }
                 }
               })
+              if (this.bleConnected) {
+                // #108：已连接蓝牙时也能扫描并切到另一台蓝牙设备（此前面板只有「设备信息」没有扫描入口）
+                UiButton({
+                  label: this.bleScanLabel(),
+                  kind: 1,
+                  showIcon: true,
+                  icon: $r('sys.symbol.bluetooth'),
+                  isEnabled: !this.bleConnecting,
+                  onTap: (): void => {
+                    this.onScanBle();
+                  }
+                })
+              }
+
+              // #108：扫描状态与结果直接由本面板承接（USB 已连接 / 蓝牙已连接时也可扫描、点选连接）
+              if (this.bleScanning) {
+                Text(`正在扫描附近设备… 已发现 ${this.scanItems.length} 台`)
+                  .fontSize($r('app.float.font_caption'))
+                  .fontColor($r('app.color.text_secondary'))
+                  .width('100%')
+              }
+              if (this.scanItems.length > 0) {
+                Column({ space: 6 }) {
+                  ForEach(this.scanItems, (item: HjScanItem) => {
+                    Row({ space: 10 }) {
+                      Column({ space: 2 }) {
+                        Text(item.name.length > 0 ? item.name : '未命名设备')
+                          .fontSize($r('app.float.font_body'))
+                          .fontWeight(item.isHj ? FontWeight.Medium : FontWeight.Normal)
+                          .fontColor(item.isHj ? $r('app.color.brand_text') : $r('app.color.text_primary'))
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Text(`${item.rssi} dBm` + (item.model.length > 0 ? ` · ${item.model}` : ''))
+                          .fontSize($r('app.float.font_caption'))
+                          .fontColor($r('app.color.text_tertiary'))
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+
+                      Text('连接')
+                        .fontSize($r('app.float.font_caption'))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.brand_text'))
+                        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                        .backgroundColor($r('app.color.brand_soft'))
+                        .borderRadius($r('app.float.radius_button'))
+                        .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+                        .focusable(true)
+                        .tabIndex(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                        .onClick(() => {
+                          this.onConnectScan(item);
+                        })
+                        .accessibilityText(`连接 ${item.name.length > 0 ? item.name : '该蓝牙设备'}`)
+                        .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    }
+                    .width('100%')
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .backgroundColor($r('app.color.bg_card_alt'))
+                    .borderRadius($r('app.float.radius_card_sm'))
+                  }, (item: HjScanItem) => item.deviceId)
+                }
+                .width('100%')
+              } else if (!this.bleScanning && this.bleScanHit >= 0) {
+                Text('没有搜索到设备：请确认键盘在附近、已开机，且没有被其他手机连接。')
+                  .fontSize($r('app.float.font_caption'))
+                  .fontColor($r('app.color.text_secondary'))
+                  .lineHeight(19)
+                  .width('100%')
+              }
             }
             .width('100%')
             .padding(14)
@@ -228,7 +309,7 @@ export struct DeviceSwitcherSheet {
                     .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_tertiary'))
                   Text(this.usbTitle())
-                    .fontSize(16)
+                    .fontSize($r('app.float.font_card_title'))
                     .fontWeight(FontWeight.Medium)
                     .fontColor($r('app.color.text_primary'))
                     .maxLines(1)

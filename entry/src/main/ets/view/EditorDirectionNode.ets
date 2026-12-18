@@ -70,6 +70,7 @@ export struct EditorDirectionNode {
       y: this.state.vpY - this.state.sizeVp / 2
     })
     .accessibilityText('方向盘控件：点击编辑，拖动移动，双指缩放半径')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => {
       this.onTapDirection();
     })

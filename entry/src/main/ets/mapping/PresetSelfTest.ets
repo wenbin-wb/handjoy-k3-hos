@@ -22,6 +22,8 @@ import {
 } from './CatalogModel';
 import { CatalogSync, CatalogSyncCancel } from './CatalogSync';
 import { XyBridgeResult, XyPresetBridge } from '../protocol/XyPresetBridge';
+import { EditControl, EditMapping } from '../protocol/EditModel';
+import { XyDirection, XyMouse } from '../protocol/XiaoyaoModel';
 
 export class PresetTestItem {
   name: string = '';
@@ -311,7 +313,138 @@ export function runPresetSelfTest(): Array<PresetTestItem> {
     custom3.ok && customShareBack.ok && customShareBack.payload === PresetCodec.serialize(custom3.preset) &&
       PresetCodec.parseFileText(customShareBack.payload).preset.hasRatio === false);
 
+  // #125 A：PresetCodec.parseFileTextAt 按「设备+比例」从完整多行 .d 选行（不是只取首行）
+  const atPick6: PresetParseResult = PresetCodec.parseFileTextAt(Fixture.MULTI_DOT, 6, '18:9');
+  equalCheck(items, '#125 PresetCodec.parseFileTextAt：device=6+18:9 从多行中选中 6/18:9 行（x=7）', 'x=7',
+    `x=${atPick6.ok && atPick6.preset.keys.length > 0 ? atPick6.preset.keys[0].x : '-'}`,
+    atPick6.ok && atPick6.preset.keys.length === 1 && atPick6.preset.keys[0].x === 7);
+  const atPick3: PresetParseResult = PresetCodec.parseFileTextAt(Fixture.MULTI_DOT, 3, '16:9');
+  equalCheck(items, '#125 PresetCodec.parseFileTextAt：device=3+16:9 选中首行（x=1）', 'x=1',
+    `x=${atPick3.ok && atPick3.preset.keys.length > 0 ? atPick3.preset.keys[0].x : '-'}`,
+    atPick3.ok && atPick3.preset.keys.length === 1 && atPick3.preset.keys[0].x === 1);
+  const atPickCustom: PresetParseResult = PresetCodec.parseFileTextAt(Fixture.MULTI_DOT_CUSTOM, 6, '16:9');
+  equalCheck(items, '#125 PresetCodec.parseFileTextAt：custom 行优先命中（device=6，x=9）', 'x=9',
+    `x=${atPickCustom.ok && atPickCustom.preset.keys.length > 0 ? atPickCustom.preset.keys[0].x : '-'}`,
+    atPickCustom.ok && atPickCustom.preset.keys.length === 1 && atPickCustom.preset.keys[0].x === 9);
+  const atSingle: PresetParseResult = PresetCodec.parseFileTextAt(Fixture.PUBGM_LINE, 3, '16:9');
+  equalCheck(items, '#125 PresetCodec.parseFileTextAt：单行文本行为与 parseFileText 一致', roundTrip,
+    PresetCodec.serialize(atSingle.preset), atSingle.ok && PresetCodec.serialize(atSingle.preset) === roundTrip);
+
+  // #125 B：无 game 字段的 JSON 导入不得兜底成 'imported' 哨兵（PresetPage.doImport 已改用 '' 兜底）
+  const noGameJson: string = '{"device":3,"ratio":"16:9","title":"无 game 字段","keys":[' +
+    '{"id":1,"keyCode":25,"type":1,"x":10,"y":20}]}';
+  const noGameRes: PresetParseResult = PresetCodec.parseJsonString('', noGameJson);
+  equalCheck(items, '#125 B：JSON 无 game 字段 + 兜底传空串 → preset.game 保持空串（不是 "imported"）',
+    'ok=true, game=""', `ok=${noGameRes.ok}, game="${noGameRes.preset.game}"`,
+    noGameRes.ok && noGameRes.preset.game === '');
+
+  // #126：ConfigShare.fromEditMapping 把「我的配置」EditMapping 转成可分享/导出的 MappingPreset，
+  // 往返后按键字段（type/keyRaw/x/y/endX/endY）必须保真。
+  const editSample: EditMapping = buildShareSampleMapping();
+  const sharePreset: MappingPreset = ConfigShare.fromEditMapping(editSample);
+  const shareLine: string = PresetCodec.serialize(sharePreset);
+  const shareBackP: PresetParseResult = PresetCodec.parseFileText(shareLine);
+  // 注：`.d` 行前缀只有 device/ratio/title，没有 game 字段（游戏归属靠目录/调用方）；所以
+  // 往返后 `preset.game` 为空是格式决定，不是丢失——分享/导出文本的 game 文案仍取自调用方传入的
+  // 游戏名（`ConfigShare.buildMessage(preset, gameName, …)`）。
+  const metaOk: boolean = sharePreset.device === editSample.deviceType && sharePreset.ratio === editSample.ratio &&
+    sharePreset.title === editSample.title && sharePreset.game === editSample.game &&
+    shareBackP.ok && shareBackP.preset.device === editSample.deviceType &&
+    shareBackP.preset.ratio === editSample.ratio && shareBackP.preset.title === editSample.title;
+  equalCheck(items, '#126 fromEditMapping：device/ratio/title/game 透传（parse 后 .d 行无 game 属正常）', 'true',
+    `${metaOk}`, metaOk);
+  const sharedKey: MappingKey | null = shareBackP.preset.keys.length > 0 ? shareBackP.preset.keys[0] : null;
+  equalCheck(items, '#126 fromEditMapping：首个按键 type/keyRaw/x/y/endX/endY 保真',
+    '1/25/100/200/-101/0',
+    sharedKey === null ? '-' : `${sharedKey.type}/${sharedKey.keyRaw}/${sharedKey.x}/${sharedKey.y}/${endSig(sharedKey)}`,
+    sharedKey !== null && sharedKey.type === 1 && sharedKey.keyRaw === 25 && sharedKey.x === 100 &&
+      sharedKey.y === 200 && endSig(sharedKey) === '-101/0');
+  equalCheck(items, '#126 fromEditMapping：direction 随 rawJson 一起透传（序列化文本含 direction 段）',
+    'true', `${shareLine.indexOf('"direction"') >= 0}`, shareLine.indexOf('"direction"') >= 0);
+  const usbSample: EditMapping = buildShareSampleMapping();
+  usbSample.deviceType = 259;
+  equalCheck(items, '#126 fromEditMapping：USB D4 的 deviceType=259 落到 .d 可解析的兼容族段 3',
+    '259 → 3', `${usbSample.deviceType} → ${ConfigShare.fromEditMapping(usbSample).device}`,
+    ConfigShare.fromEditMapping(usbSample).device === 3);
+  equalCheck(items, '#126 fromEditMapping：D4 副本导出的 .d 可被 parseFileText 重新解析', 'true',
+    `${PresetCodec.parseFileText(PresetCodec.serialize(ConfigShare.fromEditMapping(usbSample))).ok}`,
+    PresetCodec.parseFileText(PresetCodec.serialize(ConfigShare.fromEditMapping(usbSample))).ok);
+
+  // ══════════════ I3 #126：ConfigShare.fromEditMapping 新字段 export→parse 往返 ══════════════
+  const richMap: EditMapping = buildShareSampleMapping();
+  richMap.repeatSwitch = 25;
+  richMap.supportFireSwitch = 94;
+  richMap.mouse = new XyMouse();
+  richMap.mouse.centerX = 1000; richMap.mouse.centerY = 2000; richMap.mouse.moveSpeed = 8;
+  richMap.mouse.resetTime = 1234;
+  const richMacro: EditControl = new EditControl();
+  richMacro.uid = 'r1'; richMacro.type = 23; richMacro.keyRaw = 110; richMacro.x = 10; richMacro.y = 20;
+  richMacro.macroId = 7; richMacro.macroIds = [7, 8]; richMacro.macroValid = true;
+  const richDelta: EditControl = new EditControl();
+  richDelta.uid = 'r2'; richDelta.type = 26; richDelta.keyRaw = 110; richDelta.x = 30; richDelta.y = 40;
+  richDelta.deltaTime1 = 10; richDelta.deltaTime2 = 20; richDelta.deltaTime3 = 30;
+  richMap.controls.push(richMacro);
+  richMap.controls.push(richDelta);
+  const richLine: string = PresetCodec.serialize(ConfigShare.fromEditMapping(richMap));
+  const richBack: XyBridgeResult = XyPresetBridge.fromDotText(richLine, 1, 1);
+  equalCheck(items, 'I3 #126 ConfigShare 导出→fromDotText 往返可解析', 'true', `${richBack.ok}`, richBack.ok);
+  equalCheck(items, 'I3 #126 导出保留 supportFireSwitch=94 / repeatSwitch=25',
+    '94/25', `${richBack.cfg.supportFireSwitch}/${richBack.cfg.repeatSwitch}`,
+    richBack.cfg.supportFireSwitch === 94 && richBack.cfg.repeatSwitch === 25);
+  equalCheck(items, 'I3 #126 导出保留 mouse.resetTime=1234',
+    '1234', `${richBack.cfg.mouse !== null ? richBack.cfg.mouse.resetTime : -1}`,
+    richBack.cfg.mouse !== null && richBack.cfg.mouse.resetTime === 1234);
+  let richMacroCfg = -1; let richDeltaCfg = -1;
+  for (let i = 0; i < richBack.cfg.keys.length; i++) {
+    if (richBack.cfg.keys[i].type === 23) {
+      richMacroCfg = i;
+    }
+    if (richBack.cfg.keys[i].type === 26) {
+      richDeltaCfg = i;
+    }
+  }
+  equalCheck(items, 'I3 #126 导出保留 macroIds=[7,8]（macroId 兼容保留）',
+    '7,8/7', richMacroCfg < 0 ? '-' :
+      `${richBack.cfg.keys[richMacroCfg].macroIds.join(',')}/${richBack.cfg.keys[richMacroCfg].macroId}`,
+    richMacroCfg >= 0 && richBack.cfg.keys[richMacroCfg].macroIds.join(',') === '7,8' &&
+      richBack.cfg.keys[richMacroCfg].macroId === 7);
+  equalCheck(items, 'I3 #126 导出保留 deltaTime1..3（10/20/30）',
+    '10/20/30', richDeltaCfg < 0 ? '-' :
+      `${richBack.cfg.keys[richDeltaCfg].deltaTime1}/${richBack.cfg.keys[richDeltaCfg].deltaTime2}/${richBack.cfg.keys[richDeltaCfg].deltaTime3}`,
+    richDeltaCfg >= 0 && richBack.cfg.keys[richDeltaCfg].deltaTime1 === 10 &&
+      richBack.cfg.keys[richDeltaCfg].deltaTime2 === 20 && richBack.cfg.keys[richDeltaCfg].deltaTime3 === 30);
+
   return items;
+}
+
+/** #126 自检样本：一份含方向盘的「我的配置」EditMapping（字段取常见默认/非默认混合值） */
+function buildShareSampleMapping(): EditMapping {
+  const m: EditMapping = new EditMapping();
+  m.title = '我的自检方案';
+  m.game = 'com.tencent.tmgp.pubgmhd';
+  m.deviceType = 6;
+  m.ratio = '16:9';
+  const c: EditControl = new EditControl();
+  c.uid = 'k1';
+  c.type = 1;
+  c.keyRaw = 25;
+  c.x = 100;
+  c.y = 200;
+  c.endX = -101;
+  c.endY = 0;
+  m.controls = [c];
+  const d: XyDirection = new XyDirection();
+  d.centerX = 1000;
+  d.centerY = 2000;
+  d.r = 100;
+  d.up = 94;
+  d.right = 109;
+  d.down = 108;
+  d.left = 107;
+  d.walkOn = 1;
+  d.walkKey = 130;
+  m.direction = d;
+  return m;
 }
 
 /** #84 目录模型夹具：**不是**真实远端数据，只为验证解析/搜索/拒绝分支；真实数据由 tools/validate-catalog.py 校验 */
@@ -527,6 +660,7 @@ export async function runPresetLibrarySelfTest(rm: resourceManager.ResourceManag
   } catch (e) {
     equalCheck(items, '内置预设自检异常', '无异常', `异常：${e}`, false);
   }
+
   return items;
 }
 

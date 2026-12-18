@@ -113,6 +113,12 @@ export class ActiveDeviceSnapshot {
   scanHit: number = -1;
   statusText: string = '';
   errorText: string = '';
+  /**
+   * #115：最近一次「实际连接过」的连接方式（断开后仍保留，不持久化）。
+   * USB 拔出后 activeKind=NONE，用它可以显示「USB 已断开，请重新插线」的空态，
+   * 而不是无提示地退回到旧蓝牙快照（旧名字/旧数据/「重新连接」）。
+   */
+  lastKind: LinkKind = LinkKind.NONE;
 
   isBle(): boolean {
     return this.kind === LinkKind.BLE;
@@ -195,6 +201,10 @@ export class DeviceWriteResult {
   /** USB D4 写入后自动保存的本地副本名（空 = 没保存） */
   localCopyName: string = '';
   localCopySaved: boolean = false;
+  /** #134⑥：结构化备份字段——BLE 写前是否已把原映射备份到 SettingsStore（不再只能从 message 文本判断） */
+  backupSaved: boolean = false;
+  /** #134⑥：真实已写入的宏个数（宏写入失败时也如实反映已成功的个数） */
+  macroWritten: number = 0;
 }
 
 /** 设备型号 ↔ .d 配置机型段（按型号筛选配置）的统一口径 */
@@ -286,6 +296,12 @@ class LocalCopyResult {
   name: string = '';
 }
 
+/** #134⑥：BLE 宏写入结果（结构化：失败原因 + 已成功写入个数） */
+class MacroWriteOutcome {
+  fail: string = '';
+  written: number = 0;
+}
+
 export class DeviceHub {
   private static instance: DeviceHub | undefined = undefined;
 
@@ -306,6 +322,8 @@ export class DeviceHub {
   private preferred: LinkKind = LinkKind.NONE;
   private current: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   private usbRows: Array<InputRow> = [];
+  /** #116：usbRows 环形缓冲头（满后覆盖最旧，不再每输入帧 splice 搬移 400 条） */
+  private usbRowHead: number = 0;
   private configModeRequired: boolean = false;
   /** #94：配置模式的持有者令牌（Editor / Input 各自一枚）；引用计数归零才下发 HID(0) */
   private configModeOwners: Array<string> = [];
@@ -314,6 +332,12 @@ export class DeviceHub {
   private configModeChain: Promise<void> = Promise.resolve();
   /** 统一写锁：同一时刻只允许一次写映射（页面自己的 busy 之外再兜一层） */
   private writing: boolean = false;
+  /** #115：最近一次实际连接过的连接方式（断开后保留，用于 USB 拔出空态） */
+  private lastConnectedKind: LinkKind = LinkKind.NONE;
+  /** #110：应用是否在后台（后台不得下发 CONFIG；连接完成时若在后台则补 HID） */
+  private appInBackground: boolean = false;
+  /** #129：演示数据回放期间放行 BLE 输入事件（无设备/USB 时也能在按键测试页看到演示帧） */
+  private demoRunning: boolean = false;
   private static readonly MAX_ROWS: number = 400;
   private static readonly MIRROR_DESC: string = '写入后自动保存的当前设备配置，可在「我的配置」里继续微调';
   private static readonly D4_LABEL: string = 'D4';
@@ -423,7 +447,9 @@ export class DeviceHub {
     const prevKind: LinkKind = this.current.kind;
     this.bleSnap = s;
     // 编辑/测试中（configModeRequired）不自动抢 active，避免把刚配好的设备切走、遗留 CONFIG 状态。
-    if (!was && s.connected && !this.configModeRequired) {
+    // #111：只有用户主动 connect（HjSession.connect 的 resetAttempts=true → manualConnect）才更新偏好；
+    //       自动重连（manualConnect=false）不得把用户手动选的 USB 当前设备抢走。
+    if (!was && s.connected && !this.configModeRequired && s.manualConnect) {
       this.preferred = LinkKind.BLE;
       AppLog.info('hub', '当前设备切换为蓝牙设备');
     }
@@ -462,11 +488,16 @@ export class DeviceHub {
     } else if (prev === LinkKind.USB && this.usbSnap.connected) {
       await this.usb.writeReportMode(0);
     }
+    // #110：后台不向新连接/重连设备下发 CONFIG（切回游戏后键鼠无响应）；回前台由
+    // onAppForeground / HjSession.onAppForeground 按 configModeRequired 补 CONFIG。
+    if (this.appInBackground) {
+      return;
+    }
     await this.applyConfigMode(true);
   }
 
   private onBleEvent(ev: HjInputEvent): void {
-    if (this.activeKind() !== LinkKind.BLE) {
+    if (this.activeKind() !== LinkKind.BLE && !this.demoRunning) {
       return;
     }
     for (let i = 0; i < this.listeners.length; i++) {
@@ -479,7 +510,7 @@ export class DeviceHub {
   }
 
   private onBleRow(row: InputRow): void {
-    if (this.activeKind() !== LinkKind.BLE) {
+    if (this.activeKind() !== LinkKind.BLE && !this.demoRunning) {
       return;
     }
     for (let i = 0; i < this.listeners.length; i++) {
@@ -499,9 +530,11 @@ export class DeviceHub {
     row.ts = Date.now();
     row.kind = 1;
     row.text = HjSession.describeEvent(ev);
-    this.usbRows.push(row);
-    if (this.usbRows.length > DeviceHub.MAX_ROWS) {
-      this.usbRows.splice(0, this.usbRows.length - DeviceHub.MAX_ROWS);
+    if (this.usbRows.length < DeviceHub.MAX_ROWS) {
+      this.usbRows.push(row);
+    } else {
+      this.usbRows[this.usbRowHead] = row;
+      this.usbRowHead = (this.usbRowHead + 1) % DeviceHub.MAX_ROWS;
     }
     for (let i = 0; i < this.listeners.length; i++) {
       try {
@@ -566,6 +599,10 @@ export class DeviceHub {
     s.scanHit = ble.scanHit;
     s.kind = this.activeKind();
     s.connected = s.kind === LinkKind.BLE ? ble.connected : (s.kind === LinkKind.USB ? usb.connected : false);
+    if (s.connected && s.kind !== LinkKind.NONE) {
+      this.lastConnectedKind = s.kind;
+    }
+    s.lastKind = this.lastConnectedKind;
     if (s.kind === LinkKind.BLE) {
       s.connecting = ble.connecting;
       s.name = ble.deviceName;
@@ -705,6 +742,11 @@ export class DeviceHub {
     }
     const prev: LinkKind = this.current.kind;
     if (prev === kind) {
+      // #111：当前就是它，但偏好可能还指着另一条（如 USB 回退态）→ 也要把偏好钉住，
+      // 否则另一条（BLE）自动重连成功时仍会按 preferred 抢走 active。
+      if (this.preferred !== kind) {
+        this.preferred = kind;
+      }
       return;
     }
     this.preferred = kind;
@@ -752,14 +794,6 @@ export class DeviceHub {
       return;
     }
     this.hj.disconnect();
-  }
-
-  disconnectUsb(): void {
-    if (this.writing) {
-      AppLog.warn('hub', '正在写入设备，暂不允许断开 USB');
-      return;
-    }
-    this.usb.disconnect();
   }
 
   refreshUsbAccessory(): void {
@@ -850,6 +884,11 @@ export class DeviceHub {
   }
 
   private async applyConfigMode(config: boolean): Promise<boolean> {
+    // #110：后台不下发 CONFIG / ReportMode(1)（后台完成的连接/重连会给游戏里的键鼠致命影响）；
+    // 回前台时 onAppForeground / HjSession.onAppForeground 按 configModeRequired 补发。
+    if (config && this.appInBackground) {
+      return true;
+    }
     if (this.current.kind === LinkKind.BLE) {
       return await this.hj.setConnectType(config ? HjConnectType.CONFIG : HjConnectType.HID, false);
     }
@@ -860,19 +899,27 @@ export class DeviceHub {
   }
 
   async onAppForeground(): Promise<void> {
+    this.appInBackground = false;
     this.emitAppLifecycle(true);
     await this.hj.onAppForeground();
+    // #110：回前台后若仍处于配置态且 active=USB，补 ReportMode(1)（BLE 由 HjSession.onAppForeground 恢复）
     if (this.configModeRequired && this.current.kind === LinkKind.USB) {
       await this.usb.writeReportMode(1);
     }
   }
 
   async onAppBackground(): Promise<void> {
+    this.appInBackground = true;
     this.emitAppLifecycle(false);
-    await this.hj.onAppBackground();
-    if (this.configModeRequired && this.current.kind === LinkKind.USB) {
-      await this.usb.writeReportMode(0);
-    }
+    // #110：USB ReportMode(0) 先发、且与 BLE 的 HID 恢复并行——此前 await hj.onAppBackground()
+    // 串行在前，BLE 写超时（最多 2s 级）会拖住 USB 的 HID 恢复。
+    const usbJob: Promise<void> = this.configModeRequired && this.current.kind === LinkKind.USB
+      ? this.usb.writeReportMode(0).then((): void => {
+      }, (e: Object): void => {
+        AppLog.warn('hub', '退后台 USB ReportMode(0) 失败', e);
+      })
+      : Promise.resolve();
+    await Promise.all([usbJob, this.hj.onAppBackground()]);
   }
 
   /** #94：把前后台变化转给页面（回调异常不能影响设备生命周期本身） */
@@ -1001,19 +1048,32 @@ export class DeviceHub {
     return this.current.kind === LinkKind.USB && await this.usb.writeAiMode(on);
   }
 
+  /**
+   * #129：演示数据只解码内置样本，不依赖设备连接（HjBleCentral.runDemo 不碰 GATT）。
+   * NONE / USB 时也允许回放；回放期间放行 BLE 输入事件转发，让按键测试页能看到演示帧。
+   */
   runDemo(): number {
-    return this.current.kind === LinkKind.BLE ? this.hj.runDemo() : -1;
+    this.demoRunning = true;
+    try {
+      return this.hj.runDemo();
+    } finally {
+      this.demoRunning = false;
+    }
   }
 
   clearInputs(): void {
     this.hj.clearInputs();
     this.usbRows = [];
+    this.usbRowHead = 0;
   }
 
   /** 当前设备的最近输入行（BLE 来自 HjSession 环形缓冲；USB 来自 hub 合成） */
   recentInputs(): Array<InputRow> {
     if (this.current.kind === LinkKind.USB) {
-      return this.usbRows.slice();
+      if (this.usbRows.length < DeviceHub.MAX_ROWS) {
+        return this.usbRows.slice();
+      }
+      return this.usbRows.slice(this.usbRowHead).concat(this.usbRows.slice(0, this.usbRowHead));
     }
     if (this.current.kind === LinkKind.BLE) {
       return this.hj.recentInputs();
@@ -1144,6 +1204,8 @@ export class DeviceHub {
       return result;
     }
     const fwUnknown: boolean = snap.firmwareMajor < 0 || snap.firmwareMinor < 0 || snap.firmwareGit < 0;
+    // #134⑥：写映射是否已发出（catch 时同步到 mappingWritten，避免字段撒谎）
+    let mapSent: boolean = false;
     try {
       MacroStore.normalizeLibraryOrder(profiled, snap.capability.macroSlotLimit);
       const cfg: XyConfig = EditCodec.toXy(profiled, screenMin);
@@ -1171,6 +1233,7 @@ export class DeviceHub {
       let backupNote: string = '';
       if (before.length > 0) {
         SettingsStore.setXyBackup(target, DeviceHub.bytesToHex(before));
+        result.backupSaved = true;
         AppLog.info('xy', `hub 写入前已备份 ${spaceName} 空间（${before.length} 字节）`);
       } else {
         const readErr: number = this.hj.getLastMapReadError();
@@ -1198,6 +1261,7 @@ export class DeviceHub {
         result.message = dev ? `写入失败（返回码 ${rc}）：${rcText}` : `写入失败：${rcText}`;
         return result;
       }
+      mapSent = true;
       const after: Uint8Array = await this.hj.readDeviceMap(target);
       let diff: number = 0;
       const fwNote: string = fwUnknown && dev ? '；固件版本未知，按最新固件拼包' : '';
@@ -1234,13 +1298,16 @@ export class DeviceHub {
         AppLog.info('xy', `hub 编辑器写入 ${spaceName} 空间：rc=${rc}（${rcText}），${blob.length} 字节，diff=${diff}`);
         return result;
       }
-      const macroFail: string = await this.writeBleMacros(profiled, screenMin, dev, snap.capability);
-      if (macroFail.length > 0) {
-        result.message = macroFail + backupNote + fwNote;
+      const mo: MacroWriteOutcome = await this.writeBleMacros(profiled, screenMin, dev, snap.capability);
+      result.macroCount = mo.written;
+      result.macroWritten = mo.written;
+      if (mo.fail.length > 0) {
+        // #134⑥：映射本体已回读一致（verified=true）；宏只写了一部分：字段如实反映已写入个数
+        result.verified = true;
+        result.message = mo.fail + backupNote + fwNote;
         return result;
       }
-      const macroCount: number = MacroStore.collectDeviceMacros(profiled, snap.capability.macroSlotLimit).length;
-      result.macroCount = macroCount;
+      const macroCount: number = mo.written;
       result.ok = true;
       result.verified = true;
       result.message = (dev ? `写入「${slotName}」${rcText}并校验一致（${blob.length} 字节）✅`
@@ -1251,6 +1318,9 @@ export class DeviceHub {
       AppLog.info('xy', `hub 写入 ${spaceName} 空间成功：${result.detail}`);
       return result;
     } catch (e) {
+      if (mapSent) {
+        result.mappingWritten = true;
+      }
       if (XiaoyaoCodec.lastEncodeTruncated) {
         result.message = '内容太长，已停止（避免写坏键盘）';
       } else {
@@ -1262,32 +1332,36 @@ export class DeviceHub {
     }
   }
 
-  /** BLE 宏：映射回读一致后按 type23 顺序逐个写 0x2100；返回空串 = 成功 */
+  /** BLE 宏：映射回读一致后按 type23 顺序逐个写 0x2100；fail 为空 = 成功，written = 已写个数 */
   private async writeBleMacros(profiled: EditMapping, screenMin: number, dev: boolean,
-    cap: ActiveCapabilities): Promise<string> {
+    cap: ActiveCapabilities): Promise<MacroWriteOutcome> {
+    const out: MacroWriteOutcome = new MacroWriteOutcome();
     const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(
       profiled, screenMin, cap.macroSlotLimit, cap.macroBufferCap);
     for (let i = 0; i < plans.length; i++) {
       const p: MacroWritePlan = plans[i];
       if (p.bytes.length === 0 || p.bytes.length > cap.macroByteLimit) {
-        const bad: string = dev
+        out.fail = dev
           ? `按键宏「${p.macro.name}」编码长度异常（${p.bytes.length} 字节），已停止写 0x2100`
           : `按键宏「${p.macro.name}」的数据异常，已停止写入`;
-        AppLog.warn('xy', bad);
-        return bad;
+        // #140：日志不落用户自定义宏名原文（只记序号/名称长度/字节数）
+        AppLog.warn('xy', `hub 按键宏数据异常，已停止写 0x2100（第 ${i + 1} 个，名称长度 ${p.macro.name.length}，${p.bytes.length} 字节）`);
+        return out;
       }
       const rc: number = await this.hj.writeXiaoyaoMacro(p.bytes, p.slot);
       if (rc !== 0) {
-        const bad: string = dev
+        out.fail = dev
           ? `映射已写入，但按键宏「${p.macro.name}」写入失败（槽位 ${p.slot}，返回码 ${rc}：` +
             `${XyConst.describeError(rc)}）`
           : `映射已写入，但按键宏「${p.macro.name}」没有写成功，请再试一次`;
-        AppLog.warn('xy', bad);
-        return bad;
+        AppLog.warn('xy', `hub 按键宏写入失败（第 ${i + 1} 个，名称长度 ${p.macro.name.length}，槽位 ${p.slot}，rc=${rc}：` +
+          `${XyConst.describeError(rc)}）`);
+        return out;
       }
-      AppLog.info('xy', `hub 按键宏「${p.macro.name}」已写入 0x2100 槽位 ${p.slot}（${p.bytes.length} 字节）`);
+      out.written += 1;
+      AppLog.info('xy', `hub 按键宏已写入 0x2100 槽位 ${p.slot}（第 ${i + 1} 个，${p.bytes.length} 字节）`);
     }
-    return '';
+    return out;
   }
 
   private async writeMappingUsb(mapping: EditMapping, opts: DeviceWriteOptions,
@@ -1322,12 +1396,14 @@ export class DeviceHub {
         const p: MacroWritePlan = plans[i];
         if (p.bytes.length === 0 || p.bytes.length > snap.capability.macroByteLimit) {
           result.macroCount = macroCount;
+          result.macroWritten = macroCount;
           result.message = `宏「${p.macro.name}」编码长度异常，已停止，未写入映射`;
           return result;
         }
         const mok: boolean = await this.usb.writeMacro(p.slot, p.bytes);
         if (!mok) {
           result.macroCount = macroCount;
+          result.macroWritten = macroCount;
           result.message = `宏「${p.macro.name}」发送失败，已停止，未写入映射` +
             (macroCount > 0 ? `（此前已发送 ${macroCount} 个宏）` : '');
           return result;
@@ -1337,25 +1413,39 @@ export class DeviceHub {
       const ok: boolean = await this.usb.writeParams(blob);
       if (!ok) {
         result.macroCount = macroCount;
+          result.macroWritten = macroCount;
         result.message = macroCount > 0
           ? `映射参数发送失败（USB 写入失败）；已先发送 ${macroCount} 个宏，设备可能处于“新宏 + 旧映射”的半状态，请重新发送整份配置。`
           : '发送映射失败（USB 写入失败）';
         return result;
       }
+      // #106：afz.java:64-73——写参数后，仅 `version>=8.8.199 && mouse!=null` 时再发
+      // `ahb`(1,20) 帧携带 mouse.attribute.resetTime（[v0,v1,v2,0] 24 位小端毫秒）。
+      if (cfg.mouse !== null && XiaoyaoCodec.compareVersion(cfg.device, 8, 8, 199) >= 0) {
+        try {
+          const resetOk: boolean = await this.usb.writeMouseResetTime(cfg.mouse.resetTime);
+          if (!resetOk) {
+            AppLog.warn('xy', `USB 映射已写入，但鼠标回中延迟帧（1,20）发送失败（resetTime=${cfg.mouse.resetTime}）`);
+          }
+        } catch (re) {
+          const resetErr = re as Error;
+          AppLog.warn('xy', `USB 映射已写入，但鼠标回中延迟帧（1,20）异常（resetTime=${cfg.mouse.resetTime}）：${resetErr.message}`, re);
+        }
+      }
       result.mappingWritten = true;
       result.verified = false;
       result.macroCount = macroCount;
-      const sameTarget: boolean = this.sameTarget(snap, this.current);
-      const copy: LocalCopyResult = sameTarget ? this.saveLocalMirror(profiled, snap) : new LocalCopyResult();
+          result.macroWritten = macroCount;
+      // #111：本地副本按「写入开始时捕获的 snap」保存（设备 key 来自 snap，不读 current）。
+      // 即使写入期间 active 被切换（BLE 自动重连等），这次已成功写入该 USB 设备的映射也不能丢副本。
+      const copy: LocalCopyResult = this.saveLocalMirror(profiled, snap);
       result.localCopyName = copy.name;
       result.localCopySaved = copy.ok;
       const base: string = `已发送到 ${snap.modelLabel.length > 0 ? snap.modelLabel : '幽眼'}（${blob.length} 字节）` +
         (macroCount > 0 ? `，宏 ${macroCount} 个` : '') + '。USB 无回读，请到游戏中验证';
       result.message = copy.ok
         ? `${base}；已保存本地副本「${copy.name}」，下次可继续微调。`
-        : (sameTarget
-          ? `${base}；本地副本保存失败（存储不可用），请先到「我的配置」手动保存一份。`
-          : `${base}；写入期间设备连接已变化，未保存本地副本，请重新连接并检查设备。`);
+        : `${base}；本地副本保存失败（存储不可用），请先到「我的配置」手动保存一份。`;
       result.detail = `USB 写映射 ${blob.length} 字节，宏 ${macroCount} 个，本地副本 ${copy.ok ? copy.name : '保存失败'}`;
       result.ok = true;
       AppLog.info('xy', `hub ${result.detail}`);
@@ -1440,11 +1530,8 @@ export class DeviceHub {
     if (!snap.connected || snap.kind !== LinkKind.USB || snap.type < 0) {
       return '';
     }
-    const name: string = SettingsStore.getDeviceMirrorName(this.mirrorKeyFor(snap));
-    if (name.length === 0) {
-      return '';
-    }
-    return EditStore.load(name) === null ? '' : name;
+    // #135B：只做指针字符串比较，不在渲染路径 EditStore.load(name) 读盘+JSON.parse。
+    return SettingsStore.getDeviceMirrorName(this.mirrorKeyFor(snap));
   }
 
   /** #94：当前生效方案的设备维度 key（BLE 用 deviceId，USB 用 type_serial；避免 K3/D4 串显） */
@@ -1493,20 +1580,6 @@ export class DeviceHub {
       return false;
     }
     return name === this.localMirrorName();
-  }
-
-  /** 写入跨 await 期间，当前设备是否仍是发起写入时的同一台（避免把旧设备副本记到新设备名下） */
-  private sameTarget(a: ActiveDeviceSnapshot, b: ActiveDeviceSnapshot): boolean {
-    if (!b.connected || a.kind !== b.kind) {
-      return false;
-    }
-    if (a.kind === LinkKind.BLE) {
-      return a.ble.deviceId.length > 0 && a.ble.deviceId === b.ble.deviceId;
-    }
-    if (a.kind === LinkKind.USB) {
-      return a.type === b.type && this.mirrorKeyFor(a) === this.mirrorKeyFor(b);
-    }
-    return false;
   }
 
   private saveLocalMirror(profiled: EditMapping, snap: ActiveDeviceSnapshot): LocalCopyResult {

@@ -74,11 +74,11 @@ export struct ConfigShareSheet {
         Row({ space: 12 }) {
           Column({ space: 4 }) {
             Text('分享方案')
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
             Text(this.game.length > 0 ? `${this.title} · ${this.game}` : this.title)
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_secondary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -93,16 +93,20 @@ export struct ConfigShareSheet {
 
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontColor([$r('app.color.text_secondary')])
           }
           .width($r('app.float.touch_min'))
           .height($r('app.float.touch_min'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             this.onClose();
           })
           .accessibilityText('关闭分享面板')
           .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityLevel('yes')
+          .focusable(true)
+          .tabIndex(0)
         }
         .width('100%')
         .alignItems(VerticalAlign.Top)

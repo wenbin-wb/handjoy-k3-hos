@@ -48,6 +48,8 @@ export class YouyanSnapshot {
   /** flash 日志长度（2,81）/ 内容（2,82 逐块拼 hex） */
   flashLogLen: number = -1;
   flashLogHex: string = '';
+  /** K5 AI 模式：协议只有写命令(1,34)没有回读 → 记「本次会话最后发送的值」，-1 = 未发送/未知 */
+  aiMode: number = -1;
   /** 最近一次收到的未知帧（专业模式/诊断展示） */
   lastFrameText: string = '';
   developerMode: boolean = false;
@@ -100,6 +102,11 @@ export class YouyanSession {
   private inputParser: YouyanInputParser = new YouyanInputParser();
   /** flash log 分块：已发出上一块、等回包；收到回包才发下一块（Android FlashLogActivity） */
   private flashPending: boolean = false;
+  /** #134③：分块等待回包的计时器 / 重发计数（300ms×3，与 Android FlashLogActivity:46-56 一致） */
+  private flashTimer: number = -1;
+  private flashRetry: number = 0;
+  private static readonly FLASH_CHUNK_TIMEOUT_MS: number = 300;
+  private static readonly FLASH_CHUNK_MAX_RETRY: number = 3;
 
   /** 把 USB 回调接到本会话（幂等） */
   init(): void {
@@ -157,6 +164,7 @@ export class YouyanSession {
     s.ori = this.state.ori;
     s.flashLogLen = this.state.flashLogLen;
     s.flashLogHex = this.state.flashLogHex;
+    s.aiMode = this.state.aiMode;
     s.lastFrameText = this.state.lastFrameText;
     return s;
   }
@@ -182,12 +190,18 @@ export class YouyanSession {
     const info: YouyanAccessoryInfo | null = this.usb.enumerate();
     const has: boolean = info !== null;
     const hadAccessory: boolean = this.state.hasAccessory;
+    const prevModel: string = this.state.model;
+    const prevSerial: string = this.state.accessory !== null ? this.state.accessory.serialNumber : '';
     let changed: boolean = has !== this.state.hasAccessory;
     if (has && info !== null) {
       if (info.model !== this.state.model || info.serialNumber !== this.state.accessory?.serialNumber) {
         changed = true;
       }
     }
+    // #134④：已连接时 serial/model 变了 = 换了另一台设备 → 必须先断开再按新设备重开
+    // （旧实现只置 changed，继续沿用上一台的已连接状态与旧型号）。
+    const identityChanged: boolean = this.state.connected && has && info !== null &&
+      (info.model !== prevModel || info.serialNumber !== prevSerial);
     this.state.hasAccessory = has;
     this.state.accessory = info;
     // 重新插线是一次新的会话起点：清掉上一次连接失败遗留的错误，避免新设备一出现就带着旧红字。
@@ -207,6 +221,18 @@ export class YouyanSession {
     }
     if (this.state.connected && !has) {
       this.disconnect();
+      return;
+    }
+    if (identityChanged) {
+      AppLog.info('usb', 'USB 设备身份变化（serial/model 变了）：复位旧连接并按新设备重开');
+      this.disconnect();
+      this.connect().then((ok: boolean): void => {
+        if (!ok) {
+          AppLog.warn('usb', '换设备后重新打开 USB 幽眼失败');
+        }
+      }, (e: Object): void => {
+        AppLog.warn('usb', '换设备后重新打开 USB 幽眼异常', e);
+      });
       return;
     }
     if (changed) {
@@ -264,8 +290,11 @@ export class YouyanSession {
     this.state.randomTesting = false;
     this.state.flashLogLen = -1;
     this.state.flashLogHex = '';
+    this.state.aiMode = -1;
     this.state.lastFrameText = '';
     this.flashPending = false;
+    this.flashRetry = 0;
+    this.clearFlashTimer();
     this.inputParser.reset();
     this.emitState();
     AppLog.info('usb', `幽眼 USB 已连接（${this.state.model}，deviceType=${this.state.deviceType}）`);
@@ -281,6 +310,9 @@ export class YouyanSession {
     this.state.connecting = false;
     this.state.statusText = '未连接';
     this.state.errorText = '';
+    this.flashPending = false;
+    this.flashRetry = 0;
+    this.clearFlashTimer();
     if (was) {
       AppLog.info('usb', '幽眼 USB 已断开');
     }
@@ -292,6 +324,8 @@ export class YouyanSession {
     // （否则重连前若旧 flash 读的续体回来，会被 flashPending 挡住下一轮读取）。
     this.sessionSeq += 1;
     this.flashPending = false;
+    this.flashRetry = 0;
+    this.clearFlashTimer();
     this.usb.close();
     this.state.connected = false;
     this.state.connecting = false;
@@ -340,8 +374,10 @@ export class YouyanSession {
     }
   }
 
-  /** 重读设置（工作间隔/音频/随机/朝向 + 压枪） */
+  /** 重读设置（工作间隔/音频/随机/朝向 + 压枪）；#134② 同时重读固件/升级器版本（此前只有 readInitial 读） */
   async readSettings(): Promise<void> {
+    await this.send(YouyanProtocol.readMainVersion());
+    await this.send(YouyanProtocol.readUpdaterVersion());
     await this.send(YouyanProtocol.readWorkInterval());
     await this.send(YouyanProtocol.readMouseWorkInterval());
     if (this.state.model === YouyanModels.D4) {
@@ -374,13 +410,28 @@ export class YouyanSession {
     return await this.send(YouyanProtocol.writeParams(payload));
   }
 
+  /**
+   * #112：写入成功就地更新本地快照 + 广播，不必等回包（基准 Android `aga.i()/j()`/`agb.java:95-111`
+   * 等先赋值本地字段再发送）。否则 UsbDevicePanel 的 toggle 用“旧快照取反”算下一个值，
+   * 永远只能发同一个电平；「当前：」类文案也会停留在写入前的旧值直到下一次整包刷新。
+   */
   async writeGun(values: Array<number>): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeGun(values));
+    const ok: boolean = await this.send(YouyanProtocol.writeGun(values));
+    if (ok) {
+      this.state.gunValues = values.slice();
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeK5GunConfig(c: K5GunConfig): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeK5GunConfig(c.index, c.isSupport, c.isRepeat,
+    const ok: boolean = await this.send(YouyanProtocol.writeK5GunConfig(c.index, c.isSupport, c.isRepeat,
       c.power0, c.power1, c.power2));
+    if (ok && c.index >= 0 && c.index < this.state.k5Guns.length) {
+      this.state.k5Guns[c.index] = c.clone();
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeMacro(slot: number, bytes: Uint8Array): Promise<boolean> {
@@ -392,11 +443,21 @@ export class YouyanSession {
   }
 
   async writeWorkInterval(v: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeWorkInterval(v));
+    const ok: boolean = await this.send(YouyanProtocol.writeWorkInterval(v));
+    if (ok) {
+      this.state.workInterval = v;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeMouseWorkInterval(v: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeMouseWorkInterval(v));
+    const ok: boolean = await this.send(YouyanProtocol.writeMouseWorkInterval(v));
+    if (ok) {
+      this.state.mouseWorkInterval = v;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeMouseResetTime(ms: number): Promise<boolean> {
@@ -404,27 +465,58 @@ export class YouyanSession {
   }
 
   async writeRandomDelta(value: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeRandomDelta(value));
+    const ok: boolean = await this.send(YouyanProtocol.writeRandomDelta(value));
+    if (ok) {
+      this.state.randomValue = value;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeAudioSwitch(v: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeAudioSwitch(v));
+    const ok: boolean = await this.send(YouyanProtocol.writeAudioSwitch(v));
+    if (ok) {
+      this.state.audioSwitch = v;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeAudioReverse(v: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeAudioReverse(v));
+    const ok: boolean = await this.send(YouyanProtocol.writeAudioReverse(v));
+    if (ok) {
+      this.state.audioReverse = v;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeMicVolume(v: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeMicVolume(v));
+    const ok: boolean = await this.send(YouyanProtocol.writeMicVolume(v));
+    if (ok) {
+      this.state.micVolume = v;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeOri(v: number): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeOri(v));
+    const ok: boolean = await this.send(YouyanProtocol.writeOri(v));
+    if (ok) {
+      this.state.ori = v;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeAiMode(on: boolean): Promise<boolean> {
-    return await this.send(YouyanProtocol.writeAiMode(on));
+    const ok: boolean = await this.send(YouyanProtocol.writeAiMode(on));
+    if (ok) {
+      // 该命令无回读：只记录「本次会话最后发送的值」，并让页面能翻到「关」
+      this.state.aiMode = on ? 1 : 0;
+      this.emitState();
+    }
+    return ok;
   }
 
   async writeGundownEnable(on: boolean): Promise<boolean> {
@@ -452,7 +544,9 @@ export class YouyanSession {
   }
 
   private onFrame(frame: YouyanFrame): void {
-    AppLog.debug('usb', `幽眼回包 cmd=${frame.cmd1},${frame.cmd2} len=${frame.data.length}`);
+    if (AppLog.isVerbose()) {
+      AppLog.debug('usb', `幽眼回包 cmd=${frame.cmd1},${frame.cmd2} len=${frame.data.length}`);
+    }
     const cmd: number = frame.cmd();
     const d: Uint8Array = frame.data;
     let known: boolean = true;
@@ -535,6 +629,8 @@ export class YouyanSession {
       case YouyanCmd.FLASH_LOG: {
         this.state.flashLogHex += YouyanBytes.hex(d);
         this.flashPending = false;
+        this.flashRetry = 0;
+        this.clearFlashTimer();
         this.requestFlashChunk();
         break;
       }
@@ -545,7 +641,12 @@ export class YouyanSession {
     }
     if (!known) {
       this.state.lastFrameText = `cmd=${YouyanBytes.hex(new Uint8Array([frame.cmd1, frame.cmd2]))} len=${d.length}`;
-      AppLog.info('usb', `幽眼未知帧 ${this.state.lastFrameText} data=${YouyanBytes.hex(d)}`);
+      AppLog.info('usb', `幽眼未知帧 ${this.state.lastFrameText} len=${d.length}`);
+    }
+    // #116：KEY_MOUSE 输入帧（最高频，100Hz+）只走 onInput 事件回调，不重建/广播整份状态快照；
+    // 只有设置/版本/日志等状态回包才 emitState（否则 DeviceHub 全量快照 + 各页重算被每帧击穿）。
+    if (cmd === YouyanCmd.KEY_MOUSE) {
+      return;
     }
     this.emitState();
   }
@@ -554,6 +655,13 @@ export class YouyanSession {
    * 请求 flash log 的下一块：按 Android FlashLogActivity，一块 194 字节、ago(addr, 总长度)，
    * 收到 2,82 回包后才发下一块（旧实现写 256 块并立刻连发，未对 Android）。
    */
+  private clearFlashTimer(): void {
+    if (this.flashTimer !== -1) {
+      clearTimeout(this.flashTimer);
+      this.flashTimer = -1;
+    }
+  }
+
   private requestFlashChunk(): void {
     if (this.flashPending) {
       return;
@@ -564,13 +672,40 @@ export class YouyanSession {
       return;
     }
     this.flashPending = true;
+    this.flashRetry = 0;
+    this.sendFlashChunk(got, total);
+  }
+
+  /** #134③：发一块 + 300ms 超时计时；丢回包时最多重发 3 次，不再永久卡在 flashPending */
+  private sendFlashChunk(got: number, total: number): void {
+    this.clearFlashTimer();
+    this.flashTimer = setTimeout((): void => {
+      this.flashTimer = -1;
+      this.onFlashChunkTimeout(got, total);
+    }, YouyanSession.FLASH_CHUNK_TIMEOUT_MS);
     this.send(YouyanProtocol.readFlashLog(got, total)).then((ok: boolean): void => {
       if (!ok) {
-        this.flashPending = false;
+        this.onFlashChunkTimeout(got, total);
       }
     }, (e: Error): void => {
-      this.flashPending = false;
       AppLog.warn('usb', '读取 flash 日志失败', e);
+      this.onFlashChunkTimeout(got, total);
     });
+  }
+
+  private onFlashChunkTimeout(got: number, total: number): void {
+    // 已收到该块 / 已断开 / 已发起新一轮读取 → 忽略这次迟到的超时
+    if (!this.flashPending || this.state.flashLogLen !== total ||
+      Math.floor(this.state.flashLogHex.length / 2) !== got) {
+      return;
+    }
+    this.flashRetry += 1;
+    if (this.flashRetry > YouyanSession.FLASH_CHUNK_MAX_RETRY) {
+      this.flashPending = false;
+      this.clearFlashTimer();
+      AppLog.warn('usb', `flash 日志分块无响应：已重发 ${YouyanSession.FLASH_CHUNK_MAX_RETRY} 次，停止（已收 ${got}/${total} 字节）`);
+      return;
+    }
+    this.sendFlashChunk(got, total);
   }
 }

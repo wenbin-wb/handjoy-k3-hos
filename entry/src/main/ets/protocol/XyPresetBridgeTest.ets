@@ -390,17 +390,17 @@ export function runXyBridgeTest(): Array<XyBridgeTestItem> {
       `/${prof.strategyCode}`);
 
   // ── 15. 交给编码器：包长 / 记录数（手算，见 docs/11 §3-§5）──
-  // 41 固定头 + 鼠标 13 + 方向盘 15（walk_on=1 含静步尾 3） + 键 137
+  // 41 固定头 + 鼠标 13 + 方向盘 12（#117：walk_on=1 但 keycode_walk=0 → yz.java:34 不写静步尾）+ 键 137
   //   键 137 = 鼠标键 type1 ×2 ×8B + 键盘 type1 ×17 ×6B + type13 ×1 ×7B + 键盘 type10 ×1 ×12B
-  // 记录数 = 鼠标 2 + 方向盘 3 + 键 21（每键恒 +1，type10 走键盘分支不额外 +1）
+  // 记录数 = 鼠标 2 + 方向盘 2 + 键 21（#117：静步尾不写、不再计数；每键恒 +1）
   // 无 type7 → 不写重复点击尾；deviceType=6 无 USB 位 → 不写 USB 尾
   const packet: Uint8Array = XiaoyaoCodec.encode(pubgm.cfg, SCREEN_MIN);
   equalCheck(items, 'encode(pubgm, 1080) 包长 0 < len ≤ 291', '41~291 之间',
     `${packet.length}`, packet.length > 0 && packet.length <= PACKET_LIMIT);
-  equal(items, 'encode(pubgm, 1080) 精确包长（手算 41+13+15+137）', '206', `${packet.length}`);
-  equal(items, 'encode(pubgm, 1080) 记录数（2+3+21）', '26',
+  equal(items, 'encode(pubgm, 1080) 精确包长（手算 41+13+12+137，含 #117 无静步尾）', '203', `${packet.length}`);
+  equal(items, 'encode(pubgm, 1080) 记录数（2+2+21）', '25',
     `${packet[XiaoyaoCodec.RECORD_COUNT_INDEX]}`);
-  equal(items, '指令流总长字段 = 包长 - 41', '165', `${packet[XiaoyaoCodec.STREAM_LEN_INDEX] |
+  equal(items, '指令流总长字段 = 包长 - 41', '162', `${packet[XiaoyaoCodec.STREAM_LEN_INDEX] |
     (packet[XiaoyaoCodec.STREAM_LEN_INDEX + 1] << 8)}`);
   equal(items, '编码未发生缓冲截断', 'false', `${XiaoyaoCodec.lastEncodeTruncated}`);
 
@@ -504,6 +504,80 @@ export function runXyBridgeTest(): Array<XyBridgeTestItem> {
       XyPresetBridge.ratioOfScreen(0, 1080), // 非法 → 默认 16:9
       XyPresetBridge.ratioOfScreen(2200, 1080) // 2.037
     ].join('|'));
+
+
+  // ══════════════ 第四轮新基准：#105 macroAttributes[] / #106 mouse.resetTime / #117 walkKey ══════════════
+  const newJson: string = '{"mouse":{"attribute":{"centerX":100,"centerY":200,"moveSpeed":10,"resetTime":1234}},' +
+    '"keys":[{"keyCode":110,"type":23,"x":1,"y":2,"attribute":{"macroAttributes":[{"macroId":7},{"macroId":8}]}},' +
+    '{"keyCode":111,"type":23,"x":3,"y":4,"attribute":{"macroAttribute":{"macroId":9}}}]}';
+  const nr: XyBridgeResult = XyPresetBridge.fromJsonText(newJson, 1, 1);
+  const gsJson: string = '{"keys":[{"keyCode":110,"type":1,"x":1,"y":2}],' +
+    '"globalConfigBean":{"repeatClickSwitch":0,"supportFireSwitch":94}}';
+  const gsr: XyBridgeResult = XyPresetBridge.fromJsonText(gsJson, 1, 1);
+  equal(items, '#101 globalConfigBean.supportFireSwitch 解析为 94 / repeatClickSwitch 默认 0',
+    'true/94/0',
+    `${gsr.ok}/${gsr.cfg.supportFireSwitch}/${gsr.cfg.repeatSwitch}`);
+  equal(items, '#106 mouse.attribute.resetTime 解析并保留（1234）', 'true/1234',
+    `${nr.ok}/${nr.cfg.mouse !== null ? nr.cfg.mouse.resetTime : -1}`);
+  equal(items, '#105 macroAttributes[] 解析为 macroIds=[7,8]（优先于旧单数）', 'true/7,8/7',
+    `${nr.ok}/${nr.cfg.keys.length > 0 ? nr.cfg.keys[0].macroIds.join(',') : ''}/${nr.cfg.keys.length > 0 ? nr.cfg.keys[0].macroId : -1}`);
+  equal(items, '#105 旧单数 macroAttribute 仍兼容（macroIds=[9]）', '9/9',
+    `${nr.cfg.keys.length > 1 ? nr.cfg.keys[1].macroIds.join(',') : ''}/${nr.cfg.keys.length > 1 ? nr.cfg.keys[1].macroId : -1}`);
+  const walkJson: string = '{"direction":{"walk_on":1,"keycode_walk":0,"attribute":{"centerX":1,"centerY":2,"radius":10}},"keys":[]}';
+  const wr: XyBridgeResult = XyPresetBridge.fromJsonText(walkJson, 1, 1);
+  let walkWarn: boolean = false;
+  for (let wi = 0; wi < wr.warnings.length; wi++) {
+    if (wr.warnings[wi].indexOf('walkKey>0') >= 0 || wr.warnings[wi].indexOf('keycode_walk') >= 0) {
+      walkWarn = true;
+    }
+  }
+  equal(items, '#117 walk_on=1 但 keycode_walk=0 → 告警按 walkKey>0 假设（不写静步尾）', 'true', `${walkWarn}`);
+  const walkJson2: string = '{"direction":{"walk_on":0,"keycode_walk":94,"attribute":{"centerX":1,"centerY":2,"radius":10}},"keys":[]}';
+  const wr2: XyBridgeResult = XyPresetBridge.fromJsonText(walkJson2, 1, 1);
+  let walkWarn2: boolean = false;
+  for (let wi = 0; wi < wr2.warnings.length; wi++) {
+    if (wr2.warnings[wi].indexOf('仍会写静步尾') >= 0) {
+      walkWarn2 = true;
+    }
+  }
+  equal(items, '#117 walk_on=0 但 keycode_walk=94>0 → 告警仍会写静步尾', 'true', `${walkWarn2}`);
+
+
+  // ══════════════ 独立复核 B4：type26 deltaTime 真实路径 attribute.support.deltaTime* ══════════════
+  const dtNewJson: string = '{"keys":[{"keyCode":110,"type":26,"x":100,"y":200,' +
+    '"attribute":{"support":{"deltaTime1":10,"deltaTime2":20,"deltaTime3":30}}}]}';
+  const dtNew: XyBridgeResult = XyPresetBridge.fromJsonText(dtNewJson, 1, 1);
+  equal(items, 'B4 type26 deltaTime 从 attribute.support.deltaTime1..3 读（10/20/30）', 'true/10/20/30',
+    `${dtNew.ok}/${dtNew.cfg.keys.length > 0 ? dtNew.cfg.keys[0].deltaTime1 : -1}/` +
+      `${dtNew.cfg.keys.length > 0 ? dtNew.cfg.keys[0].deltaTime2 : -1}/` +
+      `${dtNew.cfg.keys.length > 0 ? dtNew.cfg.keys[0].deltaTime3 : -1}`);
+  const dtOldJson: string = '{"keys":[{"keyCode":110,"type":26,"x":100,"y":200,' +
+    '"attribute":{"deltaTime1":11,"deltaTime2":22,"deltaTime3":33}}]}';
+  const dtOld: XyBridgeResult = XyPresetBridge.fromJsonText(dtOldJson, 1, 1);
+  equal(items, 'B4 旧顶层 attribute.deltaTime* 仍兼容（11/22/33）', 'true/11/22/33',
+    `${dtOld.ok}/${dtOld.cfg.keys.length > 0 ? dtOld.cfg.keys[0].deltaTime1 : -1}/` +
+      `${dtOld.cfg.keys.length > 0 ? dtOld.cfg.keys[0].deltaTime2 : -1}/` +
+      `${dtOld.cfg.keys.length > 0 ? dtOld.cfg.keys[0].deltaTime3 : -1}`);
+  const dtPrefJson: string = '{"keys":[{"keyCode":110,"type":26,"x":100,"y":200,' +
+    '"attribute":{"support":{"deltaTime1":1,"deltaTime2":2,"deltaTime3":3},' +
+    '"deltaTime1":9,"deltaTime2":9,"deltaTime3":9}}]}';
+  const dtPref: XyBridgeResult = XyPresetBridge.fromJsonText(dtPrefJson, 1, 1);
+  equal(items, 'B4 support.deltaTime* 优先于旧顶层（1/2/3）', '1/2/3',
+    `${dtPref.cfg.keys.length > 0 ? dtPref.cfg.keys[0].deltaTime1 : -1}/` +
+      `${dtPref.cfg.keys.length > 0 ? dtPref.cfg.keys[0].deltaTime2 : -1}/` +
+      `${dtPref.cfg.keys.length > 0 ? dtPref.cfg.keys[0].deltaTime3 : -1}`);
+  const nwJson: string = '{"keys":[{"keyCode":110,"type":24,"x":1,"y":2},' +
+    '{"keyCode":110,"type":26,"x":1,"y":2,"attribute":{"support":{"deltaTime1":1,"deltaTime2":2,"deltaTime3":3}}},' +
+    '{"keyCode":110,"type":27,"x":1,"y":2}]}';
+  const nw: XyBridgeResult = XyPresetBridge.fromJsonText(nwJson, 1, 1);
+  let nwWarn: number = 0;
+  for (let wi = 0; wi < nw.warnings.length; wi++) {
+    if (nw.warnings[wi].indexOf('不在') >= 0) {
+      nwWarn++;
+    }
+  }
+  equal(items, 'B4 type24/26/27 不再报「不在编码分支」误告警', 'true/0',
+    `${nw.ok}/${nwWarn}`);
 
   return items;
 }

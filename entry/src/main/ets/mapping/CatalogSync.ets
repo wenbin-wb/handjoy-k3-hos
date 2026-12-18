@@ -7,7 +7,20 @@
  * - 显式超时：连接 5s / 读取 8s；单源失败/超时立即换下一源（不做无界重试）。
  * - ETag：带 `If-None-Match`，304 直接算「已是最新」；没有 ETag 时按 updatedAt + 哈希比对。
  * - 任何一步校验失败都不写缓存，不覆盖已有可用配置；离线/缓存损坏 → 调用方继续用 rawfile 内置库。
- * - 不阻塞 UI：全部方法都是 async（由页面手动点击触发），也不在后台偷偷联网。
+ * - 不阻塞 UI（第四轮 #135）：全部磁盘 IO 改用 `@kit.CoreFileKit` 的异步 API（`fs.access/readText/open/
+ *   write/close/rename/mkdir/rmdir/listFile`），不再有任何 `*Sync` 调用；逐份预置校验循环里的每次
+ *   `await` 都会让出事件循环，避免长时间占用 UI 线程。也不在后台偷偷联网。
+ * - 写缓存原子化（第四轮 #127）：先把全部产物写进 `<filesDir>/catalog_cache.staging/`，全部成功后
+ *   把旧 `catalog_cache/` 整体改名为 `.bak`、再把 `.staging` 改名为正式目录（目录级 rename 在同一
+ *   文件系统上是原子操作），最后尽力删除 `.bak`；任何一步写 staging 失败都整目录丢弃，旧缓存保持
+ *   原样不动——不会出现「新旧文件混在一起」的中间态。`clearCache()` 同时清掉 staging/backup 残留。
+ * - 自定义源安全加固（第四轮 #137）：仅接受 `https://`；拒绝 URL 带 userinfo（`user:pass@`）；
+ *   拒绝环回/私网主机（127.x / 10.x / 172.16-31.x / 192.168.x / 169.254.x / localhost / ::1 / fe80::…）。
+ *   日志里的 URL 只保留 origin（协议+主机[:端口]），不含路径/查询串；`sync_meta.json` 持久化的
+ *   `source` 字段同样只存 origin（不再落完整 URL），ETag 匹配也按 origin 比对——同一主机换路径时
+ *   只是拿不到 304 而走一次完整比对（安全），不会错误复用其它资源的校验值。
+ * - 响应体上限（第四轮 #137）：`fetchText` 对 200 响应的正文长度设硬上限（默认 2MB），超限直接按
+ *   失败处理且不进入解析/写缓存流程。
  * - IO 全部走 `filesDir`（调用方传入，避免本层依赖 UI/Ability Context）。
  */
 import { http } from '@kit.NetworkKit';
@@ -25,6 +38,8 @@ import { PresetMeta } from './PresetLibrary';
 /** catalog 同步相关的内部常量（禁止在业务代码里写裸数字/裸串） */
 class SyncConst {
   static readonly DIR_NAME: string = 'catalog_cache';
+  static readonly STAGING_SUFFIX: string = '.staging';
+  static readonly BACKUP_SUFFIX: string = '.bak';
   static readonly INDEX_FILE: string = 'index.json';
   static readonly GAMES_FILE: string = 'games.json';
   static readonly PRESETS_DIR: string = 'presets';
@@ -40,8 +55,11 @@ class SyncConst {
   static readonly HTTP_NOT_MODIFIED: number = 304;
   /** 防御性上限：目录单次同步最多接受这么多预置（异常大的清单直接判失败） */
   static readonly MAX_PRESETS: number = 300;
+  /** #137B：单次文本响应（index/games/presets 清单/单份预置）正文长度上限，超限直接判失败不解析不落盘 */
+  static readonly MAX_RESPONSE_CHARS: number = 2 * 1024 * 1024;
   static readonly TAG: string = 'biz';
-  static readonly URL_PATTERN: RegExp = /^https?:\/\/[^\s]+$/i;
+  /** #137A：仅接受 https；http/ftp 等一律拒绝（按未配置处理，回退内置源） */
+  static readonly URL_PATTERN: RegExp = /^https:\/\/[^\s]+$/i;
   /** 一次「检查在线配置更新」的总预算（含全部源 × 全部预置）；超时即中止，避免弱网下无界等待 */
   static readonly TOTAL_TIMEOUT_MS: number = 60000;
   static readonly MIN_TIMEOUT_MS: number = 1;
@@ -127,6 +145,8 @@ export class CatalogSync {
 
   /**
    * 拉取 UTF-8 文本。显式超时；失败只返回结果对象，不抛异常。
+   * #137B：200 响应正文超过 `MAX_RESPONSE_CHARS` 时判失败（不解析、调用方也不会写缓存），
+   * 避免被劫持/恶意配置源的超大响应占满内存。
    * @param etag 非空时带 `If-None-Match`；服务端 304 时 `notModified=true`
    */
   static async fetchText(url: string, connectTimeout: number = SyncConst.CONNECT_TIMEOUT_MS,
@@ -163,7 +183,14 @@ export class CatalogSync {
         out.notModified = true;
         out.error = 'HTTP 304 Not Modified';
       } else if (out.status >= SyncConst.HTTP_OK_MIN && out.status < SyncConst.HTTP_OK_MAX) {
-        out.ok = true;
+        if (out.text.length > SyncConst.MAX_RESPONSE_CHARS) {
+          out.ok = false;
+          out.error = `响应体过大（${out.text.length} 字符，上限 ${SyncConst.MAX_RESPONSE_CHARS}）`;
+          AppLog.warn(SyncConst.TAG, `在线目录响应超限（${CatalogSync.safeUrl(url)}）：${out.error}`);
+          out.text = '';
+        } else {
+          out.ok = true;
+        }
       } else {
         out.error = `HTTP ${out.status}`;
       }
@@ -222,7 +249,7 @@ export class CatalogSync {
     return '';
   }
 
-  // ------------------------------------------------------------ 源列表
+  // ------------------------------------------------------------ 源列表 / URL 安全校验（#137A）
 
   /** 自定义源（合法则排最前）+ 内置源；去掉重复项 */
   static sources(customUrl: string = ''): Array<string> {
@@ -239,7 +266,11 @@ export class CatalogSync {
     return out;
   }
 
-  /** 规范化自定义源 URL：去首尾空白/末尾斜杠；非 http(s) 返回空串（按未配置处理） */
+  /**
+   * 规范化自定义源 URL：去首尾空白/末尾斜杠；非法（非 https / 带 userinfo / 环回或私网主机）
+   * 返回空串（按未配置处理，调用方回退到内置源）。
+   * 签名与既有调用方（PresetPage 等）保持一致，仅收紧内部校验规则（#137A）。
+   */
   static normalizeSourceUrl(url: string): string {
     if (url === undefined || url === null) {
       return '';
@@ -251,12 +282,111 @@ export class CatalogSync {
     if (s.length === 0 || !SyncConst.URL_PATTERN.test(s)) {
       return '';
     }
+    if (!CatalogSync.isSafeHttpsUrl(s)) {
+      return '';
+    }
     return s;
   }
 
-  /** 用户输入是否像一条合法配置源 URL（保存前校验用） */
+  /** 用户输入是否像一条合法且安全的配置源 URL（保存前校验用） */
   static isValidSourceUrl(url: string): boolean {
-    return url !== undefined && url !== null && SyncConst.URL_PATTERN.test(url.trim());
+    if (url === undefined || url === null) {
+      return false;
+    }
+    const s: string = url.trim();
+    return SyncConst.URL_PATTERN.test(s) && CatalogSync.isSafeHttpsUrl(s);
+  }
+
+  /** 解析 `https://` URL 的 authority 段（scheme 之后、首个 `/`/`?`/`#` 之前） */
+  private static authorityOf(httpsUrl: string): string {
+    let rest: string = httpsUrl.substring('https://'.length);
+    for (let i = 0; i < rest.length; i++) {
+      const ch: string = rest.charAt(i);
+      if (ch === '/' || ch === '?' || ch === '#') {
+        rest = rest.substring(0, i);
+        break;
+      }
+    }
+    return rest;
+  }
+
+  /** authority 段去掉端口后的主机名（兼容 `[::1]:443` 形式的 IPv6 字面量） */
+  private static hostOf(authority: string): string {
+    if (authority.length === 0) {
+      return '';
+    }
+    if (authority.charAt(0) === '[') {
+      const end: number = authority.indexOf(']');
+      return end >= 0 ? authority.substring(1, end) : authority;
+    }
+    const colon: number = authority.lastIndexOf(':');
+    return colon >= 0 ? authority.substring(0, colon) : authority;
+  }
+
+  /**
+   * #137A：`https://` URL 是否安全可用作配置源——
+   * authority 不含 userinfo（`user:pass@`），主机不是环回/私网/链路本地地址。
+   */
+  private static isSafeHttpsUrl(httpsUrl: string): boolean {
+    const authority: string = CatalogSync.authorityOf(httpsUrl);
+    if (authority.length === 0 || authority.indexOf('@') >= 0) {
+      return false;
+    }
+    const host: string = CatalogSync.hostOf(authority).toLowerCase();
+    return host.length > 0 && !CatalogSync.isLoopbackOrPrivateHost(host);
+  }
+
+  /** 环回 / IPv4 私网 / 链路本地 / IPv6 等价地址判定（host 已转小写） */
+  private static isLoopbackOrPrivateHost(host: string): boolean {
+    if (host === 'localhost' || host === '0.0.0.0' || host === '::1' || host === '::') {
+      return true;
+    }
+    if (host.indexOf('fe80') === 0) {
+      return true;
+    }
+    if (host.indexOf('127.') === 0 || host.indexOf('10.') === 0 || host.indexOf('192.168.') === 0 ||
+      host.indexOf('169.254.') === 0) {
+      return true;
+    }
+    if (host.indexOf('172.') === 0) {
+      const parts: Array<string> = host.split('.');
+      if (parts.length >= 2) {
+        const second: number = parseInt(parts[1], 10);
+        if (!isNaN(second) && second >= 16 && second <= 31) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** 日志/诊断展示用：只保留 origin（协议+主机[:端口]），不含路径与查询串，避免路径里的 token 外泄 */
+  private static safeUrl(url: string): string {
+    if (url === undefined || url === null) {
+      return '';
+    }
+    if (!/^https?:\/\//i.test(url)) {
+      return '';
+    }
+    const schemeEnd: number = url.indexOf('://') + 3;
+    const scheme: string = url.substring(0, schemeEnd);
+    // 不假定 https:// 前缀（兼容日志场景下可能出现的历史 http:// 残留），手动截到 authority 段
+    let rest: string = url.substring(schemeEnd);
+    for (let i = 0; i < rest.length; i++) {
+      const ch: string = rest.charAt(i);
+      if (ch === '/' || ch === '?' || ch === '#') {
+        rest = rest.substring(0, i);
+        break;
+      }
+    }
+    const at: number = rest.lastIndexOf('@');
+    const originHost: string = at >= 0 ? rest.substring(at + 1) : rest;
+    return scheme + originHost;
+  }
+
+  /** `sync_meta.json` 持久化 / ETag 匹配用的键：只保留 origin（协议+主机[:端口]），不含路径/查询串/userinfo */
+  private static sourceKeyForMeta(url: string): string {
+    return CatalogSync.safeUrl(url);
   }
 
   // ------------------------------------------------------------ 同步主流程
@@ -271,6 +401,9 @@ export class CatalogSync {
    *   检查点发现耗尽即中止（不再换源），message 说明超时；
    * - cancel 令牌由调用方持有：cancel() 会 destroy 在途 HTTP 请求，返回 cancelled=true；
    * - 同一时刻只允许一个 sync（页面已禁重复点击，这里再兜底防重入）。
+   *
+   * 第四轮 #135：内部缓存读取/写入全部改为异步 IO（不阻塞 UI 线程）；返回结构与既有调用方
+   * （PresetPage 等）保持完全一致，不是破坏性变更。
    */
   static async sync(filesDir: string, customUrl: string = '', cancel: CatalogSyncCancel | null = null,
     budgetMs: number = SyncConst.TOTAL_TIMEOUT_MS): Promise<CatalogSyncResult> {
@@ -328,8 +461,9 @@ export class CatalogSync {
   }
 
   /** 写 ETag 元数据；失败只告警（下次退化为无 ETag 的完整比对，不影响本次同步结果） */
-  private static writeSyncMetaOrWarn(root: string, source: string, etag: string, index: CatalogIndex): void {
-    if (!CatalogSync.writeSyncMeta(root, source, etag, index)) {
+  private static async writeSyncMetaOrWarn(root: string, source: string, etag: string,
+    index: CatalogIndex): Promise<void> {
+    if (!(await CatalogSync.writeSyncMetaAsync(root, source, etag, index))) {
       AppLog.warn(SyncConst.TAG, '写入同步元数据 sync_meta.json 失败（下次检查将重新比对完整清单）');
     }
   }
@@ -345,8 +479,8 @@ export class CatalogSync {
     const deadline: number = Date.now() + budget;
     const root: string = CatalogSync.cachedDir(filesDir);
     const sources: Array<string> = CatalogSync.sources(customUrl);
-    const meta: CatalogSyncMeta | null = CatalogSync.readSyncMeta(root);
-    const cachedIdx: CatalogIndex | null = CatalogSync.readCachedIndex(root);
+    const meta: CatalogSyncMeta | null = await CatalogSync.readSyncMetaAsync(root);
+    const cachedIdx: CatalogIndex | null = await CatalogSync.readCachedIndexAsync(root);
     let lastError: string = '';
 
     for (let s = 0; s < sources.length; s++) {
@@ -356,7 +490,8 @@ export class CatalogSync {
         return CatalogSync.stoppedResult(out, stop, budget);
       }
       const base: string = sources[s];
-      const etag: string = meta !== null && meta.source === base ? meta.etag : '';
+      const baseKey: string = CatalogSync.sourceKeyForMeta(base);
+      const etag: string = meta !== null && meta.source === baseKey ? meta.etag : '';
       let remain: number = CatalogSync.remainingMs(deadline, Date.now());
       let idxResp: HttpTextResult = await CatalogSync.fetchText(base + SyncConst.SEP + SyncConst.INDEX_FILE,
         CatalogSync.capTimeout(SyncConst.CONNECT_TIMEOUT_MS, remain),
@@ -366,8 +501,8 @@ export class CatalogSync {
         return CatalogSync.stoppedResult(out, stop, budget);
       }
       if (idxResp.status === SyncConst.HTTP_NOT_MODIFIED) {
-        if (cachedIdx !== null && CatalogSync.cacheLooksComplete(root, cachedIdx)) {
-          CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, cachedIdx);
+        if (cachedIdx !== null && await CatalogSync.cacheLooksCompleteAsync(root, cachedIdx)) {
+          await CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, cachedIdx);
           out.ok = true;
           out.upToDate = true;
           out.source = base;
@@ -402,8 +537,8 @@ export class CatalogSync {
       // 远端版本与本地一致（无 ETag 时按 updatedAt + 哈希比对）→ 已是最新
       if (cachedIdx !== null && cachedIdx.schemaVersion === remoteIndex.schemaVersion &&
         cachedIdx.updatedAt === remoteIndex.updatedAt && cachedIdx.presetsHash === remoteIndex.presetsHash &&
-        cachedIdx.gamesHash === remoteIndex.gamesHash && CatalogSync.cacheLooksComplete(root, cachedIdx)) {
-        CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, remoteIndex);
+        cachedIdx.gamesHash === remoteIndex.gamesHash && await CatalogSync.cacheLooksCompleteAsync(root, cachedIdx)) {
+        await CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, remoteIndex);
         out.ok = true;
         out.upToDate = true;
         out.source = base;
@@ -475,7 +610,7 @@ export class CatalogSync {
         continue;
       }
 
-      // 3) 逐份预置：必须全部校验通过才写缓存
+      // 3) 逐份预置：必须全部校验通过才写缓存（每次 await 都会让出事件循环，不会连续占用 UI 线程）
       const gameIds: Array<string> = CatalogModel.gameIds(games.games);
       const texts: Array<string> = [];
       let failed: boolean = false;
@@ -504,7 +639,7 @@ export class CatalogSync {
           failed = true;
           break;
         }
-        const chk: CatalogPresetCheck = CatalogModel.validatePreset(summary.id, pResp.text, gameIds);
+        const chk: CatalogPresetCheck = CatalogModel.validatePreset(summary.id, pResp.text, gameIds, games.games);
         if (!chk.ok) {
           lastError = `预置 ${summary.id} 校验失败：${chk.error}`;
           failed = true;
@@ -523,14 +658,14 @@ export class CatalogSync {
         continue;
       }
 
-      // 4) 全部通过 → 写缓存（校验在写之前完成）
-      if (!CatalogSync.writeCache(root, idxResp.text, gamesResp.text, listResp.text, presetIndex.presets,
-        texts)) {
+      // 4) 全部通过 → 原子写缓存（先写 staging 整目录，再整体 swap；校验已在写之前完成）
+      if (!(await CatalogSync.writeCacheAsync(filesDir, idxResp.text, gamesResp.text, listResp.text,
+        presetIndex.presets, texts))) {
         lastError = '写入本地缓存失败';
         AppLog.error(SyncConst.TAG, lastError);
         break;
       }
-      CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, remoteIndex);
+      await CatalogSync.writeSyncMetaOrWarn(root, base, idxResp.etag, remoteIndex);
       out.ok = true;
       out.updated = true;
       out.updatedAt = remoteIndex.updatedAt;
@@ -552,27 +687,24 @@ export class CatalogSync {
     return out;
   }
 
-  // ------------------------------------------------------------ 缓存读取（同步 fs）
+  // ------------------------------------------------------------ 缓存读取（异步 fs，#135）
 
   /** `<filesDir>/catalog_cache` */
   static cachedDir(filesDir: string): string {
     return filesDir + SyncConst.SEP + SyncConst.DIR_NAME;
   }
 
-  /** 读取缓存里的 games.json；不存在/校验失败返回空目录（调用方回退 rawfile 内置 games.json） */
-  static loadCachedGames(filesDir: string): CatalogGames {
+  /** 异步版：读取缓存 games.json（UI 页用，避免在 UI 线程同步读盘） */
+  static async loadCachedGamesAsync(filesDir: string): Promise<CatalogGames> {
     if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
       return new CatalogGames();
     }
-    return CatalogSync.loadCachedGamesAt(CatalogSync.cachedDir(filesDir));
+    const root: string = CatalogSync.cachedDir(filesDir);
+    const text: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.GAMES_FILE);
+    return CatalogSync.parseCachedGamesText(text);
   }
 
-  private static loadCachedGamesAt(root: string): CatalogGames {
-    return CatalogSync.parseCachedGamesText(
-      CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.GAMES_FILE));
-  }
-
-  /** 缓存 games.json 文本 → CatalogGames（同步/异步读盘共用；纯校验，不碰文件系统） */
+  /** 缓存 games.json 文本 → CatalogGames（纯校验，不碰文件系统） */
   private static parseCachedGamesText(text: string | null): CatalogGames {
     const empty: CatalogGames = new CatalogGames();
     if (text === null) {
@@ -586,68 +718,13 @@ export class CatalogSync {
     return res.data;
   }
 
-  /** 异步版：读取缓存 games.json（UI 页用，避免在 UI 线程同步读盘） */
-  static async loadCachedGamesAsync(filesDir: string): Promise<CatalogGames> {
-    if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
-      return new CatalogGames();
-    }
-    const root: string = CatalogSync.cachedDir(filesDir);
-    const text: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.GAMES_FILE);
-    return CatalogSync.parseCachedGamesText(text);
-  }
-
-  /** 列出缓存里的在线预置摘要（带 source='online'）；缓存缺失/损坏返回空数组 */
-  static listCachedPresets(filesDir: string): Array<PresetMeta> {
-    if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
-      return [];
-    }
-    return CatalogSync.listCachedAt(CatalogSync.cachedDir(filesDir));
-  }
-
-  /** 列出某个 catalog_cache 根目录下的在线预置摘要（逐份校验载荷；不合格的跳过 → 内置同名预置顶上） */
-  private static listCachedAt(root: string): Array<PresetMeta> {
-    const out: Array<PresetMeta> = [];
-    const listText: string | null = CatalogSync.readTextFile(
-      root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE);
-    if (listText === null) {
-      return out;
-    }
-    const listRes: CatalogPresetIndexResult = CatalogModel.parsePresetIndex(listText);
-    if (!listRes.ok) {
-      AppLog.warn(SyncConst.TAG, `缓存 presets/index.json 校验失败，回退内置库：${listRes.error}`);
-      return out;
-    }
-    const games: Array<CatalogGame> = CatalogSync.loadCachedGamesAt(root).games;
-    const gameIds: Array<string> = CatalogModel.gameIds(games);
-    for (let i = 0; i < listRes.data.presets.length; i++) {
-      const s: CatalogPresetSummary = listRes.data.presets[i];
-      if (!CatalogModel.isSafePresetId(s.id)) {
-        continue;
-      }
-      const path: string = root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + s.id + SyncConst.SUFFIX;
-      if (!CatalogSync.fileExists(path)) {
-        continue;
-      }
-      // 列表阶段也校验载荷（缓存可能被外部损坏）：不合格的条目不展示，同名内置预置照常顶上
-      const text: string | null = CatalogSync.readTextFile(path);
-      if (text === null) {
-        continue;
-      }
-      const meta: PresetMeta | null = CatalogSync.cachedPresetMeta(s, games, gameIds, text);
-      if (meta !== null) {
-        out.push(meta);
-      }
-    }
-    return out;
-  }
-
   /**
-   * 一份缓存预置载荷 → PresetMeta（校验失败/摘要不一致返回 null；同步/异步读盘共用）。
+   * 一份缓存预置载荷 → PresetMeta（校验失败/摘要不一致返回 null）。
    * 列表阶段也校验载荷（缓存可能被外部损坏）：不合格的条目不展示，同名内置预置照常顶上。
    */
   private static cachedPresetMeta(s: CatalogPresetSummary, games: Array<CatalogGame>,
     gameIds: Array<string>, text: string): PresetMeta | null {
-    const chk: CatalogPresetCheck = CatalogModel.validatePreset(s.id, text, gameIds);
+    const chk: CatalogPresetCheck = CatalogModel.validatePreset(s.id, text, gameIds, games);
     if (!chk.ok) {
       AppLog.warn(SyncConst.TAG, `缓存预置 ${s.id} 校验失败，跳过（改用内置库同名预置）：${chk.error}`);
       return null;
@@ -678,13 +755,9 @@ export class CatalogSync {
     return meta;
   }
 
-  /** 异步版：列出缓存里的在线预置摘要（UI 页用，避免在 UI 线程同步读盘/逐份校验） */
-  static async listCachedPresetsAsync(filesDir: string): Promise<Array<PresetMeta>> {
+  /** 列出某个 catalog_cache 根目录下的在线预置摘要（逐份异步校验载荷；不合格的跳过） */
+  private static async listCachedAtAsync(root: string): Promise<Array<PresetMeta>> {
     const out: Array<PresetMeta> = [];
-    if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
-      return out;
-    }
-    const root: string = CatalogSync.cachedDir(filesDir);
     const listText: string | null = await CatalogSync.readTextFileAsync(
       root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE);
     if (listText === null) {
@@ -717,6 +790,14 @@ export class CatalogSync {
     return out;
   }
 
+  /** 异步版：列出缓存里的在线预置摘要（UI 页用，避免在 UI 线程同步读盘/逐份校验） */
+  static async listCachedPresetsAsync(filesDir: string): Promise<Array<PresetMeta>> {
+    if (filesDir === undefined || filesDir === null || filesDir.length === 0) {
+      return [];
+    }
+    return CatalogSync.listCachedAtAsync(CatalogSync.cachedDir(filesDir));
+  }
+
   /** 读取并校验缓存里的一份在线预置；失败返回 ok=false 的 PresetParseResult（不抛异常） */
   static async loadCachedPreset(filesDir: string, id: string): Promise<PresetParseResult> {
     const r: PresetParseResult = new PresetParseResult();
@@ -736,7 +817,7 @@ export class CatalogSync {
       return r;
     }
     const games: Array<CatalogGame> = (await CatalogSync.loadCachedGamesAsync(filesDir)).games;
-    const chk: CatalogPresetCheck = CatalogModel.validatePreset(id, text, CatalogModel.gameIds(games));
+    const chk: CatalogPresetCheck = CatalogModel.validatePreset(id, text, CatalogModel.gameIds(games), games);
     if (!chk.ok) {
       r.error = `在线预置校验失败：${chk.error}`;
       return r;
@@ -744,10 +825,10 @@ export class CatalogSync {
     return PresetCodec.parseJsonString('', text);
   }
 
-  // ------------------------------------------------------------ 内部：缓存文件 IO
+  // ------------------------------------------------------------ 内部：缓存文件 IO（全异步，#135）
 
-  private static readCachedIndex(root: string): CatalogIndex | null {
-    const text: string | null = CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.INDEX_FILE);
+  private static async readCachedIndexAsync(root: string): Promise<CatalogIndex | null> {
+    const text: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.INDEX_FILE);
     if (text === null) {
       return null;
     }
@@ -759,8 +840,8 @@ export class CatalogSync {
     return res.data;
   }
 
-  private static readSyncMeta(root: string): CatalogSyncMeta | null {
-    const text: string | null = CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.SYNC_META_FILE);
+  private static async readSyncMetaAsync(root: string): Promise<CatalogSyncMeta | null> {
+    const text: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.SYNC_META_FILE);
     if (text === null) {
       return null;
     }
@@ -794,25 +875,27 @@ export class CatalogSync {
     }
   }
 
-  private static writeSyncMeta(root: string, source: string, etag: string, index: CatalogIndex): boolean {
+  /** 写 ETag 元数据；`source` 持久化前只保留 origin（#137A：不含路径/查询串/userinfo） */
+  private static async writeSyncMetaAsync(root: string, source: string, etag: string,
+    index: CatalogIndex): Promise<boolean> {
     const m: CatalogSyncMeta = new CatalogSyncMeta();
     m.etag = etag;
-    m.source = source;
+    m.source = CatalogSync.sourceKeyForMeta(source);
     m.updatedAt = index.updatedAt;
     m.presetsHash = index.presetsHash;
-    return CatalogSync.writeTextFile(root + SyncConst.SEP + SyncConst.SYNC_META_FILE, JSON.stringify(m));
+    return CatalogSync.writeTextFileAsync(root + SyncConst.SEP + SyncConst.SYNC_META_FILE, JSON.stringify(m));
   }
 
   /**
    * 缓存是否完整且可读：index/games/presets index 存在且可解析，逐份预置载荷校验通过、数量对得上。
    * 任何一份损坏都判 false → 本次同步会重新拉取整份目录（404/离线时旧缓存仍照常在 UI 显示）。
    */
-  private static cacheLooksComplete(root: string, idx: CatalogIndex): boolean {
-    const indexText: string | null = CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.INDEX_FILE);
+  private static async cacheLooksCompleteAsync(root: string, idx: CatalogIndex): Promise<boolean> {
+    const indexText: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.INDEX_FILE);
     if (indexText === null) {
       return false;
     }
-    const gamesText: string | null = CatalogSync.readTextFile(root + SyncConst.SEP + SyncConst.GAMES_FILE);
+    const gamesText: string | null = await CatalogSync.readTextFileAsync(root + SyncConst.SEP + SyncConst.GAMES_FILE);
     if (gamesText === null) {
       return false;
     }
@@ -820,12 +903,12 @@ export class CatalogSync {
     if (!gamesRes.ok) {
       return false;
     }
-    const listed: Array<PresetMeta> = CatalogSync.listCachedAt(root);
+    const listed: Array<PresetMeta> = await CatalogSync.listCachedAtAsync(root);
     if (listed.length !== idx.presetsCount) {
       return false;
     }
-    // listCachedAt 已逐份校验；再确认摘要自身可解析（避免 0 条摘要的坏清单被当成「完整」）
-    const listText: string | null = CatalogSync.readTextFile(
+    // listCachedAtAsync 已逐份校验；再确认摘要自身可解析（避免 0 条摘要的坏清单被当成「完整」）
+    const listText: string | null = await CatalogSync.readTextFileAsync(
       root + SyncConst.SEP + SyncConst.PRESETS_DIR + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE);
     if (listText === null) {
       return false;
@@ -835,94 +918,137 @@ export class CatalogSync {
   }
 
   /**
-   * 写缓存：先写各预置文件，再 presets/index.json → games.json → index.json（最后写清单，失败时旧清单仍可读）。
-   * 仅在所有内容都已校验通过后调用。
+   * 原子写缓存（#127）：全部产物先写进 `<filesDir>/catalog_cache.staging/`（新鲜目录，只含本次
+   * 产物，天然没有「陈旧文件」问题，不再需要单独的 prune 步骤）；全部写成功后：
+   *   1. 若旧 `catalog_cache/` 存在，rename 成 `catalog_cache.bak/`；
+   *   2. rename `catalog_cache.staging/` → `catalog_cache/`（目录级 rename，同文件系统上原子）；
+   *   3. 尽力删除 `catalog_cache.bak/`（失败只告警，不影响本次同步结果，下次写入会先清理残留）。
+   * 任一写 staging 的步骤失败 → 整个 staging 目录丢弃，旧缓存保持原样，不返回半新半旧的中间态。
+   * 若步骤 2 失败（旧缓存已改名但新目录没能就位），尝试把 backup 改回原名回滚，失败则记录 error
+   * （此时旧缓存可能仍在 `.bak` 下，不会丢数据，只是需要人工/下次同步介入）。
    */
-  private static writeCache(root: string, indexText: string, gamesText: string, listText: string,
-    summaries: Array<CatalogPresetSummary>, texts: Array<string>): boolean {
-    const presetsDir: string = root + SyncConst.SEP + SyncConst.PRESETS_DIR;
-    if (!CatalogSync.ensureDir(root) || !CatalogSync.ensureDir(presetsDir)) {
+  private static async writeCacheAsync(filesDir: string, indexText: string, gamesText: string, listText: string,
+    summaries: Array<CatalogPresetSummary>, texts: Array<string>): Promise<boolean> {
+    const root: string = CatalogSync.cachedDir(filesDir);
+    const staging: string = root + SyncConst.STAGING_SUFFIX;
+    const backup: string = root + SyncConst.BACKUP_SUFFIX;
+    const stagingPresets: string = staging + SyncConst.SEP + SyncConst.PRESETS_DIR;
+
+    // 清掉上一次失败遗留的 staging（不存在时 rmdir 会抛错，忽略即可）
+    await CatalogSync.rmdirIfExists(staging);
+
+    if (!(await CatalogSync.mkdirRecursiveAsync(stagingPresets))) {
+      AppLog.error(SyncConst.TAG, '创建 staging 缓存目录失败');
+      await CatalogSync.rmdirIfExists(staging);
       return false;
     }
     for (let i = 0; i < summaries.length; i++) {
-      const path: string = presetsDir + SyncConst.SEP + summaries[i].id + SyncConst.SUFFIX;
-      if (!CatalogSync.writeTextFile(path, texts[i])) {
+      const path: string = stagingPresets + SyncConst.SEP + summaries[i].id + SyncConst.SUFFIX;
+      if (!(await CatalogSync.writeFileAsync(path, texts[i]))) {
+        AppLog.error(SyncConst.TAG, `写 staging 预置文件失败（${summaries[i].id}）`);
+        await CatalogSync.rmdirIfExists(staging);
         return false;
       }
     }
-    if (!CatalogSync.writeTextFile(
-      presetsDir + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE, listText)) {
+    if (!(await CatalogSync.writeFileAsync(
+      stagingPresets + SyncConst.SEP + SyncConst.PRESETS_INDEX_FILE, listText)) ||
+      !(await CatalogSync.writeFileAsync(staging + SyncConst.SEP + SyncConst.GAMES_FILE, gamesText)) ||
+      !(await CatalogSync.writeFileAsync(staging + SyncConst.SEP + SyncConst.INDEX_FILE, indexText))) {
+      AppLog.error(SyncConst.TAG, '写 staging 清单文件失败');
+      await CatalogSync.rmdirIfExists(staging);
       return false;
     }
-    if (!CatalogSync.writeTextFile(root + SyncConst.SEP + SyncConst.GAMES_FILE, gamesText)) {
+
+    // staging 全部就绪 → 原子 swap
+    const hadOldCache: boolean = await CatalogSync.existsAsync(root);
+    if (hadOldCache) {
+      if (!(await CatalogSync.renameAsync(root, backup))) {
+        AppLog.error(SyncConst.TAG, '备份旧缓存目录失败，放弃本次写入（旧缓存未受影响）');
+        await CatalogSync.rmdirIfExists(staging);
+        return false;
+      }
+    }
+    if (!(await CatalogSync.renameAsync(staging, root))) {
+      AppLog.error(SyncConst.TAG, 'swap 新缓存目录失败，尝试回滚旧缓存');
+      if (hadOldCache && !(await CatalogSync.renameAsync(backup, root))) {
+        AppLog.error(SyncConst.TAG, '回滚旧缓存失败：旧缓存现位于 catalog_cache.bak，请人工核实');
+      }
+      await CatalogSync.rmdirIfExists(staging);
       return false;
     }
-    if (!CatalogSync.writeTextFile(root + SyncConst.SEP + SyncConst.INDEX_FILE, indexText)) {
-      return false;
+    if (hadOldCache) {
+      await CatalogSync.rmdirIfExists(backup);
     }
-    CatalogSync.pruneStale(presetsDir, summaries);
     return true;
   }
 
-  /** 清掉上游已删除的旧预置文件（保留 index.json 与 .tmp 之外的 .json） */
-  private static pruneStale(presetsDir: string, summaries: Array<CatalogPresetSummary>): void {
+  /**
+   * #128：清空在线目录缓存（方案库「重置」功能用）。删除 `<filesDir>/catalog_cache` 及可能残留的
+   * `.staging`/`.bak` 目录；目录本就不存在视为成功。失败记录日志并返回 false。
+   */
+  static async clearCache(filesDir: string): Promise<boolean> {
+    if (filesDir === undefined || filesDir === null || filesDir.trim().length === 0) {
+      return false;
+    }
+    const root: string = CatalogSync.cachedDir(filesDir);
+    const ok1: boolean = await CatalogSync.rmdirIfExists(root);
+    const ok2: boolean = await CatalogSync.rmdirIfExists(root + SyncConst.STAGING_SUFFIX);
+    const ok3: boolean = await CatalogSync.rmdirIfExists(root + SyncConst.BACKUP_SUFFIX);
+    const ok: boolean = ok1 && ok2 && ok3;
+    if (ok) {
+      AppLog.info(SyncConst.TAG, '已清空在线目录缓存');
+    } else {
+      AppLog.warn(SyncConst.TAG, '清空在线目录缓存未完全成功（部分目录可能仍残留，见前述日志）');
+    }
+    return ok;
+  }
+
+  // ------------------------------------------------------------ 内部：底层异步 fs 封装
+
+  private static async existsAsync(path: string): Promise<boolean> {
     try {
-      const names: Array<string> = fs.listFileSync(presetsDir);
-      const keep: Array<string> = [SyncConst.PRESETS_INDEX_FILE];
-      for (let i = 0; i < summaries.length; i++) {
-        keep.push(summaries[i].id + SyncConst.SUFFIX);
-      }
-      for (let i = 0; i < names.length; i++) {
-        const n: string = names[i];
-        if (!n.endsWith(SyncConst.SUFFIX) || keep.indexOf(n) >= 0) {
-          continue;
-        }
-        try {
-          fs.unlinkSync(presetsDir + SyncConst.SEP + n);
-        } catch (e) {
-          AppLog.warn(SyncConst.TAG, `清理旧预置文件失败（${n}）`, e);
-        }
-      }
+      return await fs.access(path);
     } catch (e) {
-      AppLog.warn(SyncConst.TAG, '枚举缓存预置目录失败（跳过清理）', e);
+      // 存在性探测：access 对「不存在」抛 BusinessError 属正常分支，返回 false 不记日志（#140 白名单）
+      return false;
     }
   }
 
-  private static ensureDir(path: string): boolean {
+  private static async mkdirRecursiveAsync(path: string): Promise<boolean> {
     try {
-      if (fs.accessSync(path)) {
-        return true;
-      }
-      fs.mkdirSync(path, true);
+      await fs.mkdir(path, true);
       return true;
     } catch (e) {
-      AppLog.error(SyncConst.TAG, '创建目录缓存目录失败', e);
+      AppLog.error(SyncConst.TAG, '创建缓存目录失败', e);
       return false;
     }
   }
 
-  private static fileExists(path: string): boolean {
+  private static async renameAsync(oldPath: string, newPath: string): Promise<boolean> {
     try {
-      return fs.accessSync(path);
+      await fs.rename(oldPath, newPath);
+      return true;
     } catch (e) {
+      AppLog.warn(SyncConst.TAG, `重命名缓存目录失败（${oldPath.length} → ${newPath.length} 字符路径）`, e);
       return false;
     }
   }
 
-  /** 读 UTF-8 文本；文件不存在/读失败返回 null（不抛异常） */
-  private static readTextFile(path: string): string | null {
+  /** 删除目录（递归）；目录不存在也算成功（幂等） */
+  private static async rmdirIfExists(path: string): Promise<boolean> {
     try {
-      if (!fs.accessSync(path)) {
-        return null;
+      if (!(await fs.access(path))) {
+        return true;
       }
-      return fs.readTextSync(path);
+      await fs.rmdir(path);
+      return true;
     } catch (e) {
-      AppLog.warn(SyncConst.TAG, '读取缓存文件失败', e);
-      return null;
+      AppLog.warn(SyncConst.TAG, '删除缓存目录失败', e);
+      return false;
     }
   }
 
-  /** 异步读文本（UI 页用）：不存在/失败返回 null（不抛异常） */
+  /** 读 UTF-8 文本（异步）；文件不存在/读失败返回 null（不抛异常） */
   private static async readTextFileAsync(path: string): Promise<string | null> {
     try {
       const exists: boolean = await fs.access(path);
@@ -936,43 +1062,50 @@ export class CatalogSync {
     }
   }
 
-  /** 先写 .tmp 再 rename 覆盖（避免写一半留下坏 JSON） */
-  private static writeTextFile(path: string, text: string): boolean {
-    const tmp: string = path + SyncConst.TMP_SUFFIX;
+  /** 直接写文件内容（异步，覆盖已存在文件）。用于 staging 目录内的文件——整目录失败即整体丢弃，无需单文件 tmp+rename */
+  private static async writeFileAsync(path: string, text: string): Promise<boolean> {
     let fd: number = -1;
     try {
-      fd = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC).fd;
-      fs.writeSync(fd, text);
-      fs.closeSync(fd);
+      const file = await fs.open(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      fd = file.fd;
+      await fs.write(fd, text);
+      await fs.close(fd);
       fd = -1;
-      fs.renameSync(tmp, path);
       return true;
     } catch (e) {
       AppLog.error(SyncConst.TAG, `写缓存文件失败（${path.length} 字符路径）`, e);
       if (fd >= 0) {
         try {
-          fs.closeSync(fd);
+          await fs.close(fd);
         } catch (e2) {
-          AppLog.warn(SyncConst.TAG, '关闭缓存临时文件失败', e2);
+          AppLog.warn(SyncConst.TAG, '关闭缓存文件失败', e2);
         }
-      }
-      try {
-        if (fs.accessSync(tmp)) {
-          fs.unlinkSync(tmp);
-        }
-      } catch (e3) {
-        AppLog.warn(SyncConst.TAG, '清理缓存临时文件失败', e3);
       }
       return false;
     }
   }
 
-  /** 日志里不打印 URL 查询串（自定义源可能带 token） */
-  private static safeUrl(url: string): string {
-    if (url === undefined || url === null) {
-      return '';
+  /** 先写 .tmp 再 rename 覆盖（异步；避免写一半留下坏 JSON）。用于 sync_meta.json 这类独立单文件 */
+  private static async writeTextFileAsync(path: string, text: string): Promise<boolean> {
+    const tmp: string = path + SyncConst.TMP_SUFFIX;
+    if (!(await CatalogSync.writeFileAsync(tmp, text))) {
+      await CatalogSync.unlinkIfExists(tmp);
+      return false;
     }
-    const q: number = url.indexOf('?');
-    return q >= 0 ? url.substring(0, q) + '?…' : url;
+    if (!(await CatalogSync.renameAsync(tmp, path))) {
+      await CatalogSync.unlinkIfExists(tmp);
+      return false;
+    }
+    return true;
+  }
+
+  private static async unlinkIfExists(path: string): Promise<void> {
+    try {
+      if (await fs.access(path)) {
+        await fs.unlink(path);
+      }
+    } catch (e) {
+      AppLog.warn(SyncConst.TAG, '清理缓存临时文件失败', e);
+    }
   }
 }

@@ -2,20 +2,20 @@
  * 逍遥模式设备配置编解码：Android `z1/abw|acc|aca|acf|ace|acd` + `hjdevice/k` + `BaseBean`
  * 的逐分支移植（行号均为 `re/android/jadx/sources/` 反编译源码真实行号）。
  *
- * ══════════════════════ 完整字节包结构（`abw.java#d():48-103`）══════════════════════
+ * ══════════════════════ 完整字节包结构（`yv.java#d():48-103`）══════════════════════
  *   [0..37]  包头 38 字节（`acc.java#a():17-26`）
  *     [0..1]   u16 LE = 0x0102（`aej.b(258)`，`:18`）→ `02 01`
  *     [2]      0x02 分隔（`:19`）
- *     [3]      槽位 slot（A=1 / M=2）（`:20`；写包方 `acv.java:114` 恒传 1）
+ *     [3]      槽位 slot（A=1 / M=2）（`:20`；写包方 `zo.java:114` 恒传 1）
  *     [4]      0x02 分隔（`:21`）
  *     [5]      gameId 低 8 位（`:22`；`abt.java:101-103` 由包名查库得到）
  *     [6..37]  32 字节 ASCII 常量 `description` + 21 个 `'0'`（`:9`、`:23`）
- *   [38]      记录数（1 字节，`abw.java:99`）
- *   [39..40]  指令流总长（u16 LE，`abw.java:100`）
- *   [41..]    指令流（`abw.java:101-102`）
+ *   [38]      记录数（1 字节，`yv.java:99`）
+ *   [39..40]  指令流总长（u16 LE，`yv.java:100`）
+ *   [41..]    指令流（`yv.java:101-102`）
  *
  * 容量语义（原版是定长缓冲，必须照抄）：
- *   - 外层 `aej(300)`（`abw.java:50`）、指令流 `aej(300)`（`:52`）、各段 `aej(280)`（`acd.java:64` 等）、
+ *   - 外层 `aej(300)`（`yv.java:50`）、指令流 `aej(300)`（`:52`）、各段 `aej(280)`（`zc.java:64` 等）、
  *     包头 `aej(100)`（`acc.java:17`）。
  *   - `aej#a(int)/b(int)`（写 u8/u16）越界**静默丢弃**（`aej.java:23-43`）→ 本移植 `u8/u16` 同语义，只置 truncated 标记。
  *   - `aej#a(byte...)`（整段追加）越界时 `System.arraycopy` 抛 `ArrayIndexOutOfBoundsException`（`aej.java:45-48`）
@@ -30,39 +30,39 @@
  *       不是真的按键码；下表按「出现在指令流第几个字节」区分。
  *
  * ┌ op ┬ 后续参数 ────────────────────────────┬ 含义 / 产生分支 ────────────────────────────┬ 来源 ─────────────────┐
- * │ 81 │ 00 01 X(u16) Y(u16) speed(u16)       │ 鼠标控件（视角）：devPoint(centerX,centerY) │ acf.java:20-27        │
- * │ 81 │ 01 03 81                             │ 鼠标控件第二条记录（常量尾巴，无数据）      │ acf.java:28-32        │
- * │ 81 │ 01 b mode(0)  X Y                   │ type1 鼠标键分支，upmouse==0                │ acd.java:73-79        │
- * │ 81 │ 01 b mode(2)  X Y                   │ type1 鼠标键分支，upmouse!=0                 │ acd.java:77            │
- * │    │                                      │ 及 type10/17/8(鼠标键) 的点记录             │ acd.java:84,99,147    │
- * │ 81 │ 01 b mode(3)  p X Y                 │ type20（支持 repeatSupport）：p=(10-freq)*2 │ acd.java:106-113      │
- * │    │                                      │ type7（鼠标键）：p=周期字节 a(freq)          │ acd.java:130-139      │
- * │ 81 │ 01 b mode(16) X Y                   │ type20（不支持 repeatSupport）              │ acd.java:109-111      │
- * │ 81 │ 01 k 84                              │ type20 的 switchKey 前缀（switchKey 是鼠标键）│ acd.java:117-122   │
- * │ 80 │ k X(u16) Y(u16)                      │ type1 键盘分支，upmouse==0                  │ acd.java:158-162      │
- * │ 90 │ k X Y                                │ type1 键盘分支，upmouse==1（KMC_PRINT_SCREEN）│ acd.java:159        │
- * │ A0 │ k X Y                                │ type1 键盘分支，upmouse==2（KMC_NUM_9）     │ acd.java:159          │
- * │ 83 │ up.right.down.left(各1B) 02 X Y R    │ 方向盘记录（KMC_LEFT_CTRL 前缀）            │ aca.java:21-30        │
- * │ 84 │ k 130                                │ 方向盘静步后缀（walk_on==1）                │ aca.java:32-37        │
- * │ 82 │ X Y R                                │ 摇杆记录，motionId==1（KMC_RIGHT_SHIFT）    │ ace.java:26-30        │
- * │ 84 │ k 82                                 │ 摇杆锁跑后缀（lock_run>0）                  │ ace.java:32-37        │
- * │ 86 │ X Y R                                │ 摇杆记录，motionId!=1（KMC_SPACE）          │ ace.java:26-30        │
- * │ 85 │ k 83 X Y                             │ type13 吃鸡视角（KMC_LEFT_ALT…LEFT_CTRL）   │ acd.java:174-179      │
- * │ 87 │ k M 00 X Y R                         │ type3 MOBA（KMC_RIGHT_ALT；M=moba==1?1:0）  │ acd.java:214-223      │
- * │ 88 │ k idx                                │ type23 按键宏（KMC_RIGHT_WIN，idx=宏槽位）  │ acd.java:209-213      │
- * │ B0 │ k X Y                                │ 点记录 upmouse==0：type17(1点)/type10(2点)/type8(N点) │ acd.java:164-173,180-184,186-207 │
- * │ B1 │ k X Y                                │ 点记录 upmouse!=0                          │ acd.java:181,197      │
- * │ C0 │ k p X Y                              │ type7 连发（键盘分支），p=周期字节 a(freq)   │ acd.java:187-194      │
- * │ 84 │ k 85                                 │ 全局重复点击尾（版本>=8.2.844 且存在 type7）│ abw.java:87-92        │
- * │ 84 │ k 84                                 │ type20 的 switchKey 前缀（switchKey 非鼠标键）│ acd.java:123-126    │
- * │ F0 │ 00                                   │ USB 设备尾（isUsbDevice）                   │ abw.java:95-98        │
+ * │ 81 │ 00 01 X(u16) Y(u16) speed(u16)       │ 鼠标控件（视角）：devPoint(centerX,centerY) │ ze.java:20-27        │
+ * │ 81 │ 01 03 81                             │ 鼠标控件第二条记录（常量尾巴，无数据）      │ ze.java:28-32        │
+ * │ 81 │ 01 b mode(0)  X Y                   │ type1 鼠标键分支，upmouse==0                │ zc.java:73-79        │
+ * │ 81 │ 01 b mode(2)  X Y                   │ type1 鼠标键分支，upmouse!=0                 │ zc.java:77            │
+ * │    │                                      │ 及 type10/17/8(鼠标键) 的点记录             │ zc.java:84,99,147    │
+ * │ 81 │ 01 b mode(3)  p X Y                 │ type20（支持 repeatSupport）：p=(10-freq)*2 │ zc.java:106-113      │
+ * │    │                                      │ type7（鼠标键）：p=周期字节 a(freq)          │ zc.java:130-139      │
+ * │ 81 │ 01 b mode(16) X Y                   │ type20（不支持 repeatSupport）              │ zc.java:109-111      │
+ * │ 81 │ 01 k 84                              │ type20 的 switchKey 前缀（switchKey 是鼠标键）│ zc.java:117-122   │
+ * │ 80 │ k X(u16) Y(u16)                      │ type1 键盘分支，upmouse==0                  │ zc.java:158-162      │
+ * │ 90 │ k X Y                                │ type1 键盘分支，upmouse==1（KMC_PRINT_SCREEN）│ zc.java:159        │
+ * │ A0 │ k X Y                                │ type1 键盘分支，upmouse==2（KMC_NUM_9）     │ zc.java:159          │
+ * │ 83 │ up.right.down.left(各1B) 02 X Y R    │ 方向盘记录（KMC_LEFT_CTRL 前缀）            │ yz.java:21-30        │
+ * │ 84 │ k 130                                │ 方向盘静步后缀（walk_on==1）                │ yz.java:32-37        │
+ * │ 82 │ X Y R                                │ 摇杆记录，motionId==1（KMC_RIGHT_SHIFT）    │ zd.java:26-30        │
+ * │ 84 │ k 82                                 │ 摇杆锁跑后缀（lock_run>0）                  │ zd.java:32-37        │
+ * │ 86 │ X Y R                                │ 摇杆记录，motionId!=1（KMC_SPACE）          │ zd.java:26-30        │
+ * │ 85 │ k 83 X Y                             │ type13 吃鸡视角（KMC_LEFT_ALT…LEFT_CTRL）   │ zc.java:174-179      │
+ * │ 87 │ k M 00 X Y R                         │ type3 MOBA（KMC_RIGHT_ALT；M=moba==1?1:0）  │ zc.java:214-223      │
+ * │ 88 │ k idx                                │ type23 按键宏（KMC_RIGHT_WIN，idx=宏槽位）  │ zc.java:209-213      │
+ * │ B0 │ k X Y                                │ 点记录 upmouse==0：type17(1点)/type10(2点)/type8(N点) │ zc.java:164-173,180-184,186-207 │
+ * │ B1 │ k X Y                                │ 点记录 upmouse!=0                          │ zc.java:181,197      │
+ * │ C0 │ k p X Y                              │ type7 连发（键盘分支），p=周期字节 a(freq)   │ zc.java:187-194      │
+ * │ 84 │ k 85                                 │ 全局重复点击尾（版本>=8.2.844 且存在 type7）│ yv.java:87-92        │
+ * │ 84 │ k 84                                 │ type20 的 switchKey 前缀（switchKey 非鼠标键）│ zc.java:123-126    │
+ * │ F0 │ 00                                   │ USB 设备尾（isUsbDevice）                   │ yv.java:95-98        │
  * └────┴──────────────────────────────────────┴─────────────────────────────────────────────┴───────────────────────┘
  *   k   = `hjdevice/k.java#a(int)`：内部键码 → 设备 HID usage（鼠标键分支里则是 acd#b() 的 1/2/4..8）
  *   X/Y = `BaseBean.devicePointTransform`：devX = 3240 - designY，devY = designX
  *   R   = `BaseBean.transformRForDirection`：r*3240/min(W,H)（r 是屏幕像素）
- *   p   = 周期字节，`acd.java:236-238`：round((((10-freq)/9)*1970+30)/10)
+ *   p   = 周期字节，`zc.java:236-238`：round((((10-freq)/9)*1970+30)/10)
  *
- * 段顺序（`abw.java:53-98`，不可调换）：鼠标 → 方向盘 → 摇杆集合 → 按键集合 → 重复点击尾 → USB 尾。
+ * 段顺序（`yv.java:53-98`，不可调换）：鼠标 → 方向盘 → 摇杆集合 → 按键集合 → 重复点击尾 → USB 尾。
  */
 import { K } from './HjKeyEvent';
 import {
@@ -78,27 +78,31 @@ import {
 
 /** 结构常量与 opcode 常量（opcode 里借用 `K.KMC_*` 的见文件头表；此处是其余结构性标记） */
 export class XyOp {
-  /** type1 键盘分支 upmouse==0 的首字节（`acd.java:159` 的常量分支，非 HjKeyEvent 常量） */
+  /** type1 键盘分支 upmouse==0 的首字节（`zc.java:159` 的常量分支，非 HjKeyEvent 常量） */
   static readonly KEY_DOWN_NO_UP: number = 128;
-  /** 点记录 upmouse==0（`acd.java:176`、`:197`） */
+  /** 点记录 upmouse==0（`zc.java:176`、`:197`） */
   static readonly POINT_UP_ZERO: number = 176;
-  /** 点记录 upmouse!=0（`acd.java:177`、`:181`、`:197`） */
+  /** 点记录 upmouse!=0（`zc.java:177`、`:181`、`:197`） */
   static readonly POINT_UP_NONZERO: number = 177;
-  /** type7 键盘分支首字节（`acd.java:188`） */
+  /** type7 键盘分支首字节（`zc.java:188`） */
   static readonly TYPE7_KBD: number = 192;
-  /** USB 尾首字节（`abw.java:96`） */
+  /** USB 尾首字节（`yv.java:96`） */
   static readonly USB_TAIL: number = 240;
-  /** 记录族内的子类型标记（`acd.java:77`、`:84` 等） */
+  /** 记录族内的子类型标记（`zc.java:77`、`:84` 等） */
   static readonly MODE_UP_ZERO: number = 0;
   static readonly MODE_POINT: number = 2;
   static readonly MODE_PERIOD: number = 3;
   static readonly MODE_NO_REPEAT: number = 16;
-  /** 方向/摇杆记录里的分隔或类型标记（`aca.java:26`、`acf.java:22`、`acc.java:19`） */
+  /** 方向/摇杆记录里的分隔或类型标记（`yz.java:26`、`ze.java:22`、`acc.java:19`） */
   static readonly MARK_TWO: number = 2;
 
   // KeyBean.type（`KeyBean.java:9-31`），acd 会序列化的 8 种
   static readonly TYPE_NORMAL: number = 1;
   static readonly TYPE_MOBA_NORMAL: number = 3;
+  /** #102/B3：KeyBean 的 4/5/6 与 3 共用同一 MOBA 分支（zc.java:124-127 / 349-352） */
+  static readonly TYPE_MOBA_CUSTOM: number = 4;
+  static readonly TYPE_MOBA_NORMAL_MOUSE: number = 5;
+  static readonly TYPE_MOBA_CUSTOM_MOUSE: number = 6;
   static readonly TYPE_AUTO_CLICK: number = 7;
   static readonly TYPE_MUTIPOINT: number = 8;
   static readonly TYPE_DOUBLE_POINT: number = 10;
@@ -106,6 +110,20 @@ export class XyOp {
   static readonly TYPE_CLICK: number = 17;
   static readonly TYPE_FIREKEY_SUPPORT: number = 20;
   static readonly TYPE_MACRO_UTMAN: number = 23;
+  /** #103：新基准 `KeyBean.java:23` 新增（1.30.3.3326），宏中止键 */
+  static readonly TYPE_MACRO_STOP: number = 24;
+  /** #103：新基准 `KeyBean.java:17` 新增，切换射击键 */
+  static readonly TYPE_FIREKEY_CHANGE: number = 26;
+  /** #103：新基准 `KeyBean.java:25` 新增，MOBA 取消键 */
+  static readonly TYPE_MOBA_CANCEL: number = 27;
+  /** #103：type26/27 键盘分支的首字节（`zc.java:444,456` 的 241） */
+  static readonly RECORD_241: number = 241;
+
+  /** #102/B3：zc.java 的 `case 3/4/5/6` 共用 MOBA 分支 */
+  static isMobaType(type: number): boolean {
+    return type === XyOp.TYPE_MOBA_NORMAL || type === XyOp.TYPE_MOBA_CUSTOM ||
+      type === XyOp.TYPE_MOBA_NORMAL_MOUSE || type === XyOp.TYPE_MOBA_CUSTOM_MOUSE;
+  }
 }
 
 /** 32 字节包头常量（`acc.java:9`）：ASCII "description" + 21 个 '0' */
@@ -258,6 +276,12 @@ class XyAtom {
   hasRDevice: boolean = false;
   rDevice: number = 0;
   macroIndex: number = -1;
+  /** #105：解码得到的多个宏槽位（同一键的多个 [136] 引用合并） */
+  macroIndexes: Array<number> = [];
+  /** #103：type26 三段延迟的原值（编码写累加值，这里存原始 1/2/3） */
+  deltaTime1: number = 0;
+  deltaTime2: number = 0;
+  deltaTime3: number = 0;
   switchKey: number = 0;
   switchKeyDevice: number = -1;
   switchKeyMouseForm: boolean = false;
@@ -374,6 +398,19 @@ function keyCodeAt300(code: number): number {
     case 408: return 173;
     case 409: return 174;
     case 410: return 175;
+    // #104（B1 复核）：k.java:363-381（1.30.3.3326 新基准）raw 415-424 → 内部 185..189,180..184；
+    // 必须与 `HjKeyCode.normalize` 同表，否则 buildKeyToDevice 的正向表漏收 180-189，
+    // keyToDevice(180..189) 会退化成 0（validate 拒绝 / 写 usage 0）。
+    case 415: return 185;
+    case 416: return 186;
+    case 417: return 187;
+    case 418: return 188;
+    case 419: return 189;
+    case 420: return 180;
+    case 421: return 181;
+    case 422: return 182;
+    case 423: return 183;
+    case 424: return 184;
     default: return K.KEY_ERROR;
   }
 }
@@ -400,6 +437,16 @@ function buildKeyToDevice(): Map<number, number> {
   add(K.KMC_RIGHT_SHIFT, 229);
   add(K.KMC_RIGHT_ALT, 230);
   add(K.KMC_RIGHT_WIN, 231);
+  // #104：n.java:34-35,44-53（1.30.3.3326 新基准）新增的键表项
+  add(176, -115);
+  add(177, -116);
+  add(28, 240);
+  add(29, 241);
+  add(34, 4);
+  add(35, 5);
+  add(36, 6);
+  add(37, 7);
+  add(38, 8);
   // k.java:39-57 手柄/鼠标/摇杆键
   add(25, 1);
   add(26, 2);
@@ -507,19 +554,19 @@ export class XyEncodeLimits {
 }
 
 export class XiaoyaoCodec {
-  /** 整包上限：外层缓冲 `aej(300)`（`abw.java:50`） */
+  /** 整包上限：外层缓冲 `aej(300)`（`yv.java:50`） */
   static readonly PACKET_CAP: number = 300;
   /** 包头缓冲 `aej(100)`（`acc.java:17`） */
   static readonly HEADER_CAP: number = 100;
-  /** 各段缓冲 `aej(280)`（`acd.java:64`、`aca.java:20`、`acf.java:19`、`ace.java:22`） */
+  /** 各段缓冲 `aej(280)`（`zc.java:64`、`yz.java:20`、`ze.java:19`、`zd.java:22`） */
   static readonly PART_CAP: number = 280;
   /** 包头长度：38（`acc.java#a()`：2+1+1+1+1+32 字节） */
   static readonly HEADER_LEN: number = 38;
-  /** 固定前缀长度：38（包头）+ 1（记录数）+ 2（总长）= 41（`abw.java:99-100`） */
+  /** 固定前缀长度：38（包头）+ 1（记录数）+ 2（总长）= 41（`yv.java:99-100`） */
   static readonly FIXED_LEN: number = 41;
-  /** 记录数字节下标（`abw.java:99`，紧接 38 字节包头） */
+  /** 记录数字节下标（`yv.java:99`，紧接 38 字节包头） */
   static readonly RECORD_COUNT_INDEX: number = 38;
-  /** 总长低字节下标（`abw.java:100`，记录数之后） */
+  /** 总长低字节下标（`yv.java:100`，记录数之后） */
   static readonly STREAM_LEN_INDEX: number = 39;
   /**
    * 包头偏移 3：`abw.a()` 的调用方传值（acv 写 1、abu 写 0；**不是槽位号**，docs/11 §3 更正）。
@@ -531,13 +578,13 @@ export class XiaoyaoCodec {
   static readonly REPEAT_SWITCH_DEFAULT: number = 171;
   /** `MouseBean.getMoveSpeed()` 的默认返回值（`MouseBean.java:166-171`） */
   static readonly MOUSE_SPEED_DEFAULT: number = 32;
-  /** 设备宏槽位上限（`acv.java:262`：`arrayList2.size() < 5`） */
+  /** 设备宏槽位上限（`zo.java:262`：`arrayList2.size() < 5`） */
   static readonly MACRO_SLOT_MAX: number = 5;
-  /** `hjdevice/a.java#a()`：deviceType==4 时 abw 不写鼠标命令（`a.java:146-149`、`abw.java:53`） */
+  /** `hjdevice/a.java#a()`：deviceType==4 时 abw 不写鼠标命令（`a.java:146-149`、`yv.java:53`） */
   static readonly DEVICE_TYPE_NO_MOUSE: number = 4;
   /** `HJDevice.isUsbDevice()` 的位（`HJDevice.java:131-133`） */
   static readonly USB_DEVICE_BIT: number = 256;
-  /** USB 尾两个常量字节（`abw.java:96-97`） */
+  /** USB 尾两个常量字节（`yv.java:96-97`） */
   static readonly USB_TAIL_BYTES: Array<number> = [240, 0];
 
   /**
@@ -590,7 +637,7 @@ export class XiaoyaoCodec {
     return Math.trunc((r * XY_HEIGHT_PRECISION) / screenMin); // Java int 除法＝向 0 截断
   }
 
-  /** 程序集里的周期字节换算（`acd.java:236-238`） */
+  /** 程序集里的周期字节换算（`zc.java:236-238`） */
   static freqToPeriod(freq: number): number {
     // ((10-i)/9.0f*1970.0f+30.0f)/10.0f 后 Math.round；用 double 计算与本式等价
     // （已核对 freq=0..10 全部落在非 .5 边界，float32 与 double 结果一致）
@@ -654,7 +701,7 @@ export class XiaoyaoCodec {
   // ────────────────────────────────────────────────────────────── encode
 
   /**
-   * 生成完整字节包（`abw.java#d()`）。
+   * 生成完整字节包（`yv.java#d()`）。
    *
    * 副作用/失败语义（对齐 Java）：
    * - 按 `abw.e():105-114` 用 `keys` 推导 `cfg.support` 并覆盖（见 `deriveSupport`）。
@@ -686,17 +733,17 @@ export class XiaoyaoCodec {
   /** `encode` 主体（不含失败标记；越界时由 `XyByteWriter.raw` 抛错） */
   private static encodeUnchecked(cfg: XyConfig, screenMin: number, cap: number,
     slotLimit: number): Uint8Array {
-    const out: XyByteWriter = new XyByteWriter(cap); // abw.java:50；USB 500 / K6K7 1000（yv.java:104）
-    // abw.java:51：包头必须恰为 38 字节（acc.java 固定 38；FIXED_LEN=HEADER_LEN+3 的前提）
+    const out: XyByteWriter = new XyByteWriter(cap); // yv.java:50；USB 500 / K6K7 1000（yv.java:104）
+    // yv.java:51：包头必须恰为 38 字节（acc.java 固定 38；FIXED_LEN=HEADER_LEN+3 的前提）
     const headerBytes: Uint8Array = XiaoyaoCodec.header(cfg.slot, cfg.gameId, XiaoyaoCodec.headerVersion(cfg.device));
     if (headerBytes.length !== XiaoyaoCodec.HEADER_LEN) {
       throw new Error(`包头长度异常：${headerBytes.length} ≠ ${XiaoyaoCodec.HEADER_LEN}（acc.java 固定 38 字节）`);
     }
     out.raw(headerBytes);
-    const ins: XyByteWriter = new XyByteWriter(cap); // abw.java:52
+    const ins: XyByteWriter = new XyByteWriter(cap); // yv.java:52
     let records: number = 0;
 
-    // abw.java:53-59 鼠标（deviceType==4 或 mouse==null 时整段跳过，且计数从 0 起）
+    // yv.java:53-59 鼠标（deviceType==4 或 mouse==null 时整段跳过，且计数从 0 起）
     if (cfg.device.deviceType === XiaoyaoCodec.DEVICE_TYPE_NO_MOUSE || cfg.mouse === null) {
       records = 0;
     } else {
@@ -704,38 +751,74 @@ export class XiaoyaoCodec {
       ins.raw(part.bytes);
       records = part.count + 0;
     }
-    // abw.java:60-64 方向盘
+    // yv.java:60-64 方向盘
     if (cfg.direction !== null) {
-      const part: XyPart = XiaoyaoCodec.directionPart(cfg.direction, screenMin, cap);
+      const part: XyPart = XiaoyaoCodec.directionPart(cfg.direction, cfg.device, screenMin, cap);
       ins.raw(part.bytes);
       records += part.count;
     }
-    // abw.java:65-72 摇杆集合
+    // yv.java:65-72 摇杆集合
     if (cfg.motions.length > 0) {
       const part: XyPart = XiaoyaoCodec.motionsPart(cfg.motions, screenMin, cap);
       ins.raw(part.bytes);
       records += part.count;
     }
-    // abw.java:74-94 按键集合 + 重复点击尾
+    // yv.java:74-94 按键集合 + 重复点击尾
     if (cfg.keys.length > 0) {
       const part: XyPart = XiaoyaoCodec.keysPart(cfg.keys, cfg.device, screenMin, cap, slotLimit);
       ins.raw(part.bytes);
       records += part.count;
-      const rs: number = cfg.repeatSwitch === 0 ? XiaoyaoCodec.REPEAT_SWITCH_DEFAULT : cfg.repeatSwitch;
+      // #101：全局辅助射击切换键尾（zc.java:531-548），在 keys 段之后、USB 尾之前，
+      // 仅 `supportFireSwitch>0 && version>=8.1.777`；不计入记录数（在 i2 之后追加）。
+      if (cfg.supportFireSwitch > 0 && XiaoyaoCodec.compareVersion(cfg.device, 8, 1, 777) >= 0) {
+        const k: number = cfg.supportFireSwitch;
+        if (XiaoyaoCodec.isSupportFireSwitchMouseKey(k)) {
+          // zc.java:534-538 `this.e.b(k)` 为真（n.java:14-16：25/26/27/34..38，不含 28/29）
+          ins.u8(K.KMC_QUESTION_MARK);
+          ins.u8(1);
+          ins.u8(XiaoyaoCodec.keyToDevice(k));
+          ins.u8(K.KMC_LIFT_WIN);
+        } else {
+          // zc.java:539-543 键盘键：0x84 key 0x84
+          ins.u8(K.KMC_LIFT_WIN);
+          ins.u8(XiaoyaoCodec.keyToDevice(k));
+          ins.u8(K.KMC_LIFT_WIN);
+        }
+        if (XiaoyaoCodec.isK5K6K7(cfg.device)) {
+          ins.u8(1); // zc.java:544-546
+        }
+      }
+      // #100：新基准 yv.java:147-155（GlobalConfigBean.repeatClickSwitch 默认 0）：
+      // 仅 `version>=8.2.844 && repeatClickSwitch>0` 才写尾；不再有 171 缺省写尾。
+      const rs: number = cfg.repeatSwitch;
       const verOk: boolean = XiaoyaoCodec.compareVersion(cfg.device, 8, 2, 844) >= 0;
-      if (verOk && part.autoClick > 0 && (rs > 0 || cfg.repeatSwitchDevice >= 0)) {
-        // abw.java:87-92：这三个字节**不计入**记录数（原版如此）
-        ins.u8(K.KMC_LIFT_WIN);
-        ins.u8(cfg.repeatSwitchDevice >= 0 ? cfg.repeatSwitchDevice : XiaoyaoCodec.keyToDevice(rs));
-        ins.u8(K.KMC_LEFT_ALT);
+      if (verOk && rs > 0 && part.autoClick > 0) {
+        // zc.java 的 g 计数 >0 才会走到这里（zc:528-530 在 g==0 时把 repeatClickSwitch 置 0）；
+        // 尾巴字节**不计入**记录数（yv.java:145-155 在 i2 累加之后追加）。
+        const mouseCode: number = XiaoyaoCodec.mouseButtonIndex(rs);
+        if (cfg.repeatSwitchMouseForm || mouseCode > 0) {
+          // yv.a(aajVar,int) 的鼠标形态（yv.java:291-297）：[0x81][1][d][0x85]
+          ins.u8(K.KMC_QUESTION_MARK);
+          ins.u8(1);
+          ins.u8(cfg.repeatSwitchDevice >= 0 ? cfg.repeatSwitchDevice : mouseCode);
+          ins.u8(K.KMC_LEFT_ALT);
+        } else {
+          // 键盘形态：0x84 deviceKey 0x85（K5K6K7 再 +1）
+          ins.u8(K.KMC_LIFT_WIN);
+          ins.u8(cfg.repeatSwitchDevice >= 0 ? cfg.repeatSwitchDevice : XiaoyaoCodec.keyToDevice(rs));
+          ins.u8(K.KMC_LEFT_ALT);
+        }
+        if (XiaoyaoCodec.isK5K6K7(cfg.device)) {
+          ins.u8(1);
+        }
       }
     }
-    // abw.java:95-98 USB 尾（同样不计入记录数）
+    // yv.java:95-98 USB 尾（同样不计入记录数）
     if ((cfg.device.deviceType & XiaoyaoCodec.USB_DEVICE_BIT) !== 0) {
       ins.u8(XiaoyaoCodec.USB_TAIL_BYTES[0]);
       ins.u8(XiaoyaoCodec.USB_TAIL_BYTES[1]);
     }
-    // abw.java:99-102
+    // yv.java:99-102
     out.u8(records);
     out.u16(ins.length);
     out.raw(ins.slice());
@@ -779,34 +862,34 @@ export class XiaoyaoCodec {
     return w.slice();
   }
 
-  /** 鼠标段（`acf.java#a()`），恒定 2 条记录 */
+  /** 鼠标段（`ze.java#a()`），恒定 2 条记录 */
   private static mousePart(m: XyMouse, cap: number = XiaoyaoCodec.PART_CAP): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(cap); // acf.java:19
+    const w: XyByteWriter = new XyByteWriter(cap); // ze.java:19
     const p: Array<number> = XiaoyaoCodec.devicePoint(m.centerX, m.centerY);
-    w.u8(K.KMC_QUESTION_MARK); // acf.java:20
+    w.u8(K.KMC_QUESTION_MARK); // ze.java:20
     w.u8(0); // :21
     w.u8(1); // :22
     w.u16(p[0]); // :24
     w.u16(p[1]); // :25
     // MouseBean.getMoveSpeed()：0 视为默认 32（MouseBean.java:166-171）
-    w.u16(m.moveSpeed === 0 ? XiaoyaoCodec.MOUSE_SPEED_DEFAULT : m.moveSpeed); // acf.java:26
+    w.u16(m.moveSpeed === 0 ? XiaoyaoCodec.MOUSE_SPEED_DEFAULT : m.moveSpeed); // ze.java:26
     w.u8(K.KMC_QUESTION_MARK); // :28
     w.u8(1); // :29
     w.u8(3); // :30
     w.u8(K.KMC_QUESTION_MARK); // :31
     r.bytes = w.slice();
-    r.count = 2; // acf.java:27,32
+    r.count = 2; // ze.java:27,32
     return r;
   }
 
-  /** 方向盘段（`aca.java#a()`）；记录数 = 2 + (walk_on==1 ? 1 : 0) */
-  private static directionPart(d: XyDirection, screenMin: number,
+  /** 方向盘段（`yz.java#a()`）；记录数 = 2 + (walk_on==1 ? 1 : 0) */
+  private static directionPart(d: XyDirection, dev: XyDeviceProfile, screenMin: number,
     cap: number = XiaoyaoCodec.PART_CAP): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(cap); // aca.java:20
+    const w: XyByteWriter = new XyByteWriter(cap); // yz.java:20
     let count: number = 0;
-    w.u8(K.KMC_LEFT_CTRL); // aca.java:21
+    w.u8(K.KMC_LEFT_CTRL); // yz.java:21
     w.u8(XiaoyaoCodec.keyToDevice(d.up)); // :22
     w.u8(XiaoyaoCodec.keyToDevice(d.right)); // :23
     w.u8(XiaoyaoCodec.keyToDevice(d.down)); // :24
@@ -816,28 +899,33 @@ export class XiaoyaoCodec {
     w.u16(p[0]); // :28
     w.u16(p[1]); // :29
     w.u16(XiaoyaoCodec.radiusValue(d.hasRDevice, d.rDevice, d.r, screenMin)); // :30
-    count += 1; // aca.java:31 b()
-    if (d.walkOn === 1) { // aca.java:32
-      w.u8(K.KMC_LIFT_WIN); // :33
-      w.u8(XiaoyaoCodec.keyToDevice(d.walkKey)); // :34
-      w.u8(K.KMC_RIGHT_SHIFT); // :35
-      count += 1; // :36
+    count += 1; // yz.java:31 b()
+    // #117：新基准 yz.java:34-42 的门限是 `getKeycode_walk() > 0`（静步键非 0），不是 walkOn 开关；
+    // walkOn 只在 UI 侧使用（DirectionBean 的外层字段），编码不再读它。
+    if (d.walkKey > 0) { // yz.java:34
+      w.u8(K.KMC_LIFT_WIN); // yz.java:35
+      w.u8(XiaoyaoCodec.keyToDevice(d.walkKey)); // yz.java:36
+      w.u8(K.KMC_RIGHT_SHIFT); // yz.java:37
+      if (XiaoyaoCodec.isK5K6K7(dev)) { // yz.java:38-40（K5/K6/K7 额外一个 131）
+        w.u8(K.KMC_RIGHT_SHIFT);
+      }
+      count += 1; // yz.java:41
     }
-    count += 1; // aca.java:39 b()（原版此处多计一条，勿修正）
+    count += 1; // yz.java:39 b()（原版此处多计一条，勿修正）
     r.bytes = w.slice();
     r.count = count;
     return r;
   }
 
-  /** 摇杆集合段（`ace.java#a()`）；每个 1 条，lock_run>0 再 +1 */
+  /** 摇杆集合段（`zd.java#a()`）；每个 1 条，lock_run>0 再 +1 */
   private static motionsPart(motions: Array<XyMotion>, screenMin: number,
     cap: number = XiaoyaoCodec.PART_CAP): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(cap); // ace.java:22
+    const w: XyByteWriter = new XyByteWriter(cap); // zd.java:22
     let count: number = 0;
     for (let i = 0; i < motions.length; i++) {
       const m: XyMotion = motions[i];
-      w.u8(m.motionId === 1 ? K.KMC_RIGHT_SHIFT : K.KMC_SPACE); // ace.java:26
+      w.u8(m.motionId === 1 ? K.KMC_RIGHT_SHIFT : K.KMC_SPACE); // zd.java:26
       const p: Array<number> = XiaoyaoCodec.devicePoint(m.centerX, m.centerY); // :27
       w.u16(p[0]); // :28
       w.u16(p[1]); // :29
@@ -855,34 +943,50 @@ export class XiaoyaoCodec {
     return r;
   }
 
-  /** 按键集合段（`acd.java#b():63-234`），逐分支移植 */
+  /**
+   * 按键集合段：新基准 `z1/zc.java#a()`（KeysConverter）。逐分支按 1.30.3.3326 复刻：
+   * - type20 不再有 per-key switchKey 尾（#101，全局 supportFireSwitch 尾在 encodeUnchecked）；
+   * - type23 按 `getMacroIds()` 多 id 写引用、记录数按 `d.b()/d.c()`（#99/#105）；
+   * - type24/26/27 新分支（#103）。
+   * 记录数 `d.b()`（+1）在每键末尾统一执行；`d.c()`（-1）见各分支；键盘分支 type23/type26
+   * 在源码里是 `continue`（跳过末尾的 `d.b()`），本实现用 `continue` 同语义。
+   */
   private static keysPart(keys: Array<XyKey>, dev: XyDeviceProfile, screenMin: number,
     cap: number = XiaoyaoCodec.PART_CAP, slotLimit: number = XiaoyaoCodec.MACRO_SLOT_MAX): XyPart {
     const r: XyPart = new XyPart();
-    const w: XyByteWriter = new XyByteWriter(cap); // acd.java:64 aej(280)
-    let records: number = 0; // abz 计数
-    let autoClick: number = 0; // acd.f：type7 的个数（决定是否写重复点击尾）
-    const macroMap: Map<number, number> = XiaoyaoCodec.macroIndexMap(keys, slotLimit); // acd.a + acv.java:257-269
-    const ver777: boolean = XiaoyaoCodec.compareVersion(dev, 8, 1, 777) >= 0; // acd.java:114
-    const srp: boolean = XiaoyaoCodec.supportRepeatSupport(dev); // acd.java:106
+    const w: XyByteWriter = new XyByteWriter(cap); // zc.java:86 aaj(280)
+    let records: number = 0; // zc.yy.a（d.b() +1 / d.c() -1）
+    let autoClick: number = 0; // zc.g：type7（两分支）+ 鼠标键 type20，决定重复点击尾
+    const macroMap: Map<number, number> = XiaoyaoCodec.macroIndexMap(keys, slotLimit); // zc.a + zo.java:263-281
+    const ver777: boolean = XiaoyaoCodec.compareVersion(dev, 8, 1, 777) >= 0; // zc.java:531
+    const srp: boolean = XiaoyaoCodec.supportRepeatSupport(dev); // zc.java:109
+    const usb811: boolean = (dev.deviceType & XiaoyaoCodec.USB_DEVICE_BIT) !== 0 &&
+      XiaoyaoCodec.compareVersion(dev, 8, 11, 0) >= 0; // zc.java:198
+    const k6k7: boolean = XiaoyaoCodec.isK6K7(dev);
+    const k5: boolean = dev.deviceType === 387;
+    // hjdevice/c.java:16-18 c.c(h)：K6/K7 >=31.10.178 或 K5 >=31.10.496
+    const mobaGate: boolean = (k6k7 && XiaoyaoCodec.compareVersion(dev, 31, 10, 178) >= 0) ||
+      (k5 && XiaoyaoCodec.compareVersion(dev, 31, 10, 496) >= 0);
+    // hjdevice/c.java:20-22 c.d(h)：K6/K7 >=31.10.185 或 K5 >=31.10.496
+    const cancelGate: boolean = (k6k7 && XiaoyaoCodec.compareVersion(dev, 31, 10, 185) >= 0) ||
+      (k5 && XiaoyaoCodec.compareVersion(dev, 31, 10, 496) >= 0);
     for (let i = 0; i < keys.length; i++) {
       const k: XyKey = keys[i];
-      const b: number = XiaoyaoCodec.mouseButtonIndex(k.keyCode); // acd.java:69 b(int)
-      const p: Array<number> = XiaoyaoCodec.devicePoint(k.x, k.y); // acd.java:71
-      // #96：新基准 zc.a(KeyBean,HJDevice) 的 type23 专用码 240/241（keyCode 28/29）也应走鼠标键分支；
-      // 普通其它 type 的 28/29 分类保持旧口径不动（只对 type23 生效，避免扩大改动面）。
+      const b: number = XiaoyaoCodec.mouseButtonIndex(k.keyCode); // zc.a(KeyBean,HJDevice):608-634
+      const p: Array<number> = XiaoyaoCodec.devicePoint(k.x, k.y);
+      // #96：type23 专用鼠标码（zc.a(KeyBean,HJDevice):586-607）也走鼠标键分支。
       const isMacroMouse: boolean = k.type === XyOp.TYPE_MACRO_UTMAN &&
         XiaoyaoCodec.macroMouseDeviceCode(k.keyCode) !== 0;
       if (b !== 0 || isMacroMouse) {
-        // ── 鼠标键分支（acd.java:70-154）──
-        if (k.type === XyOp.TYPE_NORMAL) { // acd.java:73-79
+        // ── 鼠标键分支（zc.java:82-322）──
+        if (k.type === XyOp.TYPE_NORMAL) { // zc.java:299-321
           w.u8(K.KMC_QUESTION_MARK);
           w.u8(1);
           w.u8(b);
           w.u8(k.upmouse !== 0 ? 2 : 0);
           w.u16(p[0]);
           w.u16(p[1]);
-        } else if (k.type === XyOp.TYPE_DOUBLE_POINT) { // acd.java:80-94
+        } else if (k.type === XyOp.TYPE_DOUBLE_POINT) { // zc.java:270-298
           w.u8(K.KMC_QUESTION_MARK);
           w.u8(1);
           w.u8(b);
@@ -896,37 +1000,38 @@ export class XiaoyaoCodec {
           w.u8(2);
           w.u16(pe[0]);
           w.u16(pe[1]);
-          records += 1; // acd.java:94
-        } else if (k.type === XyOp.TYPE_CLICK) { // acd.java:95-101
+          records += 1; // zc.java:297 this.d.b()
+        } else if (k.type === XyOp.TYPE_CLICK) { // zc.java:247-269
           w.u8(K.KMC_QUESTION_MARK);
           w.u8(1);
           w.u8(b);
           w.u8(2);
           w.u16(p[0]);
           w.u16(p[1]);
-        } else if (k.type === XyOp.TYPE_FIREKEY_SUPPORT) { // acd.java:102-127
+        } else if (k.type === XyOp.TYPE_FIREKEY_SUPPORT) { // zc.java:105-121
           w.u8(K.KMC_QUESTION_MARK);
           w.u8(1);
           w.u8(b);
-          if (!k.forceNoRepeat && srp) { // :106-108
+          if (!k.forceNoRepeat && srp) { // zc.java:109-116
             w.u8(3);
             w.u8(XiaoyaoCodec.repeatFreqByte(dev, k));
-          } else { // :109-111
+          } else { // zc.java:118
             w.u8(XyOp.MODE_NO_REPEAT);
           }
-          w.u16(p[0]); // :112
-          w.u16(p[1]); // :113
-          XiaoyaoCodec.writeType20SwitchKey(w, k, ver777); // :114-127
-        } else if (k.type === XyOp.TYPE_AUTO_CLICK) { // acd.java:130-139
+          w.u16(p[0]);
+          w.u16(p[1]);
+          autoClick += 1; // zc.java:121 this.g++（#100：鼠标键 type20 也触发重复点击尾）
+          // #101：新基准不再读 per-key switchKey（KeyBean.SupportAttribute 已无该字段）
+        } else if (k.type === XyOp.TYPE_AUTO_CLICK) { // zc.java:171-183
           w.u8(K.KMC_QUESTION_MARK);
           w.u8(1);
           w.u8(b);
           w.u8(3);
-          w.u8(XiaoyaoCodec.freqByte(dev, k)); // :135 a(freq)；K5/K6/K7 为 (50-freq)*5
+          w.u8(XiaoyaoCodec.freqByte(dev, k)); // K5/K6/K7=(50-freq)*5，其它 a(freq)
           w.u16(p[0]);
           w.u16(p[1]);
-          autoClick += 1; // :138
-        } else if (k.type === XyOp.TYPE_MUTIPOINT) { // acd.java:140-152
+          autoClick += 1; // zc.java:182 this.g++
+        } else if (k.type === XyOp.TYPE_MUTIPOINT) { // zc.java:184-194
           for (let j = 0; j < k.points.length; j++) {
             const pp: Array<number> = XiaoyaoCodec.devicePoint(k.points[j].x, k.points[j].y);
             w.u8(K.KMC_QUESTION_MARK);
@@ -936,78 +1041,118 @@ export class XiaoyaoCodec {
             w.u16(pp[0]);
             w.u16(pp[1]);
           }
-        } else if (k.type === XyOp.TYPE_MACRO_UTMAN) {
-          // #96：1.30.3.3326 z1/zc.java:197-208 —— 鼠标键的 type23 仅 USB 且固件 ≥8.11 才写；
-          // 设备码不是普通鼠标分支的 1/2/4..8，而是 zc.a(KeyBean, HJDevice):584-606 的专用码。
-          // 条件不成立时原版不写任何字节（记录数仍由循环末尾的 +1 承担，与既有口径一致）。
-          if ((dev.deviceType & XiaoyaoCodec.USB_DEVICE_BIT) !== 0 &&
-            XiaoyaoCodec.compareVersion(dev, 8, 11, 0) >= 0) {
-            const idx: number = XiaoyaoCodec.macroSlot(k, macroMap);
-            if (idx >= 0) {
-              w.u8(K.KMC_RIGHT_WIN);
-              // 25/26/28/29/34..38 用专用码；27 的 a2 走普通鼠标表 = 3（zc.a 的默认分支）。
-              const special: number = XiaoyaoCodec.macroMouseDeviceCode(k.keyCode);
-              w.u8(special !== 0 ? special : b);
-              w.u8(idx);
+        } else if (k.type === XyOp.TYPE_MACRO_UTMAN) { // zc.java:197-209
+          const mSlots: Array<number> = XiaoyaoCodec.macroSlots(k, macroMap);
+          const a2: number = XiaoyaoCodec.macroMouseDeviceCode(k.keyCode) !== 0
+            ? XiaoyaoCodec.macroMouseDeviceCode(k.keyCode) : b;
+          if (usb811) {
+            for (let j = 0; j < mSlots.length; j++) {
+              w.u8(K.KMC_RIGHT_WIN); // zc.java:201
+              w.u8(a2); // zc.java:202 a2 = a(KeyBean,HJDevice)（25→242 等专用码；27→3）
+              w.u8(mSlots[j]); // zc.java:203
+              records += 1; // zc.java:204 this.d.b()
             }
           }
+          records -= 1; // zc.java:208 this.d.c()（无条件，门不满足时与末尾 d.b() 抵消）
+        } else if (k.type === XyOp.TYPE_MACRO_STOP) { // zc.java:210-215
+          w.u8(K.KMC_QUESTION_MARK);
+          w.u8(1);
+          w.u8(b);
+          w.u8(K.KMC_SPACE);
+        } else if (k.type === XyOp.TYPE_FIREKEY_CHANGE) { // zc.java:218-229
+          w.u8(K.KMC_QUESTION_MARK);
+          w.u8(2);
+          w.u8(b);
+          w.u8(4);
+          w.u8(0);
+          w.u8(0);
+          w.u16(p[0]);
+          w.u16(p[1]);
+          w.u16(k.deltaTime1);
+          w.u16(k.deltaTime1 + k.deltaTime2);
+          w.u16(k.deltaTime1 + k.deltaTime2 + k.deltaTime3);
+        } else if (k.type === XyOp.TYPE_MOBA_CANCEL) { // zc.java:230-242
+          if (cancelGate) {
+            w.u8(K.KMC_QUESTION_MARK);
+            w.u8(2);
+            w.u8(b);
+            w.u8(6);
+            w.u8(0);
+            w.u8(0);
+            w.u16(p[0]);
+            w.u16(p[1]);
+          }
         }
-        // 其它 type（13/3…）在鼠标键分支没有实现，原版同样不写字节
+        // 其它 type（13/3…）在鼠标键分支不写字节（原版 switch 无对应 case）
       } else {
-        // ── 键盘分支（acd.java:155-224）──
-        const kd: number = XiaoyaoCodec.keyToDevice(k.keyCode); // d.a(keycode)
-        if (k.type === XyOp.TYPE_NORMAL) { // acd.java:158-162
+        // ── 键盘分支（zc.java:322-524）──
+        const kd: number = XiaoyaoCodec.keyToDevice(k.keyCode); // zc.java:98 this.e.a(keycode)
+        if (k.type === XyOp.TYPE_NORMAL) { // zc.java:505-523
           w.u8(k.upmouse === 0 ? XyOp.KEY_DOWN_NO_UP
-            : (k.upmouse === 1 ? K.KMC_PRINT_SCREEN : K.KMC_NUM_9)); // :159
-          w.u8(kd); // :160
+            : (k.upmouse === 1 ? K.KMC_PRINT_SCREEN : K.KMC_NUM_9));
+          w.u8(kd);
           w.u16(p[0]);
           w.u16(p[1]);
-        } else if (k.type === XyOp.TYPE_MOBA_NORMAL) { // acd.java:214-223
-          w.u8(K.KMC_RIGHT_ALT); // :215
-          w.u8(kd); // :216
-          w.u8(k.mobaController !== 1 ? 0 : 1); // :217
-          w.u8(0); // :218
-          w.u16(p[0]); // :219
-          w.u16(p[1]); // :220
-          w.u16(XiaoyaoCodec.radiusValue(k.hasRDevice, k.rDevice, k.r, screenMin)); // :221
-          records += 1; // :222
-        } else if (k.type === XyOp.TYPE_DOUBLE_POINT) { // acd.java:164-173
-          w.u8(XyOp.POINT_UP_ZERO); // :165
-          w.u8(kd); // :166
+        } else if (XyOp.isMobaType(k.type)) { // zc.java:349-396（case 3/4/5/6 共用）
+          // #102：新基准无额外 +1，仅末尾 zc.java:526 统一 +1。
+          if (!mobaGate) {
+            // K3(6)/D4(259) 等 c.c(h)=false：135 kd M 00 + 点 + R
+            w.u8(K.KMC_RIGHT_ALT); // 135
+            w.u8(kd);
+            w.u8(k.mobaController !== 1 ? 0 : 1);
+            w.u8(0);
+            w.u16(p[0]);
+            w.u16(p[1]);
+            w.u16(XiaoyaoCodec.radiusValue(k.hasRDevice, k.rDevice, k.r, screenMin));
+          }
+          // c.c(h)=true（K5 ≥31.10.496 / K6K7 ≥31.10.178）：源码进入 mobaAttribute 分支
+          // （mobaAttribute==null → 不写任何字节；否则按 useForMouseDirection 写 133/241 形态）。
+          // 本仓尚未建模 mobaAttribute 的 useForMouseDirection/stopKey/gameMobaR 等字段（K5/K6 未解禁），
+          // 此处按「mobaAttribute==null」处理 → 不写字节（仅末尾 +1），已在 #102 汇报。
+        } else if (k.type === XyOp.TYPE_DOUBLE_POINT) { // zc.java:482-504
+          w.u8(XyOp.POINT_UP_ZERO);
+          w.u8(kd);
           w.u16(p[0]);
           w.u16(p[1]);
-          const pe: Array<number> = XiaoyaoCodec.devicePoint(k.endX, k.endY); // :169
-          w.u8(XyOp.POINT_UP_ZERO); // :170
-          w.u8(kd); // :171
+          const pe: Array<number> = XiaoyaoCodec.devicePoint(k.endX, k.endY);
+          w.u8(XyOp.POINT_UP_ZERO);
+          w.u8(kd);
           w.u16(pe[0]);
           w.u16(pe[1]);
-        } else if (k.type === XyOp.TYPE_KEEP_MOUSE) { // acd.java:174-179
-          w.u8(K.KMC_LEFT_ALT); // :175
-          w.u8(kd); // :176
-          w.u8(K.KMC_LEFT_CTRL); // :177
-          w.u16(p[0]); // :178
-          w.u16(p[1]); // :179
-        } else if (k.type === XyOp.TYPE_CLICK) { // acd.java:180-184
-          w.u8(k.upmouse !== 0 ? XyOp.POINT_UP_NONZERO : XyOp.POINT_UP_ZERO); // :181
-          w.u8(kd); // :182
+        } else if (k.type === XyOp.TYPE_KEEP_MOUSE) { // zc.java:473-481
+          w.u8(K.KMC_LEFT_ALT);
+          w.u8(kd);
+          w.u8(K.KMC_LEFT_CTRL);
           w.u16(p[0]);
           w.u16(p[1]);
-        } else if (k.type === XyOp.TYPE_MACRO_UTMAN) { // acd.java:209-213
-          const idx: number = XiaoyaoCodec.macroSlot(k, macroMap);
-          if (idx >= 0) {
-            w.u8(K.KMC_RIGHT_WIN); // :210
-            w.u8(kd); // :211
-            w.u8(idx); // :212
+        } else if (k.type === XyOp.TYPE_CLICK) { // zc.java:482-504（type10）
+          w.u8(k.upmouse !== 0 ? XyOp.POINT_UP_NONZERO : XyOp.POINT_UP_ZERO);
+          w.u8(kd);
+          w.u16(p[0]);
+          w.u16(p[1]);
+        } else if (k.type === XyOp.TYPE_MACRO_UTMAN) { // zc.java:428-438
+          const mSlots: Array<number> = XiaoyaoCodec.macroSlots(k, macroMap);
+          for (let j = 0; j < mSlots.length; j++) {
+            w.u8(K.KMC_RIGHT_WIN); // zc.java:431
+            w.u8(kd); // zc.java:432
+            w.u8(mSlots[j]); // zc.java:433
+            records += 1; // zc.java:434 this.d.b()
           }
-        } else if (k.type === XyOp.TYPE_AUTO_CLICK) { // acd.java:186-194
-          w.u8(XyOp.TYPE7_KBD); // :188
-          w.u8(kd); // :189
-          w.u8(XiaoyaoCodec.freqByte(dev, k)); // :190；K5/K6/K7 为 (50-freq)*5
+          records -= 1; // zc.java:437 this.d.c()
+          continue; // zc.java:438 跳过 zc.java:526 的 this.d.b()
+        } else if (k.type === XyOp.TYPE_MACRO_STOP) { // zc.java:439-440，落到 467-470 公共尾
+          w.u8(K.KMC_LIFT_WIN); // 132
+          w.u8(kd);
+          w.u8(K.KMC_SPACE); // 134
+        } else if (k.type === XyOp.TYPE_AUTO_CLICK) { // zc.java:397-408
+          w.u8(XyOp.TYPE7_KBD); // 192
+          w.u8(kd);
+          w.u8(XiaoyaoCodec.freqByte(dev, k));
           w.u16(p[0]);
           w.u16(p[1]);
-          autoClick += 1; // :193
-        } else if (k.type === XyOp.TYPE_MUTIPOINT) { // acd.java:195-207
-          const op: number = k.upmouse !== 0 ? XyOp.POINT_UP_NONZERO : XyOp.POINT_UP_ZERO; // :197
+          autoClick += 1; // zc.java:398,407 this.g++（源码此处两处自增，只作 >0 判断）
+        } else if (k.type === XyOp.TYPE_MUTIPOINT) { // zc.java:409-425
+          const op: number = k.upmouse !== 0 ? XyOp.POINT_UP_NONZERO : XyOp.POINT_UP_ZERO;
           for (let j = 0; j < k.points.length; j++) {
             const pp: Array<number> = XiaoyaoCodec.devicePoint(k.points[j].x, k.points[j].y);
             w.u8(op);
@@ -1015,36 +1160,40 @@ export class XiaoyaoCodec {
             w.u16(pp[0]);
             w.u16(pp[1]);
           }
+        } else if (k.type === XyOp.TYPE_FIREKEY_CHANGE) { // zc.java:443-453
+          w.u8(241);
+          w.u8(kd);
+          w.u8(4);
+          w.u8(0);
+          w.u8(0);
+          w.u16(p[0]);
+          w.u16(p[1]);
+          w.u16(k.deltaTime1);
+          w.u16(k.deltaTime1 + k.deltaTime2);
+          w.u16(k.deltaTime1 + k.deltaTime2 + k.deltaTime3);
+          continue; // zc.java:453 跳过 zc.java:526 的 this.d.b()
+        } else if (k.type === XyOp.TYPE_MOBA_CANCEL) { // zc.java:454-470
+          if (cancelGate) {
+            w.u8(241);
+            w.u8(kd);
+            w.u8(6);
+            w.u8(0);
+            w.u8(0);
+            w.u16(p[0]);
+            w.u16(p[1]);
+          }
+          // 无论 c.d(h) 是否为真，break 都落到 zc.java:467-470 的公共尾
+          w.u8(K.KMC_LIFT_WIN);
+          w.u8(kd);
+          w.u8(K.KMC_SPACE);
         }
       }
-      records += 1; // acd.java:225 每个 key 恒定 +1
+      records += 1; // zc.java:526 this.d.b()
     }
     r.bytes = w.slice();
     r.count = records;
     r.autoClick = autoClick;
     return r;
-  }
-
-  /** type20 的 switchKey 尾巴（`acd.java:114-127`）：两种前缀写法 */
-  private static writeType20SwitchKey(w: XyByteWriter, k: XyKey, ver777: boolean): void {
-    const active: boolean = k.switchKey > 0 || k.switchKeyDevice >= 0;
-    if (!active || !ver777) {
-      return; // acd.java:116 条件
-    }
-    const dev: number = k.switchKeyDevice >= 0
-      ? k.switchKeyDevice : XiaoyaoCodec.keyToDevice(k.switchKey);
-    const mouseForm: boolean = k.switchKeyDevice >= 0
-      ? k.switchKeyMouseForm : XiaoyaoCodec.isMouseKey(k.switchKey);
-    if (mouseForm) { // acd.java:117-122
-      w.u8(K.KMC_QUESTION_MARK);
-      w.u8(1);
-      w.u8(dev);
-      w.u8(K.KMC_LIFT_WIN);
-    } else { // acd.java:123-126
-      w.u8(K.KMC_LIFT_WIN);
-      w.u8(dev);
-      w.u8(K.KMC_LIFT_WIN);
-    }
   }
 
   /** 半径写入值：已含设备单位则原样，否则走 transformRForDirection */
@@ -1055,6 +1204,19 @@ export class XiaoyaoCodec {
   /** 是否 K5/K6/K7（USB 新设备，deviceType 387/388/389；`HJDevice.isK5K6K7()`） */
   static isK5K6K7(dev: XyDeviceProfile): boolean {
     return dev.deviceType === 387 || dev.deviceType === 388 || dev.deviceType === 389;
+  }
+
+  /** `HJDevice.isK6K7()`（388/389） */
+  static isK6K7(dev: XyDeviceProfile): boolean {
+    return dev.deviceType === 388 || dev.deviceType === 389;
+  }
+
+  /**
+   * #101：`hjdevice/n.java:14-16 b(int)`：25/26/27/34..38（**不含 28/29**）。
+   * zc.java:534 决定 supportFireSwitch 全局尾的鼠标形态（`[129][1][key][132]`）。
+   */
+  static isSupportFireSwitchMouseKey(k: number): boolean {
+    return k === 25 || k === 26 || k === 27 || (k >= 34 && k <= 38);
   }
 
   /**
@@ -1087,7 +1249,21 @@ export class XiaoyaoCodec {
     return XiaoyaoCodec.freqToPeriod(k.freq);
   }
 
-  /** type23 的宏槽位：显式 `macroIndex` 优先，否则查源实现的 map */
+  /**
+   * #105：`KeyBean.getAttribute().getMacroIds()`（`KeyBean.java:647-664`）：
+   * `macroAttributes[]` 非空（`macroIds`）优先，否则退回旧的单数 `macroAttribute`（`macroId`）。
+   */
+  static effectiveMacroIds(k: XyKey): Array<number> {
+    if (k.macroIds.length > 0) {
+      return k.macroIds;
+    }
+    if (k.macroId > 0) {
+      return [k.macroId];
+    }
+    return [];
+  }
+
+  /** type23 的宏槽位（单宏/回显）：显式 `macroIndex` 优先，否则查源实现的 map */
   private static macroSlot(k: XyKey, map: Map<number, number>): number {
     if (k.macroIndex >= 0) {
       return k.macroIndex;
@@ -1097,10 +1273,38 @@ export class XiaoyaoCodec {
   }
 
   /**
-   * 宏槽位表（`acv.java:257-269`）：遍历 keys，`type==23` 且宏有效（`macroValid`）者依次编号。
+   * #105：本键要写的全部宏槽位（按 `getMacroIds()` 顺序）。
+   * - `macroIndexes`（解码回显的多槽位）非空 → 直接原样写；
+   * - 旧的显式 `macroIndex>=0`（#96 回显兼容）→ 单槽；
+   * - 否则按 `effectiveMacroIds(k)` 逐个查 `macroMap`，未收录的 id 不写。
+   */
+  private static macroSlots(k: XyKey, map: Map<number, number>): Array<number> {
+    const out: Array<number> = [];
+    if (k.macroIndexes.length > 0) {
+      for (let i = 0; i < k.macroIndexes.length; i++) {
+        out.push(k.macroIndexes[i]);
+      }
+      return out;
+    }
+    if (k.macroIndex >= 0) {
+      out.push(k.macroIndex);
+      return out;
+    }
+    const ids: Array<number> = XiaoyaoCodec.effectiveMacroIds(k);
+    for (let i = 0; i < ids.length; i++) {
+      const v: number | undefined = map.get(ids[i]);
+      if (v !== undefined) {
+        out.push(v);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 宏槽位表（`zo.java:257-269`）：遍历 keys，`type==23` 且宏有效（`macroValid`）者依次编号。
    * 复刻细节（逐条对应 Java）：
    * - `acd.a` 是 `HashMap<Integer,Integer>`：`put(macroId, arrayList2.size())` **先于** 5 槽上限判断
-   *   （`acv.java:260-263`），所以第 6 个及以后的有效宏槽位号停在 5（仍在 map 里 → `acd` 会写
+   *   （`zo.java:260-263`），所以第 6 个及以后的有效宏槽位号停在 5（仍在 map 里 → `acd` 会写
    *   `[136][key][5]`），只是不会再有 `abx` 宏数据；本实现同样「先 put 后判上限」。
    * - 同一 `macroId` 出现多次：后一次 `put` 覆盖前一次，所有同 id 的 type23 都写最后那个槽位号。
    * - `acd.a` 在 Java 里是**静态 map**，`acv` 每次写包只 `put` 不清空：若上一次写包有某 macroId、
@@ -1109,7 +1313,7 @@ export class XiaoyaoCodec {
    *   每次都从当前 keys 重算 → 等价于「全新进程/无残留」的 Java 行为，不会写出指向不存在宏的残留槽位；
    *   这是有意为之的差异（状态更干净），已在汇报中说明。
    * - 本仓无宏库（`macro/macro_touch.d` 未接入），`macroValid` 默认 false → 无宏的 type23 不占槽、
-   *   不写 `[136][key][idx]`，但记录数仍按 `acd.java:225` 恒 +1。
+   *   不写 `[136][key][idx]`，但记录数仍按 `zc.java:225` 恒 +1。
    */
   private static macroIndexMap(keys: Array<XyKey>,
     slotLimit: number = XiaoyaoCodec.MACRO_SLOT_MAX): Map<number, number> {
@@ -1118,9 +1322,13 @@ export class XiaoyaoCodec {
     for (let i = 0; i < keys.length; i++) {
       const k: XyKey = keys[i];
       if (k.type === XyOp.TYPE_MACRO_UTMAN && k.macroValid) {
-        map.set(k.macroId, order.length); // acv.java:260 put(macroId, arrayList2.size())，先 put 后判上限
-        if (order.length < slotLimit) {
-          order.push(k.macroId); // acv.java:262
+        // #105：zo.java:263-281 遍历每个键的 getMacroIds() 全部 id（先 put 后判上限）
+        const ids: Array<number> = XiaoyaoCodec.effectiveMacroIds(k);
+        for (let j = 0; j < ids.length; j++) {
+          map.set(ids[j], order.length);
+          if (order.length < slotLimit) {
+            order.push(ids[j]);
+          }
         }
       }
     }
@@ -1204,7 +1412,7 @@ export class XiaoyaoCodec {
   }
 
   /** `DeviceVersionBean.compareTo`（`DeviceVersionBean.java:67-75`） */
-  private static compareVersion(dev: XyDeviceProfile, v0: number, v1: number, vGit: number): number {
+  static compareVersion(dev: XyDeviceProfile, v0: number, v1: number, vGit: number): number {
     if (dev.versionMajor === v0) {
       if (dev.versionMinor === v1) {
         return dev.versionGit - vGit;
@@ -1222,7 +1430,7 @@ export class XiaoyaoCodec {
    *
    * 歧义消解（源实现是「一份模型 → 一条流」，反解天然不唯一，这里以**包头记录数**为准）：
    *  1) `[81 01 b 02 …]` 点记录无法区分 type10（2 条记录、计 1）/ type17（1 条、计 1）/ type8（N 条、计 1），
-   *     也无法区分 type1（鼠标键分支，`upmouse != 0` 时也写 2，`acd.java:77`）。
+   *     也无法区分 type1（鼠标键分支，`upmouse != 0` 时也写 2，`zc.java:77`）。
    *     先按「一记录 = 一个 type17」拆到最细（此时记录数 = 记录条数），再按记录数差额把相邻同键同形态的
    *     点记录合并（键盘分支 2 条且 upmouse==0 → type10；其余 → type8）。合并后计数与包头一致，
    *     故 `encode(decode(bytes))` 逐字节相等。
@@ -1238,7 +1446,7 @@ export class XiaoyaoCodec {
    * ⚠ 字节层面无法还原的三种情况（`encode(decode(x))` 不可能与 `x` 相等，属格式固有限制）：
    *  a) **不产生任何字节的按键**：记录数会 +1 但流里没有指令，例如 type 23 配鼠标键 code、
    *     type 20 配键盘键 code、type 8 但 `points` 为空、type 5/6/9/11/12/14/15/16/18/19/21/22 等
-   *     （`acd.java:128-154` 的鼠标键分支只处理 1/10/17/20/7/8；键盘分支只处理 1/3/10/13/17/23/7/8）。
+   *     （`zc.java:128-154` 的鼠标键分支只处理 1/10/17/20/7/8；键盘分支只处理 1/3/10/13/17/23/7/8）。
    *  b) **设备档位**（型号/固件版本/策略码）不在字节里：调用方应在 `decode` 后用真实连接设备回填
    *     `cfg.device`，否则重复点击尾、switchKey 前缀、USB 尾可能重现差异。
    *  c) **哨兵/越界值**：如 `freq>10`、`mobaController` 非 0/1、`moveSpeed=0`（源实现按 32 写）等，
@@ -1265,8 +1473,17 @@ export class XiaoyaoCodec {
     return h;
   }
 
-  static decode(bytes: Uint8Array): XyConfig {
+  /**
+   * #117（I1）：`decode` 可带设备档（可选）。方向盘的 K5/K6/K7 静步尾会多一个 82（yz.java:38-40），
+   * 仅凭字节无法唯一反解（与 motion 首字节同值）；调用方可传入设备 profile。
+   * 未传时用包头版本字节兜底：`bytes[2] === 4` 只可能来自 K5/K6/K7 的新版头（`headerVersion`），
+   * 据此按 K5K6K7 消费额外 82。`cfg.device` 仍默认原值（调用方按既有方式回填真实 profile）。
+   */
+  static decode(bytes: Uint8Array, device?: XyDeviceProfile): XyConfig {
     const cfg: XyConfig = new XyConfig();
+    if (device !== undefined) {
+      cfg.device = device;
+    }
     if (bytes.length < XiaoyaoCodec.FIXED_LEN) {
       cfg.decodeError = `长度不足：${bytes.length} < ${XiaoyaoCodec.FIXED_LEN}`;
       return cfg;
@@ -1284,8 +1501,11 @@ export class XiaoyaoCodec {
     const rd: XyReader = new XyReader(bytes, XiaoyaoCodec.FIXED_LEN,
       XiaoyaoCodec.FIXED_LEN + cfg.streamLength);
 
+    // #117/I1：K5K6K7 的静步尾多一个 82（yz.java:38-40）。优先用调用方传入 device；
+    // 否则用包头版本字节 4（headerVersion 只在 K5/K6/K7 新固件产生）兜底。
+    const k5WalkExtra: boolean = XiaoyaoCodec.isK5K6K7(cfg.device) || bytes[2] === 4;
     const nonKeyCount: number = XiaoyaoCodec.decodeMouse(rd, cfg) +
-      XiaoyaoCodec.decodeDirection(rd, cfg) + XiaoyaoCodec.decodeMotions(rd, cfg);
+      XiaoyaoCodec.decodeDirection(rd, cfg, k5WalkExtra) + XiaoyaoCodec.decodeMotions(rd, cfg);
     const atoms: Array<XyAtom> = XiaoyaoCodec.decodeKeys(rd, cfg);
     // 记录数还含鼠标(2)/方向盘(2~3)/摇杆(1~2 每个)，按键段自身的额度要扣掉它们
     let keyTarget: number = cfg.recordCount - nonKeyCount;
@@ -1293,6 +1513,7 @@ export class XiaoyaoCodec {
       keyTarget = 0;
     }
     XiaoyaoCodec.reconcile(atoms, keyTarget);
+    XiaoyaoCodec.reconcileMacros(atoms, keyTarget);
     for (let i = 0; i < atoms.length; i++) {
       cfg.keys.push(XiaoyaoCodec.atomToKey(atoms[i]));
     }
@@ -1302,7 +1523,7 @@ export class XiaoyaoCodec {
     return cfg;
   }
 
-  /** `[81 00 01 X Y speed]` 整段（`acf.java`）；返回记录数贡献 */
+  /** `[81 00 01 X Y speed]` 整段（`ze.java`）；返回记录数贡献 */
   private static decodeMouse(rd: XyReader, cfg: XyConfig): number {
     if (rd.peek(0) !== K.KMC_QUESTION_MARK || rd.peek(1) !== 0) {
       return 0;
@@ -1323,11 +1544,11 @@ export class XiaoyaoCodec {
       rd.peek(2) === 3 && rd.peek(3) === K.KMC_QUESTION_MARK) {
       rd.skip(4);
     }
-    return 2; // acf.java:27,32
+    return 2; // ze.java:27,32
   }
 
-  /** `[83 up right down left 02 X Y R]` + 可选静步尾（`aca.java`）；返回记录数贡献 */
-  private static decodeDirection(rd: XyReader, cfg: XyConfig): number {
+  /** `[83 up right down left 02 X Y R]` + 可选静步尾（`yz.java`）；返回记录数贡献 */
+  private static decodeDirection(rd: XyReader, cfg: XyConfig, k5WalkExtra: boolean = false): number {
     if (rd.peek(0) !== K.KMC_LEFT_CTRL) {
       return 0;
     }
@@ -1354,12 +1575,15 @@ export class XiaoyaoCodec {
       d.walkKey = XiaoyaoCodec.keyFromDevice(rd.u8());
       rd.skip(1);
       d.walkOn = 1;
+      if (k5WalkExtra) {
+        rd.skip(1); // #117/I1：yz.java:38-40 K5/K6/K7 的额外 KMC_RIGHT_SHIFT(82)
+      }
     }
     cfg.direction = d;
-    return d.walkOn === 1 ? 3 : 2; // aca.java:31,36,39
+    return d.walkOn === 1 ? 3 : 2; // yz.java:31,36,39
   }
 
-  /** `[82|86 X Y R]` + 可选锁跑尾（`ace.java`）；返回记录数贡献 */
+  /** `[82|86 X Y R]` + 可选锁跑尾（`zd.java`）；返回记录数贡献 */
   private static decodeMotions(rd: XyReader, cfg: XyConfig): number {
     let count: number = 0;
     while (rd.peek(0) === K.KMC_RIGHT_SHIFT || rd.peek(0) === K.KMC_SPACE) {
@@ -1377,7 +1601,7 @@ export class XiaoyaoCodec {
         rd.skip(1);
         m.lockRun = XiaoyaoCodec.keyFromDevice(rd.u8());
         rd.skip(1);
-        count += 2; // ace.java:31,36
+        count += 2; // zd.java:31,36
       } else {
         count += 1;
       }
@@ -1386,12 +1610,12 @@ export class XiaoyaoCodec {
     return count;
   }
 
-  /** 按键段 + 两个尾巴（`acd.java`、`abw.java:87-98`） */
+  /** 按键段 + 两个尾巴（`zc.java`、`yv.java:87-98`） */
   private static decodeKeys(rd: XyReader, cfg: XyConfig): Array<XyAtom> {
     const atoms: Array<XyAtom> = [];
     while (rd.remaining() > 0) {
       const op: number = rd.peek(0);
-      if (op === XyOp.USB_TAIL) { // abw.java:95-98
+      if (op === XyOp.USB_TAIL) { // yv.java:95-98
         rd.skip(1);
         if (rd.remaining() > 0) {
           rd.skip(1);
@@ -1399,25 +1623,70 @@ export class XiaoyaoCodec {
         cfg.device.deviceType = (cfg.device.deviceType & 0xFF) | XiaoyaoCodec.USB_DEVICE_BIT;
         continue;
       }
-      if (op === K.KMC_LIFT_WIN) { // 132：重复点击尾 / type20 的 switchKey（键盘形态）/ 未知
-        if (rd.peek(2) === K.KMC_LEFT_ALT) { // abw.java:89-91
+      if (op === K.KMC_LIFT_WIN) { // 132：全局尾 / 重复点击尾（键盘形态）/ type24 / type27 公共尾
+        const third: number = rd.peek(2);
+        if (third === K.KMC_LEFT_ALT) { // 重复点击尾（键盘形态）[132][dev][133]（yv.java:150-151）
           rd.skip(1);
           const devByte: number = rd.u8();
           rd.skip(1);
-          const code: number = XiaoyaoCodec.keyFromDevice(devByte);
-          cfg.repeatSwitch = code === XiaoyaoCodec.REPEAT_SWITCH_DEFAULT ? 0 : code;
-          cfg.repeatSwitchDevice = devByte; // k.a() 可能为 0，原样保留才能往返
+          const rsCode: number = XiaoyaoCodec.keyFromDevice(devByte);
+          // 设备字节反查不到内部键码（如 keyToDevice(10/13)=0 → 流尾 84 00 85）时，
+          // 新基准要求 repeatClickSwitch>0 才写尾；取一个 keyToDevice=0 的非鼠标内部码 10 占位，
+          // 配合 repeatSwitchDevice 原样写回，字节不变（具体原键不可从流中恢复）。
+          cfg.repeatSwitch = rsCode > 0 ? rsCode : 10;
+          cfg.repeatSwitchDevice = devByte;
+          cfg.repeatSwitchMouseForm = false;
           continue;
         }
-        if (rd.peek(2) === K.KMC_LIFT_WIN) { // acd.java:123-126
+        if (third === K.KMC_LIFT_WIN) { // #101：全局 supportFireSwitch 尾（键盘形态）[132][key][132]
           rd.skip(1);
           const devByte: number = rd.u8();
           rd.skip(1);
-          XiaoyaoCodec.attachSwitchKey(atoms, XiaoyaoCodec.keyFromDevice(devByte), devByte, false);
+          cfg.supportFireSwitch = XiaoyaoCodec.keyFromDevice(devByte);
+          continue;
+        }
+        if (third === K.KMC_SPACE) { // #103：type24 键盘分支 [132][kd][134]
+          rd.skip(1);
+          const a: XyAtom = new XyAtom();
+          a.type = XyOp.TYPE_MACRO_STOP;
+          a.keyCode = XiaoyaoCodec.keyFromDevice(rd.u8());
+          rd.skip(1);
+          atoms.push(a);
           continue;
         }
         cfg.unknownOps.push(op);
         rd.skip(1);
+        continue;
+      }
+      if (op === XyOp.RECORD_241) { // #103：type26/type27 键盘分支 [241][kd][4|6][0][0]…
+        rd.skip(1);
+        const a: XyAtom = new XyAtom();
+        a.keyCode = XiaoyaoCodec.keyFromDevice(rd.u8());
+        const sub: number = rd.u8();
+        rd.skip(2); // 常量 0,0
+        XiaoyaoCodec.pushPoint(a, rd);
+        if (sub === 4) { // type26
+          a.type = XyOp.TYPE_FIREKEY_CHANGE;
+          const v1: number = rd.u16();
+          const v2: number = rd.u16();
+          const v3: number = rd.u16();
+          a.deltaTime1 = v1;
+          a.deltaTime2 = v2 - v1;
+          a.deltaTime3 = v3 - v2;
+          atoms.push(a);
+          continue;
+        }
+        if (sub === 6) { // type27
+          a.type = XyOp.TYPE_MOBA_CANCEL;
+          // zc.java:454-470：type27 键盘分支在 241 载荷后还紧跟公共尾 [132][kd][134]
+          if (rd.peek(0) === K.KMC_LIFT_WIN && rd.peek(2) === K.KMC_SPACE) {
+            rd.skip(3);
+          }
+          atoms.push(a);
+          continue;
+        }
+        cfg.unknownOps.push(XyOp.RECORD_241);
+        atoms.push(a);
         continue;
       }
       if (op === K.KMC_QUESTION_MARK) { // 129 记录族
@@ -1425,7 +1694,7 @@ export class XiaoyaoCodec {
         continue;
       }
       if (op === XyOp.KEY_DOWN_NO_UP || op === K.KMC_PRINT_SCREEN || op === K.KMC_NUM_9) {
-        // type1 键盘分支（acd.java:158-162）
+        // type1 键盘分支（zc.java:158-162）
         const flag: number = rd.u8();
         const a: XyAtom = new XyAtom();
         a.type = XyOp.TYPE_NORMAL;
@@ -1435,7 +1704,7 @@ export class XiaoyaoCodec {
         atoms.push(a);
         continue;
       }
-      if (op === K.KMC_RIGHT_ALT) { // type3（acd.java:214-223）
+      if (op === K.KMC_RIGHT_ALT) { // type3（zc.java:214-223）
         rd.skip(1);
         const a: XyAtom = new XyAtom();
         a.type = XyOp.TYPE_MOBA_NORMAL;
@@ -1445,11 +1714,11 @@ export class XiaoyaoCodec {
         XiaoyaoCodec.pushPoint(a, rd);
         a.rDevice = rd.u16();
         a.hasRDevice = true;
-        a.count = 2; // acd.java:222 额外计数
+        // #102：新基准 zc.java 统一末尾 +1（无额外计数），atom.count 默认 1 即可
         atoms.push(a);
         continue;
       }
-      if (op === K.KMC_LEFT_ALT) { // type13（acd.java:174-179）
+      if (op === K.KMC_LEFT_ALT) { // type13（zc.java:174-179）
         rd.skip(1);
         const a: XyAtom = new XyAtom();
         a.type = XyOp.TYPE_KEEP_MOUSE;
@@ -1471,7 +1740,7 @@ export class XiaoyaoCodec {
         atoms.push(a);
         continue;
       }
-      if (op === XyOp.TYPE7_KBD) { // type7 键盘分支（acd.java:187-194）
+      if (op === XyOp.TYPE7_KBD) { // type7 键盘分支（zc.java:187-194）
         rd.skip(1);
         const a: XyAtom = new XyAtom();
         a.type = XyOp.TYPE_AUTO_CLICK;
@@ -1481,18 +1750,28 @@ export class XiaoyaoCodec {
         atoms.push(a);
         continue;
       }
-      if (op === K.KMC_RIGHT_WIN) { // type23（acd.java:209-213）
+      if (op === K.KMC_RIGHT_WIN) { // type23（zc.java:197-208 / 428-438，多宏引用）
         rd.skip(1);
+        const devCode: number = rd.u8();
+        const idx: number = rd.u8();
+        const mouseKind: boolean = devCode === 3 || XiaoyaoCodec.macroMouseKeyFromDeviceCode(devCode) !== 0;
+        let kc: number = XiaoyaoCodec.keyFromDevice(devCode);
+        if (mouseKind) {
+          kc = XiaoyaoCodec.macroMouseKeyFromDeviceCode(devCode);
+          if (kc === 0) {
+            kc = 27; // 专用码 0 时 a2 走普通鼠标表：27 → 3
+          }
+        }
         const a: XyAtom = new XyAtom();
         a.type = XyOp.TYPE_MACRO_UTMAN;
-        const devCode: number = rd.u8();
-        let kc: number = XiaoyaoCodec.keyFromDevice(devCode);
-        if (kc === 0) {
-          // #96：USB ≥8.11 的鼠标键 type23 写的是专用设备码 242–249（无 keyToDevice 反表）→ 反查回原键码
-          kc = XiaoyaoCodec.macroMouseKeyFromDeviceCode(devCode);
-        }
+        a.fromMouseBranch = mouseKind;
         a.keyCode = kc;
-        a.macroIndex = rd.u8();
+        a.macroIndexes.push(idx);
+        a.macroIndex = idx; // 旧单槽位回显保留
+        // 键盘分支净记录数 = refs-1（每条 d.b() 后 d.c() 再 continue）；单引用暂记 0，
+        // 多个相邻同键引用是否合并由 reconcileMacros 按包头记录数决定。
+        // 鼠标键分支净 = refs（d.c() 后末尾 d.b()），每条 1。
+        a.count = mouseKind ? 1 : 0;
         atoms.push(a);
         continue;
       }
@@ -1503,12 +1782,40 @@ export class XiaoyaoCodec {
     return atoms;
   }
 
-  /** 记录族 0x81：`00`=鼠标移动 / `01`=按键记录（`acd.java` 鼠标键分支） */
+  /** 记录族 0x81：`00`=鼠标移动 / `01`=按键记录 / `02`=type26/27（`zc.java` 鼠标键分支） */
   private static decodeRecordFamily(rd: XyReader, atoms: Array<XyAtom>, cfg: XyConfig): void {
     const flag: number = rd.peek(1);
     if (flag === 0) { // 鼠标移动记录（只可能出现在段首，此处视为未知）
       cfg.unknownOps.push(K.KMC_QUESTION_MARK);
       rd.skip(1);
+      return;
+    }
+    if (flag === 2) { // #103：type26/27 鼠标键 [129][2][b][4|6][0][0] + 点 …
+      rd.skip(2);
+      const b: number = rd.u8();
+      const sub: number = rd.u8();
+      rd.skip(2); // 常量 0,0
+      const a: XyAtom = new XyAtom();
+      a.fromMouseBranch = true;
+      a.keyCode = XiaoyaoCodec.mouseButtonKey(b);
+      XiaoyaoCodec.pushPoint(a, rd);
+      if (sub === 4) {
+        a.type = XyOp.TYPE_FIREKEY_CHANGE;
+        const v1: number = rd.u16();
+        const v2: number = rd.u16();
+        const v3: number = rd.u16();
+        a.deltaTime1 = v1;
+        a.deltaTime2 = v2 - v1;
+        a.deltaTime3 = v3 - v2;
+        atoms.push(a);
+        return;
+      }
+      if (sub === 6) {
+        a.type = XyOp.TYPE_MOBA_CANCEL;
+        atoms.push(a);
+        return;
+      }
+      cfg.unknownOps.push(K.KMC_QUESTION_MARK);
       return;
     }
     if (flag !== 1) {
@@ -1517,11 +1824,33 @@ export class XiaoyaoCodec {
       return;
     }
     const mode: number = rd.peek(3);
-    if (mode === K.KMC_LIFT_WIN) { // type20 的 switchKey 前缀（switchKey 为鼠标键）：[81 01 k 84]
-      rd.skip(2); // 129、1
-      const devByte: number = rd.u8(); // 这里写的是 keyToDevice 结果
-      rd.skip(1); // 结尾的 132
-      XiaoyaoCodec.attachSwitchKey(atoms, XiaoyaoCodec.keyFromDevice(devByte), devByte, true);
+    if (mode === K.KMC_LIFT_WIN) {
+      // #101：新基准不再写 per-key switchKey 鼠标前缀；[129][1][key][132] 是全局 supportFireSwitch 尾
+      rd.skip(2);
+      const devByte: number = rd.u8();
+      rd.skip(1);
+      cfg.supportFireSwitch = XiaoyaoCodec.keyFromDevice(devByte);
+      return;
+    }
+    if (mode === K.KMC_LEFT_ALT) {
+      // #100：鼠标形态重复点击尾 [129][1][d][133]（yv.a(aajVar,int) 的 d>0 分支）
+      rd.skip(2);
+      const devByte: number = rd.u8();
+      rd.skip(1);
+      cfg.repeatSwitch = XiaoyaoCodec.mouseButtonKey(devByte);
+      cfg.repeatSwitchDevice = devByte;
+      cfg.repeatSwitchMouseForm = true;
+      return;
+    }
+    if (mode === K.KMC_SPACE) { // #103：type24 鼠标键 [129][1][b][134]
+      rd.skip(2);
+      const b: number = rd.u8();
+      rd.skip(1);
+      const a: XyAtom = new XyAtom();
+      a.type = XyOp.TYPE_MACRO_STOP;
+      a.fromMouseBranch = true;
+      a.keyCode = XiaoyaoCodec.mouseButtonKey(b);
+      atoms.push(a);
       return;
     }
     rd.skip(2);
@@ -1612,6 +1941,39 @@ export class XiaoyaoCodec {
     }
   }
 
+  /**
+   * #105 键盘 type23 多引用合并：源实现的记录数 net = refs-1 / 键，单条 [136] 引用单独看是 0 条。
+   * 解码先把每条引用当一个 atom（count=0）；若包头记录数大于当前合计，就把相邻同键的
+   * 键盘 type23 atom 合并（每合并一次合计 +1），直到对齐或无可合并。
+   */
+  private static reconcileMacros(atoms: Array<XyAtom>, target: number): void {
+    let total: number = 0;
+    for (let i = 0; i < atoms.length; i++) {
+      total += atoms[i].count;
+    }
+    let guard: number = 0;
+    while (total < target && guard < 4096) {
+      guard++;
+      let merged: boolean = false;
+      for (let i = 0; i + 1 < atoms.length; i++) {
+        const a: XyAtom = atoms[i];
+        const b: XyAtom = atoms[i + 1];
+        if (a.type === XyOp.TYPE_MACRO_UTMAN && b.type === XyOp.TYPE_MACRO_UTMAN &&
+          !a.fromMouseBranch && !b.fromMouseBranch && a.keyCode === b.keyCode) {
+          a.macroIndexes.push(b.macroIndexes[0]);
+          a.count = a.macroIndexes.length - 1;
+          atoms.splice(i + 1, 1);
+          total += 1;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) {
+        break;
+      }
+    }
+  }
+
   /** 按包头记录数（已扣掉鼠标/方向盘/摇杆）合并点记录（见 `decode` 文档的歧义消解 1） */
   private static reconcile(atoms: Array<XyAtom>, target: number): void {
     let total: number = 0;
@@ -1668,6 +2030,10 @@ export class XiaoyaoCodec {
     k.hasRDevice = a.hasRDevice;
     k.rDevice = a.rDevice;
     k.macroIndex = a.macroIndex;
+    k.macroIndexes = a.macroIndexes;
+    k.deltaTime1 = a.deltaTime1;
+    k.deltaTime2 = a.deltaTime2;
+    k.deltaTime3 = a.deltaTime3;
     k.switchKey = a.switchKey;
     k.switchKeyDevice = a.switchKeyDevice;
     k.switchKeyMouseForm = a.switchKeyMouseForm;

@@ -117,9 +117,17 @@ export function cfgItemsByKind(kind: number): Array<CfgItem> {
   return CFG_ITEMS_KEY.slice();
 }
 
-/** 当前 type → 选中项索引（映射关系取 acj.c(int)；方向盘固定 0） */
+/**
+ * 当前 type → 选中项索引（映射关系取 acj.c(int)；方向盘固定 0）。
+ * #120：未映射的 type（如 3=MOBA模式、20=辅助射击、24/26/27 等本面板尚未实现属性页的类型）
+ * 必须返回 -1，不能落到 0（「普通点击」）——落到 0 会让面板把它显示成普通点击并高亮，
+ * 用户点这个被误标高亮的项时 onCfgItem 会把 type 静默改成 1，丢失原语义（辅助射击/MOBA 等）。
+ */
 export function cfgSelIndexByKind(kind: number, type: number): number {
   if (kind === CfgKind.DIRECTION) {
+    return 0;
+  }
+  if (type === XyOp.TYPE_NORMAL) {
     return 0;
   }
   if (type === 17) {
@@ -140,7 +148,7 @@ export function cfgSelIndexByKind(kind: number, type: number): number {
   if (type === 23) {
     return 6;
   }
-  return 0;
+  return -1;
 }
 
 /**

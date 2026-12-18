@@ -6,7 +6,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { ConnSnapshot, InputRow } from '../ble/HjSession';
 import { YouyanSnapshot } from '../ble/YouyanSession';
-import { ActiveDeviceSnapshot, DeviceHub, DeviceListener, LinkKind } from '../common/DeviceHub';
+import { ActiveDeviceSnapshot, DeviceHub, DeviceListener } from '../common/DeviceHub';
 import { HjDeviceFamily } from '../common/DeviceCapability';
 import { AppLog } from '../common/AppLog';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
@@ -16,6 +16,7 @@ import { SectionCard, KeyCap, StatusChip, EmptyTip, AxisItem } from '../view/Wid
 import { PageContainer } from '../view/PageContainer';
 import { compactDeviceName, deviceModelImage, rssiImage, rssiLabel, familyLabel } from '../view/DeviceArt';
 import { showToast } from '../view/Toast';
+import { AppConst } from '../common/AppConst';
 
 /** 键位定义 */
 class KeyDef {
@@ -158,9 +159,16 @@ export struct InputPage {
     this.rows = recent.slice(-200).reverse();
     this.eventCount = recent.length;
     this.listener.onState = (s: ActiveDeviceSnapshot): void => {
-      this.hubSnap = s;
-      this.snap = s.ble;
-      this.youyan = s.usb;
+      // #116：只有引用变化才写 @State（避免状态广播整页重算）；输入帧已不再触发 emitState
+      if (s !== this.hubSnap) {
+        this.hubSnap = s;
+      }
+      if (s.ble !== this.snap) {
+        this.snap = s.ble;
+      }
+      if (s.usb !== this.youyan) {
+        this.youyan = s.usb;
+      }
       this.applyDeveloperMode(s.ble);
     };
     this.listener.onEvent = (ev: HjInputEvent): void => {
@@ -173,6 +181,10 @@ export struct InputPage {
     };
     this.hub.addListener(this.listener);
     this.applyDeveloperMode(this.hubSnap.ble);
+    // #129①：无设备时也能用演示数据验证解析链路 → 默认展开事件卡（演示按钮在其中）
+    if (!this.hubSnap.connected) {
+      this.eventOpen = true;
+    }
     // 设备测试要切配置模式：BLE → connectType=1；USB → ReportMode(1)。
     // #74：先注册监听再 await 返回值，避免等待回调期间漏收事件；失败给出可见提示而不打成功日志。
     if (this.hubSnap.connected) {
@@ -182,7 +194,7 @@ export struct InputPage {
       } else {
         this.configHint = '切换失败：设备可能仍在普通模式，按键可能收不到；请回首页重新连接后重试';
         AppLog.warn('xy', '进入设备测试：设备切换为配置模式失败');
-        showToast(this.getUIContext(), this.configHint);
+        showToast(this.getUIContext(), this.configHint, AppConst.TOAST_DEFAULT_MS);
       }
     }
   }
@@ -208,7 +220,7 @@ export struct InputPage {
       } else {
         AppLog.warn('xy', '退出设备测试：设备恢复普通模式失败');
         try {
-          showToast(this.getUIContext(), '恢复普通模式失败：请回首页重新连接设备，避免游戏里键鼠无响应');
+          showToast(this.getUIContext(), '恢复普通模式失败：请回首页重新连接设备，避免游戏里键鼠无响应', AppConst.TOAST_DEFAULT_MS);
         } catch (e) {
           AppLog.warn('ui', '退出设备测试：HID 恢复失败提示无法显示', e);
         }
@@ -529,7 +541,7 @@ export struct InputPage {
 
       Column({ space: 3 }) {
         Text(this.activeName().length > 0 ? compactDeviceName(this.activeName()) : '未连接设备')
-          .fontSize(16)
+          .fontSize($r('app.float.font_card_title'))
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
           .maxLines(1)
@@ -603,7 +615,7 @@ export struct InputPage {
 
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
-            .fontSize(16)
+            .fontSize($r('app.float.font_card_title'))
             .fontColor([$r('app.color.text_tertiary')])
           Text('左右滑动看完整键盘。按键不亮，说明键盘处于「普通蓝牙键盘」模式，收不到按键数据。')
             .fontSize($r('app.float.font_caption'))
@@ -635,7 +647,7 @@ export struct InputPage {
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(this.pressed, (code: number) => {
               Text(HjKeyCode.nameOf(code))
-                .fontSize(14)
+                .fontSize($r('app.float.font_body'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.text_on_brand'))
                 .padding({ left: 12, right: 12, top: 9, bottom: 9 })
@@ -735,9 +747,12 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 this.mouseTrail = [];
                 this.mouseCursor = new TrailPt(++this.trailSeq, 0, 0);
@@ -805,9 +820,12 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 this.joyLeftTrail = [];
                 this.joyLeftCursor = new TrailPt(++this.trailSeq, 0, 0);
@@ -877,9 +895,12 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 this.joyRightTrail = [];
                 this.joyRightCursor = new TrailPt(++this.trailSeq, 0, 0);
@@ -946,9 +967,12 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_chip'))
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 this.padTrail = [];
                 this.padTrailAt = 0;
@@ -1020,7 +1044,10 @@ export struct InputPage {
             .fontSize($r('app.float.font_body'))
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+            .focusable(true)
+            .tabIndex(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .accessibilityText(this.eventOpen ? '收起操作记录与原始帧' : '展开操作记录与原始帧')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick(() => {
@@ -1041,7 +1068,10 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .accessibilityText(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
@@ -1052,7 +1082,10 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .accessibilityText('复制事件流到剪贴板')
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
@@ -1062,13 +1095,22 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 const n: number = this.hub.runDemo();
                 if (n < 0) {
-                  showToast(this.getUIContext(), '演示数据仅用于蓝牙键盘；当前是 USB 设备');
+                  showToast(this.getUIContext(), '演示数据回放失败：没有可用的演示帧', AppConst.TOAST_DEFAULT_MS);
+                } else if (this.hubSnap.isUsb()) {
+                  showToast(this.getUIContext(), `已回放 ${n} 个蓝牙键盘演示帧（仅演示解析，不会发送到 USB 设备）`,
+                    AppConst.TOAST_DEFAULT_MS);
+                } else if (!this.hubSnap.connected) {
+                  showToast(this.getUIContext(), `已回放 ${n} 个演示帧（未连接设备，仅演示解析链路）`,
+                    AppConst.TOAST_DEFAULT_MS);
                 } else {
-                  showToast(this.getUIContext(), `已回放 ${n} 个演示帧（无需硬件）`);
+                  showToast(this.getUIContext(), `已回放 ${n} 个演示帧（无需硬件）`, AppConst.TOAST_DEFAULT_MS);
                 }
               })
               .accessibilityText('回放演示数据')
@@ -1077,7 +1119,10 @@ export struct InputPage {
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .padding({ left: 8, right: 8 })
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .accessibilityText('清空事件流')
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => {
@@ -1111,7 +1156,7 @@ export struct InputPage {
                   .width('100%')
                   .padding({ top: 3, bottom: 3 })
                 }
-              }, (row: InputRow, idx: number) => `${idx}-${row.ts}-${row.text}`)
+              }, (row: InputRow) => row.id > 0 ? `${row.id}` : `${row.ts}-${row.text}`)
             }
             .height(260)
             .scrollBar(BarState.Auto)
@@ -1163,10 +1208,11 @@ export struct InputPage {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, lines.join('\n'));
       await pasteboard.getSystemPasteboard().setData(data);
-      showToast(this.getUIContext(), '已复制到剪贴板');
+      showToast(this.getUIContext(), '已复制到剪贴板', AppConst.TOAST_DEFAULT_MS);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      showToast(this.getUIContext(), `复制失败：${err.code}`);
+      AppLog.warn('ui', '复制事件流到剪贴板失败', e);
+      showToast(this.getUIContext(), `复制失败：${err.code}`, AppConst.TOAST_DEFAULT_MS);
     }
   }
 

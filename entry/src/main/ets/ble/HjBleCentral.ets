@@ -371,6 +371,7 @@ export class HjBleCentral {
     } catch (e) {
       // 注册成功但启动失败：成对撤销监听
       this.offScanListener();
+      AppLog.warn('ble', '启动 BLE 扫描失败', e);
       this.emitError(HjBleCentral.describeBleError(e as Object, '扫描'));
       return false;
     }
@@ -412,7 +413,8 @@ export class HjBleCentral {
       try {
         ble.stopBLEScan();
       } catch (e) {
-        // 停止失败不阻塞
+        // 停止失败不阻塞（清理阶段非致命；按 #140 仍保留错误对象便于定位）
+        AppLog.warn('ble', '停止 BLE 扫描失败（清理阶段，忽略）', e);
       }
     }
     this.offScanListener();
@@ -429,7 +431,8 @@ export class HjBleCentral {
       try {
         ble.off('BLEDeviceFind', this.scanCb);
       } catch (e) {
-        // 已注销则忽略
+        // 已注销则忽略（清理阶段非致命；按 #140 仍保留错误对象便于定位）
+        AppLog.warn('ble', '注销扫描监听失败（清理阶段，忽略）', e);
       }
       this.scanCb = undefined;
     }
@@ -634,6 +637,7 @@ export class HjBleCentral {
             '若系统提示配对失效（GATT 19），请在 系统设置 → 蓝牙 中忽略该键盘后重新连接');
       }, HjBleCentral.CONNECT_TIMEOUT_MS);
     } catch (e) {
+      AppLog.warn('ble', '发起 GATT 连接失败', e);
       this.failConnect(HjBleCentral.describeBleError(e as Object, '连接'));
     }
   }
@@ -684,18 +688,21 @@ export class HjBleCentral {
           gatt.off('BLECharacteristicChange', this.charChangeCb);
         }
       } catch (e) {
-        // 忽略注销异常
+        // 忽略注销异常（清理阶段非致命）
+        AppLog.warn('ble', '注销 GATT 连接监听失败（清理阶段，忽略）', e);
       }
       if (full) {
         try {
           gatt.disconnect();
         } catch (e) {
-          // 未连接时忽略
+          // 未连接时忽略（清理阶段非致命）
+          AppLog.warn('ble', '断开 GATT 连接失败（清理阶段，忽略）', e);
         }
         try {
           gatt.close();
         } catch (e) {
-          // 已关闭时忽略
+          // 已关闭时忽略（清理阶段非致命）
+          AppLog.warn('ble', '关闭 GATT 连接失败（清理阶段，忽略）', e);
         }
         this.gatt = undefined;
       }
@@ -1742,7 +1749,10 @@ export class HjBleCentral {
   private handleCharacteristicChange(char: ble.BLECharacteristic): void {
     const uuid: string = char.characteristicUuid.toUpperCase();
     const value: Uint8Array = new Uint8Array(char.characteristicValue);
-    this.hooks.onRaw(uuid, HjFrameBuilder.toHex(value));
+    // #116：onRaw 在全仓唯一的消费者是 HjSession 的 `AppLog.debug('gatt', ...)`，而 AppLog.debug
+    // 非 verbose（非专业模式）时直接丢弃整条日志——之前每帧都无条件构造 hex 字符串，普通模式下
+    // 100% 浪费。这里提前判断 isVerbose()，非专业模式跳过 toHex，只传空串（回调签名不变）。
+    this.hooks.onRaw(uuid, AppLog.isVerbose() ? HjFrameBuilder.toHex(value) : '');
     if (uuid === HjUuid.BATT_LEVEL) {
       this.parser.parseBattery(value);
       this.emitInfo();
@@ -1883,6 +1893,7 @@ export class HjBleCentral {
       }
       return ok;
     } catch (e) {
+      AppLog.warn('ble', '写特征值异常', e);
       this.emitError(HjBleCentral.describeBleError(e as Object, '写入'));
       return false;
     }

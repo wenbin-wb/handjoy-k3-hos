@@ -185,7 +185,7 @@
 | 首页审查重要 4 | 「切换设备 ›」热区不足 44vp | 两处入口加 `touch_sm`/`touch_min` 与 44vp 最小宽度、focusable/tabIndex；工具栏拖动把手由 34→`touch_sm(44)` |
 | 首页审查重要 5/6 | 拔线后旧型号；扫描/连接中点按钮会关面板却无动作 | 同 P2 清理；切面板新增 `bleConnecting`，连接中按钮禁用显示「正在连接…」，扫描中显示「停止扫描」并原地停止，不关闭面板 |
 | 首页审查建议 | 预设导入成功关闭接收面板后详情不可见；`selectMeta` 异常会卡 loading；`doImport` 与在途选择竞态；空标题 `.d` 自产自销失败 | 导入成功直接打开详情底部面板；`selectMeta` 加 try/catch、失败清旧字段；`doImport` 递增 `selectSeq`、清 loading；`looksLikeDLine` 与 `PresetCodec.splitRow` 对齐允许空 title（仅拒绝非法比例），27 项离线校验通过 |
-| 首页审查建议 | Index 与 YouyanPage 双重 USB 轮询；隐私重置未停 | 新增 `StoreKey.YOUYAN_PAGE_ACTIVE`（仅 AppStorage），USB 页在前台时 Index 2s timer 跳过一次枚举但保留监听；隐私重置/撤回时停 timer、清快照并关面板 |
+| 首页审查建议 | Index 与 YouyanPage 双重 USB 轮询；隐私重置未停 | 新增 `StoreKey.YOUYAN_PAGE_ACTIVE`（仅 AppStorage），USB 页在前台时 Index 2s timer 跳过一次枚举但保留监听；隐私重置/撤回时停 timer、清快照并关面板（注：`YouyanPage.ets` 已在 #35 统一设备模型改造中删除，现为 `DevicePage` 的 `UsbDevicePanel`） |
 | 首页审查建议 | 设备名 `HJ K3       F82` 多空格导致截断；导入/导出/编辑说明与代码注释有旧称 | 新增 `compactDeviceName` 用于已连接卡、设备切换、设备页、输入页；更新 EditorConfigPanel/EditorConfigTable/Tutorial 相关注释 |
 | 代码规范 | 首页设备切换 UI 塞进 Index；新增入口文档与旧审计结论互相矛盾 | 拆出 `view/DeviceSwitcherSheet.ets`（@Component+@Prop，Index 减少约 190 行）；Tutorial 映射抽为纯逻辑可离线测试；本文件与 README/docs14 同步修正 |
 
@@ -222,6 +222,7 @@
   5. 幽眼写入确认期间断开 USB 时 `writeMapping`/`askWriteMapping` 静默 return：改为明确 toast「USB 幽眼已断开/尚未连接」或「正在发送」。
   6. 教程语义对齐 Android：已识别但没有 tid 的型号（如 Kmax/King1）直接提示“该设备暂无设置教程”，只有未连接/未知机型才弹 6 项教程设备选择菜单；修正 TutorialLinks/SettingsPage 注释。
   7. 清理未使用 import（`YouyanLink`、`YouyanBytes`、`MACRO_TYPE_CLICK`）；更新 EditorPage/EditorConfigPanel 旧“整屏”注释与本文件 Color.White 统计（37 处历史令牌债）。
+     - **#142 更正（2026-12-18 第四轮复审）**：该条「已清理未用 import」的声明未完全落实——`ble/YouyanUsb.ets:19` 仍 import `YouyanBytes`；`pages/DevicePage.ets`/`EditorPage.ets`/`InputPage.ets` 仍 import 未用的 `LinkKind`；`protocol/YouyanProtocol.ets` 仍 import 未用的 `XyDeviceProfile`；`pages/EditorPage.ets` 仍有未用私有常量 `SUB_POINT_VP`。清理状态以 `docs/39-round4-eng-fixes.md` 为准。
   8. 额外：YouyanSession 重新插线时清除上次连接失败遗留 errorText；loadList 竞态防护同 1。
 - 仍未解决/待真机：type20 辅助射击完整面板、USB v3 G1–G8、我的配置分享、真实设备上的 USB 授权/切换面板/属性面板滚动。上述 8 条仅编译+Lint+ArkTS 静态检查+独立只读审查，未真机验证。
 

@@ -44,9 +44,15 @@ class RowSplit {
   title: string = '';
   json: string = '';
   hasRatio: boolean = true;
+  /** 原始非空行下标（0 起；多行选行时回填用，#125 A） */
+  lineNo: number = 0;
 }
 
 export class PresetCodec {
+  /** #137：外部 JSON 文本/字段/数组硬上限（防超大输入在 UI 线程 OOM/ANR） */
+  static readonly MAX_JSON_CHARS: number = 512 * 1024;
+  static readonly MAX_KEYS: number = 400;
+  static readonly MAX_FIELD_CHARS: number = 1024;
   // ---------------------------------------------------------------- 解析
 
   /**
@@ -69,6 +75,107 @@ export class PresetCodec {
       r.error = row.error;
       return r;
     }
+    return PresetCodec.buildFromRow(row);
+  }
+
+  /**
+   * 按「当前设备型号 + 屏幕比例」从**完整多行** `.d` 文本中选行后解析（#125 A，#9 残留的 PresetPage 导入侧修复）。
+   * 选行算法与 `protocol/XyPresetBridge.fromDotTextAt` 对齐（不改协议层，另起一套 mapping 层实现）：
+   * 1. 按行切分出 custom 行（3 段，`hasRatio=false`）与 default 行（4 段，`hasRatio=true`）；
+   * 2. `ratio` 合法时优先取 default 行里 `ratio` 相同的子集；该子集为空则回退为全部 default 行；
+   * 3. 候选 = custom 行 ++ 上一步选出的 default 行（custom 优先，同机型时覆盖 default）；
+   * 4. `device>0` 时取候选里第一个 `device` 相同的行；没有则降级为候选首行并记警告；
+   * 5. 单行文本（无论哪种格式）行为与 `parseFileText` 完全一致。
+   * @param device 当前设备型号（HjDevice 实测值；<=0 不按机型筛，等价于旧的「只取首行」）
+   * @param ratio 当前屏幕比例档位（`ratioOfScreen` 的返回值；非法/空 不按比例筛）
+   */
+  static parseFileTextAt(text: string, device: number, ratio: string): PresetParseResult {
+    const r: PresetParseResult = new PresetParseResult();
+    const lines: Array<string> = PresetCodec.nonEmptyLines(text);
+    if (lines.length === 0) {
+      r.error = '预设文本为空';
+      return r;
+    }
+    if (lines.length === 1) {
+      const row: RowSplit = PresetCodec.splitRow(lines[0]);
+      if (!row.ok) {
+        r.error = row.error;
+        return r;
+      }
+      return PresetCodec.buildFromRow(row);
+    }
+    const customRows: Array<RowSplit> = [];
+    const defaultRows: Array<RowSplit> = [];
+    let firstError: string = '';
+    for (let i = 0; i < lines.length; i++) {
+      const row: RowSplit = PresetCodec.splitRow(lines[i]);
+      if (!row.ok) {
+        if (firstError.length === 0) {
+          firstError = row.error;
+        }
+        r.warnings.push(`第 ${i + 1} 行解析失败，已跳过：${row.error}`);
+        continue;
+      }
+      row.lineNo = i;
+      if (row.hasRatio) {
+        defaultRows.push(row);
+      } else {
+        customRows.push(row);
+      }
+    }
+    if (customRows.length === 0 && defaultRows.length === 0) {
+      r.error = firstError.length > 0 ? firstError : '预设文本没有可解析的 .d 行';
+      return r;
+    }
+    const wantRatio: boolean = MappingConst.RATIOS.indexOf(ratio) >= 0;
+    let pickedDefaults: Array<RowSplit> = defaultRows;
+    if (wantRatio) {
+      const matched: Array<RowSplit> = [];
+      for (let i = 0; i < defaultRows.length; i++) {
+        if (defaultRows[i].ratio === ratio) {
+          matched.push(defaultRows[i]);
+        }
+      }
+      if (matched.length > 0) {
+        pickedDefaults = matched;
+      }
+    }
+    const candidates: Array<RowSplit> = customRows.concat(pickedDefaults);
+    let picked: RowSplit | null = null;
+    if (device > 0) {
+      for (let i = 0; i < candidates.length; i++) {
+        if (candidates[i].device === device) {
+          picked = candidates[i];
+          break;
+        }
+      }
+    }
+    if (picked === null) {
+      picked = candidates[0];
+      if (device > 0) {
+        r.warnings.push(
+          `没有 device=${device} 的行，已降级使用候选首行（device=${picked.device}` +
+          `${picked.hasRatio ? `, ratio=${picked.ratio}` : ''}）`);
+      }
+    }
+    r.warnings.push(
+      `已从 ${lines.length} 行中选用第 ${picked.lineNo + 1} 行（device=${picked.device}` +
+      `${picked.hasRatio ? `, ratio=${picked.ratio}` : ''}）`);
+    const built: PresetParseResult = PresetCodec.buildFromRow(picked);
+    if (!built.ok) {
+      r.error = built.error;
+      return r;
+    }
+    r.ok = true;
+    r.error = '';
+    r.preset = built.preset;
+    r.warnings = r.warnings.concat(built.warnings);
+    return r;
+  }
+
+  /** 用一条已切分的 `.d` 行前缀解析出完整 MappingPreset（parseFileText / parseFileTextAt 共用） */
+  private static buildFromRow(row: RowSplit): PresetParseResult {
+    const r: PresetParseResult = new PresetParseResult();
     const inner: PresetParseResult = PresetCodec.parseJsonString('', row.json);
     if (!inner.ok) {
       r.error = inner.error;
@@ -181,6 +288,10 @@ export class PresetCodec {
       r.error = 'JSON 为空';
       return r;
     }
+    if (src.length > PresetCodec.MAX_JSON_CHARS) {
+      r.error = `JSON 内容过大（超过 ${PresetCodec.MAX_JSON_CHARS / 1024}K 字符），已拒绝解析`;
+      return r;
+    }
     let root: Record<string, Object>;
     try {
       const parsed: Object = JSON.parse(src) as Object;
@@ -216,6 +327,14 @@ export class PresetCodec {
     }
 
     preset.title = PresetCodec.readString(root, F.ROOT_TITLE);
+    if (preset.title.length > PresetCodec.MAX_FIELD_CHARS) {
+      r.warnings.push('title 过长，已截断');
+      preset.title = preset.title.substring(0, PresetCodec.MAX_FIELD_CHARS);
+    }
+    if (preset.game.length > PresetCodec.MAX_FIELD_CHARS) {
+      r.warnings.push('game 过长，已截断');
+      preset.game = preset.game.substring(0, PresetCodec.MAX_FIELD_CHARS);
+    }
 
     const keysVal: Object | null = PresetCodec.getField(root, F.ROOT_KEYS);
     if (keysVal === null) {
@@ -227,6 +346,10 @@ export class PresetCodec {
       return r;
     }
     const arr: Array<Object> = keysVal as Array<Object>;
+    if (arr.length > PresetCodec.MAX_KEYS) {
+      r.error = `keys 数量过多（${arr.length} > ${PresetCodec.MAX_KEYS}），已拒绝解析`;
+      return r;
+    }
     if (arr.length === 0) {
       r.warnings.push('预设不含任何键位（keys 为空数组）');
     }
@@ -652,18 +775,25 @@ export class PresetCodec {
   }
 
   private static firstNonEmptyLine(text: string): string {
+    const lines: Array<string> = PresetCodec.nonEmptyLines(text);
+    return lines.length > 0 ? lines[0] : '';
+  }
+
+  /** 规范化换行并返回全部非空行（已 trim；空行丢弃；#125 A 多行 `.d` 用） */
+  private static nonEmptyLines(text: string): Array<string> {
     if (text === undefined || text === null) {
-      return '';
+      return [];
     }
     const normalized: string = PresetCodec.stripBom(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const lines: Array<string> = normalized.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const line: string = lines[i].trim();
+    const raw: Array<string> = normalized.split('\n');
+    const out: Array<string> = [];
+    for (let i = 0; i < raw.length; i++) {
+      const line: string = raw[i].trim();
       if (line.length > 0) {
-        return line;
+        out.push(line);
       }
     }
-    return '';
+    return out;
   }
 
   private static stripBom(text: string): string {

@@ -1,0 +1,40 @@
+# 统一行尾策略（#139A）：仓库内文本文件一律 LF，避免 Windows(core.autocrlf=true) 检出成 CRLF 后
+# catalog 的 presetsHash / 字节镜像校验与 build-catalog.py 的 LF 口径不一致而误报。
+# 注意：改这里不会自动重写已签出的工作区文件；已有 CRLF 工作区需重新 checkout（或 git add --renormalize .）。
+* text=auto eol=lf
+
+# catalog 数据与 rawfile 内置镜像按 LF 口径参与哈希（build-catalog.py / validate-catalog.py）
+catalog/** text eol=lf
+entry/src/main/resources/rawfile/** text eol=lf
+catalog/**/*.json text eol=lf
+entry/src/main/resources/rawfile/**/*.json text eol=lf
+
+# 门禁脚本：Linux/CI 直接执行 bash，也需 LF
+tools/*.sh text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.ts text eol=lf
+*.mjs text eol=lf
+*.ets text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.json5 text eol=lf
+*.ps1 text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+
+# 二进制/原始夹具：不做换行转换、不做文本 diff
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.apk binary
+*.ipa binary
+*.jar binary
+*.so binary
+*.har binary
+*.hsp binary
+*.hbp binary
+# Android 反编译遗留的 .d 是安卓触摸参数文本（标为二进制以免任何换行改写破坏格式）
+entry/src/main/resources/rawfile/presets_raw/*.d binary

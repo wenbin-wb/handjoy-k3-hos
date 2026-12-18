@@ -63,6 +63,10 @@ export class K {
   static readonly KEY_KEY_CROSS_KEYBORD: number = 10006;
   static readonly KEY_M_WHEEL_UP: number = 10007;
   static readonly KEY_M_WHEEL_DOWN: number = 10008;
+  /** #104：`HjKeyEvent.java:29` `KEY_KEY_CROSS_MOUSE`（新基准 1.30.3.3326 新增，交叉鼠标） */
+  static readonly KEY_KEY_CROSS_MOUSE: number = 10009;
+  /** #104：`HjKeyEvent.java:28` `KEY_GAME_HREO_CENTER`（原文常量名如此拼写，非本次笔误） */
+  static readonly KEY_GAME_HREO_CENTER: number = 10010;
 
   // 键盘（KMC = keyboard mouse code）
   static readonly KMC_ESC: number = 65;
@@ -352,6 +356,17 @@ export class HjKeyCode {
       case 408: return 173;
       case 409: return 174;
       case 410: return 175;
+      // #104：k.java:363-381（1.30.3.3326 新基准）raw 415-424 → 内部 180-189（Ctrl/Alt+QWERT）
+      case 415: return 185;
+      case 416: return 186;
+      case 417: return 187;
+      case 418: return 188;
+      case 419: return 189;
+      case 420: return 180;
+      case 421: return 181;
+      case 422: return 182;
+      case 423: return 183;
+      case 424: return 184;
       case 508: return 14;
       case 509: return 15;
       case 510: return 6;
@@ -518,6 +533,11 @@ export class HjKeyCode {
     // 171 = winC，是「连续点击 → 开关键（全局）」未设置时的默认键（GlobalConfigBean.java:11-16 的 0→171）
     m.set(169, 'winA'); m.set(170, 'winB'); m.set(171, 'winC'); m.set(172, 'winD');
     m.set(173, 'winE'); m.set(174, 'winF'); m.set(175, 'winG');
+    // #104（B1 复核）：ajo.java:351-354 新基准 176/177 = H1/H2（raw 176/177 → 内部 -115/-116 已在 normalize 有）
+    m.set(176, 'H1'); m.set(177, 'H2');
+    // #104：ajo.java:357-376（1.30.3.3326 新基准）180-189 = Ctrl/Alt+QWERT 组合键名称
+    m.set(180, 'CtrlQ'); m.set(181, 'CtrlW'); m.set(182, 'CtrlE'); m.set(183, 'CtrlR'); m.set(184, 'CtrlT');
+    m.set(185, 'AltQ'); m.set(186, 'AltW'); m.set(187, 'AltE'); m.set(188, 'AltR'); m.set(189, 'AltT');
     m.set(10001, '左摇杆');
     m.set(10002, '右摇杆');
     m.set(10003, '鼠标移动');
@@ -526,6 +546,9 @@ export class HjKeyCode {
     m.set(10006, '交叉键盘');
     m.set(10007, '滚轮上');
     m.set(10008, '滚轮下');
+    // #104：HjKeyEvent.java:28-29（新基准新增）
+    m.set(10009, '交叉鼠标');
+    m.set(10010, '游戏中心');
     return m;
   }
 }

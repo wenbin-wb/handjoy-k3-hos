@@ -55,18 +55,18 @@ export class EditConst {
   static readonly DEVICE_TYPE_DEFAULT: number = 6;
   /** `deviceType==4` 时编码器整段不写鼠标（`hjdevice/a.java:146-149`） */
   static readonly DEVICE_TYPE_NO_MOUSE: number = 4;
-  /** `KeyBean.type` 取值域 1..23（docs/03 §3.1 全表） */
+  /** `KeyBean.type` 取值域 1..27（#103：新基准 1.30.3.3326 新增 24/26/27） */
   static readonly TYPE_MIN: number = 1;
-  static readonly TYPE_MAX: number = 23;
+  static readonly TYPE_MAX: number = 27;
   /** `KeyBean.TYPE_MOVE`（拖拽类，需要第二点） */
   static readonly TYPE_MOVE: number = 2;
-  /** 连发档位上限（`acd.java:236-238` 的交互域 0..10） */
+  /** 连发档位上限（`zc.java:236-238` 的交互域 0..10） */
   static readonly FREQ_MAX: number = 10;
   /** 默认屏幕短边像素（与 `XyPresetBridgeTest`/`XiaoyaoSelfTest` 一致的测试档位） */
   static readonly SCREEN_MIN_DEFAULT: number = 1080;
   /** `abw.e()` 的 4 字节 support */
   static readonly SUPPORT_LEN: number = 4;
-  /** `upmouse` 取值域 0/1/2（`acd.java:77/159/181/197`） */
+  /** `upmouse` 取值域 0/1/2（`zc.java:77/159/181/197`） */
   static readonly UPMOUSE_MAX: number = 2;
   /** 静步开关「开」（`DirectionBean.SLOWLY_MOVE_ON`） */
   static readonly WALK_ON: number = 1;
@@ -79,19 +79,21 @@ export class EditConst {
   static readonly TITLE_DEFAULT: string = '我的映射';
   static readonly RATIO_DEFAULT: string = '16:9';
   /**
-   * `acd/aca/ace/acf` 会真正序列化的 9 种 `KeyBean.type`（`acd.java:73-223`）。
+   * `acd/aca/ace/acf` 会真正序列化的 9 种 `KeyBean.type`（`zc.java:73-223`）。
    * 其余类型可以编辑、可以保存，但**不产生字节**（记录数仍按原版各 +1）。
    */
   static readonly SERIALIZED_TYPES: Array<number> = [
-    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
+    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_MOBA_CUSTOM, XyOp.TYPE_MOBA_NORMAL_MOUSE,
+    XyOp.TYPE_MOBA_CUSTOM_MOUSE, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
     XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE, XyOp.TYPE_CLICK, XyOp.TYPE_FIREKEY_SUPPORT,
-    XyOp.TYPE_MACRO_UTMAN
+    XyOp.TYPE_MACRO_UTMAN, XyOp.TYPE_MACRO_STOP, XyOp.TYPE_FIREKEY_CHANGE, XyOp.TYPE_MOBA_CANCEL
   ];
   /** 必须绑定 `keyRaw` 才有意义（设备 usage 0 是无效键）的类型 */
   static readonly BOUND_TYPES: Array<number> = [
-    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
+    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_MOBA_CUSTOM, XyOp.TYPE_MOBA_NORMAL_MOUSE,
+    XyOp.TYPE_MOBA_CUSTOM_MOUSE, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
     XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE, XyOp.TYPE_CLICK, XyOp.TYPE_FIREKEY_SUPPORT,
-    XyOp.TYPE_MACRO_UTMAN
+    XyOp.TYPE_MACRO_UTMAN, XyOp.TYPE_MACRO_STOP, XyOp.TYPE_FIREKEY_CHANGE, XyOp.TYPE_MOBA_CANCEL
   ];
   /**
    * 坐标历史容差：与预置层 `MappingConst.COORD_TOLERANCE_RATIO` 同一个 5%。
@@ -100,21 +102,24 @@ export class EditConst {
    */
   static readonly COORD_TOLERANCE_RATIO: number = MappingConst.COORD_TOLERANCE_RATIO;
   /**
-   * `acd.java:73-154` 鼠标键分支（`b(int) != 0`）真正会写字节的 type：
+   * `zc.java:73-154` 鼠标键分支（`b(int) != 0`）真正会写字节的 type：
    * 1（普通点击）、10（双击）、17（点击）、20（辅助射击）、7（连续点击）、8（分身）。
    * 其余 type（3/13/23）在该分支落入 else 的 switch(7/8) 之外，不写任何字节（记录数仍 +1）。
    */
   static readonly MOUSE_BRANCH_TYPES: Array<number> = [
     XyOp.TYPE_NORMAL, XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_CLICK, XyOp.TYPE_FIREKEY_SUPPORT,
-    XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT
+    XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT, XyOp.TYPE_MACRO_STOP, XyOp.TYPE_FIREKEY_CHANGE,
+    XyOp.TYPE_MOBA_CANCEL
   ];
   /**
-   * `acd.java:155-224` 键盘分支真正会写字节的 type：1/3/10/13/17/23/7/8
+   * `zc.java:155-224` 键盘分支真正会写字节的 type：1/3/10/13/17/23/7/8
    * （23 还要有宏槽，见既有「缺 macroId」规则；type20 在该分支不写任何字节）。
    */
   static readonly KEYBOARD_BRANCH_TYPES: Array<number> = [
-    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE,
-    XyOp.TYPE_CLICK, XyOp.TYPE_MACRO_UTMAN, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT
+    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_MOBA_CUSTOM, XyOp.TYPE_MOBA_NORMAL_MOUSE,
+    XyOp.TYPE_MOBA_CUSTOM_MOUSE, XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE,
+    XyOp.TYPE_CLICK, XyOp.TYPE_MACRO_UTMAN, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
+    XyOp.TYPE_MACRO_STOP, XyOp.TYPE_FIREKEY_CHANGE, XyOp.TYPE_MOBA_CANCEL
   ];
 }
 
@@ -170,6 +175,7 @@ export class EditCodec {
     out.screenMin = m.screenMin;
     out.repeatSwitch = m.repeatSwitch;
     out.repeatSwitchDevice = m.repeatSwitchDevice;
+    out.supportFireSwitch = m.supportFireSwitch;
     out.support = EditCodec.supportCopy(m.support);
     out.updatedAt = m.updatedAt;
     if (m.direction !== null) {
@@ -204,6 +210,7 @@ export class EditCodec {
     m.gameId = cfg.gameId;
     m.repeatSwitch = cfg.repeatSwitch;
     m.repeatSwitchDevice = cfg.repeatSwitchDevice;
+    m.supportFireSwitch = cfg.supportFireSwitch;
     m.support = EditCodec.supportCopy(cfg.support);
     m.deviceType = cfg.device.deviceType;
     // #5：设备画像（型号/固件/策略）从 cfg.device 回填，供 toXy 原样还原（编辑期间不丢真实设备档位）
@@ -254,6 +261,7 @@ export class EditCodec {
     cfg.gameId = m.gameId;
     cfg.repeatSwitch = m.repeatSwitch;
     cfg.repeatSwitchDevice = m.repeatSwitchDevice;
+    cfg.supportFireSwitch = m.supportFireSwitch;
     const profile: XyDeviceProfile = XyPresetBridge.defaultProfile();
     profile.deviceType = m.deviceType;
     profile.versionMajor = m.firmwareMajor;
@@ -380,6 +388,11 @@ export class EditCodec {
     c.mobaController = 0;
     c.switchKey = 0;
     c.macroId = 0;
+    c.macroIds = [];
+    c.macroIndexes = [];
+    c.deltaTime1 = 0;
+    c.deltaTime2 = 0;
+    c.deltaTime3 = 0;
     c.points = [];
     if (type === XyOp.TYPE_MUTIPOINT) {
       const p: XyPoint = new XyPoint();
@@ -428,8 +441,8 @@ export class EditCodec {
    * 不阻塞但值得提示的（无宏库的 preset type23、非首个 type20 的 support、≤5% 容差坐标见 notes）。
    * 说明：出厂预设（type 1/10/13 + direction + mouse）过校验是**零问题**的 —— 比如单点控件的
    *       `endX=-101` 哨兵不会被误报（`endX/endY` 只对拖拽类 type10/type2 校验）。
-   * 分支依据：`acd.java:27-49` 的 b(int)（25/26/34..38 → 鼠标分支；27 不在内 → 键盘分支）、
-   *       `acd.java:73-154` 鼠标分支各 type、`acd.java:155-224` 键盘分支各 type、
+   * 分支依据：`zc.java:27-49` 的 b(int)（25/26/34..38 → 鼠标分支；27 不在内 → 键盘分支）、
+   *       `zc.java:73-154` 鼠标分支各 type、`zc.java:155-224` 键盘分支各 type、
    *       `k.java#a(int)`（未收录返回 SparseIntArray 默认 0）。
    */
   static validate(m: EditMapping, allowMacroOnMouseKey: boolean = false): Array<string> {
@@ -465,7 +478,13 @@ export class EditCodec {
         issues.push(`direction：半径 r=${m.direction.r} 非法（px，应 ≥ 0）`);
       }
       if (m.direction.walkOn !== 0 && m.direction.walkOn !== EditConst.WALK_ON) {
-        issues.push(`direction：静步开关 walkOn=${m.direction.walkOn} 非 0/1（编码器只认 1）`);
+        issues.push(`direction：静步开关 walkOn=${m.direction.walkOn} 非 0/1`);
+      }
+      // #117：新基准 yz.java:34 的静步尾门限是 walkKey>0（不再看 walkOn）。
+      if (!Number.isFinite(m.direction.walkKey) || m.direction.walkKey < 0 ||
+        (m.direction.walkKey > 0 && XiaoyaoCodec.keyToDevice(m.direction.walkKey) === 0)) {
+        issues.push(`direction：静步键 walkKey=${m.direction.walkKey} 非法或未被键表收录（` +
+          `keyToDevice=0；walkKey>0 时才会写静步尾，且写出设备键 0）`);
       }
     }
     if (m.mouse !== null) {
@@ -510,8 +529,8 @@ export class EditCodec {
             '（编码器只处理 1/3/7/8/10/13/17/20/23）');
         }
       }
-      // #51：按 `acd.java` 的两条实际分支校验「该 type 是否写字节」与「设备 usage 是否有效」。
-      //  - 鼠标键分支 = `acd.b(int) != 0`（25/26/34..38，见 acd.java:27-49）：只处理 1/10/17/20/7/8；
+      // #51：按 `zc.java` 的两条实际分支校验「该 type 是否写字节」与「设备 usage 是否有效」。
+      //  - 鼠标键分支 = `acd.b(int) != 0`（25/26/34..38，见 zc.java:27-49）：只处理 1/10/17/20/7/8；
       //    写入的是 b（1/2/4..8），**不是** `k.a()`；34..38 的 keyToDevice()=0 但原版照写，不能误拒。
       //  - 键盘分支（b()==0，含 27）：只处理 1/3/10/13/17/23/7/8；写入 `k.a(keycode)`，未收录(0)
       //    会把设备 usage 0 写进包（例如手柄 L3=10：`type1+key10` → `80 00 C0 08 E8 03`）。
@@ -569,7 +588,8 @@ export class EditCodec {
       //  3) 其余（无宏库、无回显）：不产生 136 记录。只有 macroId 也缺失（<=0）时才是「从未绑定过的
       //     空壳宏控件」→ 视为阻塞问题；macroId>0 来自预设但本仓无宏库的，不阻塞保存（只列入 notes）。
       if (c.type === XyOp.TYPE_MACRO_UTMAN) {
-        if (c.macroIndex < 0 && !c.macroValid && (!Number.isFinite(c.macroId) || c.macroId <= 0)) {
+        const ids: Array<number> = c.macroIds.length > 0 ? c.macroIds : (c.macroId > 0 ? [c.macroId] : []);
+        if (c.macroIndex < 0 && c.macroIndexes.length === 0 && !c.macroValid && ids.length === 0) {
           issues.push(`${who}：按键宏控件（type23）缺 macroId（当前 ${c.macroId}），且无宏数据` +
             '（macroValid=false、无回读 macroIndex）：编码器不产生任何字节');
         }
@@ -592,7 +612,7 @@ export class EditCodec {
    * 非阻塞提示（不参与 `validate` 的阻塞判定，供 UI 在保存前/状态栏提示用）。
    * 与 `validate` 的区别：这些情况**可以保存**（不会写坏设备），但写入结果与用户的直觉可能有偏差：
    * - type23 有 macroId 但无宏数据（macroValid=false 且无回读 macroIndex）：本仓无宏库，
-   *   编码器不写 `[136][key][idx]`（`acv.java:259-265`），记录数仍 +1；保存后该宏绑定不会下发。
+   *   编码器不写 `[136][key][idx]`（`zo.java:259-265`），记录数仍 +1；保存后该宏绑定不会下发。
    * - 非第一个 type20 控件带 support1..4：`abw.e():105-114` 只取第一个 type20 的 4 字节，其余被忽略。
    */
   static notes(m: EditMapping): Array<string> {
@@ -682,6 +702,10 @@ export class EditCodec {
       case 21: return '辅助射击';
       case 22: return '辅助射击';
       case 23: return '按键宏';
+      // #103：新基准 KeyBean.java:17,23,25 新增类型
+      case 24: return '宏中止';
+      case 26: return '切换射击';
+      case 27: return 'MOBA取消';
       case 1001:
       case 1002:
       case 1003:
@@ -709,12 +733,17 @@ export class EditCodec {
     c.mobaController = k.mobaController;
     c.switchKey = k.switchKey;
     c.macroId = k.macroId;
+    c.macroIds = EditCodec.idsCopy(k.macroIds);
+    c.deltaTime1 = k.deltaTime1;
+    c.deltaTime2 = k.deltaTime2;
+    c.deltaTime3 = k.deltaTime3;
     c.points = EditCodec.pointsCopy(k.points);
     c.label = EditCodec.typeName(k.type);
     // #3 回显字段
     c.forceNoRepeat = k.forceNoRepeat;
     c.periodRaw = k.periodRaw;
     c.macroIndex = k.macroIndex;
+    c.macroIndexes = EditCodec.idsCopy(k.macroIndexes);
     c.macroValid = k.macroValid;
     c.switchKeyDevice = k.switchKeyDevice;
     c.switchKeyMouseForm = k.switchKeyMouseForm;
@@ -742,11 +771,16 @@ export class EditCodec {
     k.mobaController = c.mobaController;
     k.switchKey = c.switchKey;
     k.macroId = c.macroId;
+    k.macroIds = EditCodec.idsCopy(c.macroIds);
+    k.deltaTime1 = c.deltaTime1;
+    k.deltaTime2 = c.deltaTime2;
+    k.deltaTime3 = c.deltaTime3;
     k.points = EditCodec.pointsCopy(c.points);
     // #3 回显字段
     k.forceNoRepeat = c.forceNoRepeat;
     k.periodRaw = c.periodRaw;
     k.macroIndex = c.macroIndex;
+    k.macroIndexes = EditCodec.idsCopy(c.macroIndexes);
     k.macroValid = c.macroValid;
     k.switchKeyDevice = c.switchKeyDevice;
     k.switchKeyMouseForm = c.switchKeyMouseForm;
@@ -798,6 +832,7 @@ export class EditCodec {
     m.centerX = src.centerX;
     m.centerY = src.centerY;
     m.moveSpeed = src.moveSpeed;
+    m.resetTime = src.resetTime;
     return m;
   }
 
@@ -846,12 +881,17 @@ export class EditCodec {
     c.mobaController = src.mobaController;
     c.switchKey = src.switchKey;
     c.macroId = src.macroId;
+    c.macroIds = EditCodec.idsCopy(src.macroIds);
+    c.deltaTime1 = src.deltaTime1;
+    c.deltaTime2 = src.deltaTime2;
+    c.deltaTime3 = src.deltaTime3;
     c.points = EditCodec.pointsCopy(src.points);
     c.label = src.label;
     // #3 回显字段
     c.forceNoRepeat = src.forceNoRepeat;
     c.periodRaw = src.periodRaw;
     c.macroIndex = src.macroIndex;
+    c.macroIndexes = EditCodec.idsCopy(src.macroIndexes);
     c.macroValid = src.macroValid;
     c.switchKeyDevice = src.switchKeyDevice;
     c.switchKeyMouseForm = src.switchKeyMouseForm;
@@ -865,6 +905,14 @@ export class EditCodec {
   }
 
   /** 点集合深拷贝（避免 UI 与模型共享 `XyPoint` 引用） */
+  private static idsCopy(src: Array<number>): Array<number> {
+    const out: Array<number> = [];
+    for (let i = 0; i < src.length; i++) {
+      out.push(src[i]);
+    }
+    return out;
+  }
+
   private static pointsCopy(src: Array<XyPoint>): Array<XyPoint> {
     const out: Array<XyPoint> = [];
     for (let i = 0; i < src.length; i++) {

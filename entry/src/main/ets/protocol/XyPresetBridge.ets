@@ -12,37 +12,37 @@
  *   消费点：`z1/{abw,acc,aca,acf,ace,acd,abz}.java`、`com/handjoy/utman/touchservice/entity/BaseBean.java`。
  *
  * ┌ 目标字段（XyConfig/Xy*）─┬ 源 JSON ───────────────────────────────┬ 依据 / 单位说明 ────────────────────────────┐
- * │ direction.up/right/     │ direction.{up,right,down,left}          │ aca.java:22-25 直接取顶层四方向键            │
+ * │ direction.up/right/     │ direction.{up,right,down,left}          │ yz.java:22-25 直接取顶层四方向键            │
  * │   down/left              │                                        │                                            │
- * │ direction.centerX/      │ direction.attribute.centerX/centerY    │ aca.java:27 getOriginCenterX/Y()             │
+ * │ direction.centerX/      │ direction.attribute.centerX/centerY    │ yz.java:27 getOriginCenterX/Y()             │
  * │   centerY                │                                        │ = attribute.centerX（5760×3240 设计坐标）    │
- * │ direction.r             │ direction.attribute.radius             │ aca.java:30 DirectionBean.getR()             │
+ * │ direction.r             │ direction.attribute.radius             │ yz.java:30 DirectionBean.getR()             │
  * │                         │                                        │ = attribute.getRadius()；单位 = 屏幕像素 px  │
- * │ direction.walkOn        │ direction.walk_on  （**外**层字段）     │ aca.java:32 getWalk_on() = DirectionBean.walk_on│
- * │ direction.walkKey       │ direction.keycode_walk                 │ aca.java:34 getKeycode_walk()                │
- * │ mouse.centerX/centerY   │ mouse.attribute.centerX/centerY        │ acf.java:23 getOriginCenterX/Y()             │
- * │ mouse.moveSpeed         │ mouse.attribute.moveSpeed              │ acf.java:26 MouseBean.getMoveSpeed()；0→32   │
+ * │ direction.walkOn        │ direction.walk_on  （**外**层字段）     │ yz.java:32 getWalk_on() = DirectionBean.walk_on│
+ * │ direction.walkKey       │ direction.keycode_walk                 │ yz.java:34 getKeycode_walk()                │
+ * │ mouse.centerX/centerY   │ mouse.attribute.centerX/centerY        │ ze.java:23 getOriginCenterX/Y()             │
+ * │ mouse.moveSpeed         │ mouse.attribute.moveSpeed              │ ze.java:26 MouseBean.getMoveSpeed()；0→32   │
  * │                         │ ⚠ 不是 attribute.speed（见下方陷阱）    │ MouseBean.java:158-171                       │
- * │ motions[i].motionId     │ motions[i].motionId（顶层）             │ ace.java:26 MotionBean.getMotionId()          │
- * │ motions[i].centerX/Y    │ motions[i].attribute.centerX/centerY   │ ace.java:27 MotionBean.getOriginCenterX/Y()   │
- * │ motions[i].r            │ motions[i].attribute.r                 │ ace.java:30 MotionBean.getR()；单位 px        │
- * │ motions[i].lockRun      │ motions[i].attribute.lock_run          │ ace.java:32 getAttribute().getLock_run()      │
+ * │ motions[i].motionId     │ motions[i].motionId（顶层）             │ zd.java:26 MotionBean.getMotionId()          │
+ * │ motions[i].centerX/Y    │ motions[i].attribute.centerX/centerY   │ zd.java:27 MotionBean.getOriginCenterX/Y()   │
+ * │ motions[i].r            │ motions[i].attribute.r                 │ zd.java:30 MotionBean.getR()；单位 px        │
+ * │ motions[i].lockRun      │ motions[i].attribute.lock_run          │ zd.java:32 getAttribute().getLock_run()      │
  * │ keys[i].type            │ keys[i].attribute.onDown.type          │ KeyBean.getType() = getAttribute().getOnDown()│
  * │                         │                                        │ .getType()（KeyBean.java:449-455）            │
- * │ keys[i].x/y             │ keys[i].attribute.onDown.x/y           │ acd.java:71 getOriginX/Y()（设计坐标，不换算）│
- * │ keys[i].endX/endY       │ keys[i].attribute.onDown.endX/endY     │ acd.java:87/169 getOriginEndX/Y()             │
- * │ keys[i].keyCode         │ keys[i].keyCode（顶层）                 │ acd.java:69 getKeycode()；内部键码域，编码器  │
+ * │ keys[i].x/y             │ keys[i].attribute.onDown.x/y           │ zc.java:71 getOriginX/Y()（设计坐标，不换算）│
+ * │ keys[i].endX/endY       │ keys[i].attribute.onDown.endX/endY     │ zc.java:87/169 getOriginEndX/Y()             │
+ * │ keys[i].keyCode         │ keys[i].keyCode（顶层）                 │ zc.java:69 getKeycode()；内部键码域，编码器  │
  * │                         │                                        │ 自己查 `hjdevice/k.java` 转设备 usage         │
- * │ keys[i].freq            │ keys[i].attribute.freq                 │ acd.java:108/135/190 getFreq()                │
- * │ keys[i].upmouse         │ keys[i].attribute.upmouse              │ acd.java:77/159/181/197 getUpmouse()          │
- * │ keys[i].r               │ keys[i].attribute.r                    │ acd.java:221 getR()（仅 type3 写进包）        │
- * │ keys[i].mobaController  │ keys[i].attribute.mobaController       │ acd.java:217 getMobaController()              │
- * │ keys[i].switchKey       │ keys[i].attribute.support.switchKey    │ acd.java:115 getAttribute().getSwitchKey()    │
- * │ keys[i].macroId         │ keys[i].attribute.macroAttribute.macroId│ acd.java:209/212；槽位映射由编码器负责        │
- * │ keys[i].points[]        │ keys[i].attribute.points[].{x,y}       │ acd.java:148/203 PointBeanPercent.getOriginX/Y│
- * │ cfg.support[0..3]       │ 第一个 type==20 按键的                  │ abw.java:105-114 e()：getSupport1..4()         │
+ * │ keys[i].freq            │ keys[i].attribute.freq                 │ zc.java:108/135/190 getFreq()                │
+ * │ keys[i].upmouse         │ keys[i].attribute.upmouse              │ zc.java:77/159/181/197 getUpmouse()          │
+ * │ keys[i].r               │ keys[i].attribute.r                    │ zc.java:221 getR()（仅 type3 写进包）        │
+ * │ keys[i].mobaController  │ keys[i].attribute.mobaController       │ zc.java:217 getMobaController()              │
+ * │ keys[i].switchKey       │ keys[i].attribute.support.switchKey    │ zc.java:115 getAttribute().getSwitchKey()    │
+ * │ keys[i].macroId         │ keys[i].attribute.macroAttribute.macroId│ zc.java:209/212；槽位映射由编码器负责        │
+ * │ keys[i].points[]        │ keys[i].attribute.points[].{x,y}       │ zc.java:148/203 PointBeanPercent.getOriginX/Y│
+ * │ cfg.support[0..3]       │ 第一个 type==20 按键的                  │ yv.java:105-114 e()：getSupport1..4()         │
  * │                         │ attribute.support.support1..4          │ （= SupportAttribute.support1..4）            │
- * │ cfg.repeatSwitch        │ globalConfigBean.repeatClickSwitch     │ abw.java:88-90 getRepeatClickSwitch()；0→171  │
+ * │ cfg.repeatSwitch        │ globalConfigBean.repeatClickSwitch     │ yv.java:88-90 getRepeatClickSwitch()；0→171  │
  * │ cfg.slot / cfg.gameId   │ 调用方入参（预设内没有）                │ acc.java:20/22（slot A=1/M=2，gameId 1 字节） │
  * │ cfg.device              │ defaultProfile()（预设内没有）          │ 见 defaultProfile() 注释                    │
  * └─────────────────────────┴────────────────────────────────────────┴───────────────────────────────────────────┘
@@ -53,13 +53,13 @@
  *    `attribute.moveSpeed` 且 0 → 32；`setSpeed()` 只写 `attribute.speed`，getter 从不读它。
  *    出厂样本只写 `"speed":2` 不写 `moveSpeed` ⇒ 设备端速度恒为 32（`docs/03-mapping-model.md` §2.6）。
  * 2. 静步开关取**外层** `direction.walk_on`，不是 `direction.attribute.walk_on`（两层确实都有同名字段，
- *    `DirectionBean.java:16` 外层 / `:48` 内层，但 `aca.java:32` 调的是外层 getter）。
+ *    `DirectionBean.java:16` 外层 / `:48` 内层，但 `yz.java:32` 调的是外层 getter）。
  *
  * ═══════════════ 单位结论（逐条给依据，不做猜测）═══════════════
  * 1. 全部点位（keys/points/direction/mouse/motions 的 x/y/centerX/centerY/endX/endY）
  *    = **5760×3240 设计坐标系原值**，不是屏幕像素，本桥原样搬运、不做换算。
  *    依据：`KeyBean.getX():465-467` 才做 `x/5760*screenWidth` 的像素换算，而 `getOriginX():469-471`
- *    直接返回 `attribute.onDown.x`；`acd.java:71` 传的正是 `getOriginX/Y`。Direction/Mouse/Motion 的
+ *    直接返回 `attribute.onDown.x`；`zc.java:71` 传的正是 `getOriginX/Y`。Direction/Mouse/Motion 的
  *    `getOriginCenterX/Y` 同理（`DirectionBean.java:184-198`、`MouseBean.java:130-144`、`MotionBean.java:173-179`），
  *    `PointBeanPercent.getOriginX/Y:22-31` 同理。设备坐标换算（旋转 + 半径缩放）由 `XiaoyaoCodec` 完成。
  * 2. 半径 `r`（`KeyBean.attribute.r` / `DirectionBean.attribute.radius` / `MotionBean.attribute.r`）
@@ -88,7 +88,7 @@
  *    而 `XyDeviceProfile.deviceType` 是"当前连接设备的实测能力"；`hjdevice/a.java:146-149`、
  *    `HJDevice.java:120-133` 的判定读的是后者。故本桥不覆盖，由 UI 按真实连接设备填）。
  * 4. `不确定：motions[].attribute.type / speed / nodeviation / fromDevice / viewKeyCode 的写入语义`
- *    （依据：`ace.java:26-37` 逍遥模式只读 motionId/centerX/centerY/r/lock_run，其余字段不参与编码，故不转换）。
+ *    （依据：`zd.java:26-37` 逍遥模式只读 motionId/centerX/centerY/r/lock_run，其余字段不参与编码，故不转换）。
  */
 import { MappingConst } from '../mapping/MappingTypes';
 import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
@@ -121,6 +121,10 @@ interface XyJsonSupport {
   support3?: number | null;
   support4?: number | null;
   switchKey?: number | null;
+  /** #103/B4：type26 三段延迟真实在 `attribute.support.deltaTime1..3`（KeyBean:467-479 转发 support） */
+  deltaTime1?: number | null;
+  deltaTime2?: number | null;
+  deltaTime3?: number | null;
 }
 
 /** `KeyBean.KeyAttribute.MacroAttribute`（`KeyBean.java:123-154`） */
@@ -139,8 +143,14 @@ interface XyJsonKeyAttr {
   r?: number | null;
   upmouse?: number | null;
   mobaController?: number | null;
+  /** #103：type26 三段延迟（KeyBean.KeyAttribute.deltaTime1/2/3） */
+  deltaTime1?: number | null;
+  deltaTime2?: number | null;
+  deltaTime3?: number | null;
   support?: XyJsonSupport | null;
   macroAttribute?: XyJsonMacro | null;
+  /** #105：新基准 `KeyBean.KeyAttribute.macroAttributes[]`（1.30.3.3326），非空时优先于 macroAttribute */
+  macroAttributes?: Array<XyJsonMacro> | null;
 }
 
 /** `KeyBean`（`KeyBean.java:8-648`） */
@@ -186,6 +196,8 @@ interface XyJsonMouseAttr {
   speed?: number | null;
   /** 真正写进包的灵敏度（0 → 32） */
   moveSpeed?: number | null;
+  /** #106：`MouseAttribute.resetTime`（鼠标回中延迟 ms，缺省 0） */
+  resetTime?: number | null;
   type?: number | null;
 }
 
@@ -213,6 +225,8 @@ interface XyJsonMotion {
 /** `GlobalConfigBean`（`GlobalConfigBean.java:7-17`） */
 interface XyJsonGlobalConfig {
   repeatClickSwitch?: number | null;
+  /** #101：新基准 `GlobalConfigBean.supportFireSwitch`（默认 0）；>0 时写全局辅助射击切换键尾 */
+  supportFireSwitch?: number | null;
 }
 
 /** `ParamsBean`（`ParamsBean.java:9-141`）的逍遥模式相关子集 */
@@ -254,11 +268,12 @@ class XyBridgeConst {
    * Gson 反序列化会调用该构造器（非静态内部类 `DirectionAttribute` 才走 Unsafe），故缺 `walk_on` → 1。
    */
   static readonly WALK_ON_DEFAULT: number = 1;
-  /** `aca/ace/acd` 会序列化的 9 种 `KeyBean.type`（`acd.java:73-223`，顺序无关） */
+  /** `aca/ace/acd` 会序列化的 9 种 `KeyBean.type`（`zc.java:73-223`，顺序无关） */
   static readonly SERIALIZED_TYPES: Array<number> = [
-    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
+    XyOp.TYPE_NORMAL, XyOp.TYPE_MOBA_NORMAL, XyOp.TYPE_MOBA_CUSTOM, XyOp.TYPE_MOBA_NORMAL_MOUSE,
+    XyOp.TYPE_MOBA_CUSTOM_MOUSE, XyOp.TYPE_AUTO_CLICK, XyOp.TYPE_MUTIPOINT,
     XyOp.TYPE_DOUBLE_POINT, XyOp.TYPE_KEEP_MOUSE, XyOp.TYPE_CLICK, XyOp.TYPE_FIREKEY_SUPPORT,
-    XyOp.TYPE_MACRO_UTMAN
+    XyOp.TYPE_MACRO_UTMAN, XyOp.TYPE_MACRO_STOP, XyOp.TYPE_FIREKEY_CHANGE, XyOp.TYPE_MOBA_CANCEL
   ];
 }
 
@@ -577,7 +592,7 @@ export class XyPresetBridge {
     // ── keys ──
     if (root.keys === undefined || root.keys === null) {
       XyPresetBridge.warn(out.warnings,
-        '缺少 keys 数组：本次只转换 direction/mouse/motions（源实现 abw.java:74 判 null 后同样跳过按键段）');
+        '缺少 keys 数组：本次只转换 direction/mouse/motions（源实现 yv.java:74 判 null 后同样跳过按键段）');
     } else if (!Array.isArray(root.keys)) {
       XyPresetBridge.warn(out.warnings, 'keys 字段不是数组，已忽略');
     } else {
@@ -604,12 +619,14 @@ export class XyPresetBridge {
       cfg.support = XiaoyaoCodec.deriveSupport(cfg.keys);
     }
 
-    // ── 全局配置：连点键开关（abw.java:88-90） ──
+    // ── 全局配置：连点键开关（yv.java:88-90） ──
     if (root.globalConfigBean !== undefined && root.globalConfigBean !== null &&
       typeof root.globalConfigBean === 'object') {
       const gc: XyJsonGlobalConfig = root.globalConfigBean;
-      // 0 在源实现里等价于 171（GlobalConfigBean.getRepeatClickSwitch），编码器已按同语义处理，这里如实保留原值
+      // #100：repeatClickSwitch 默认 0 = 不写尾（不再把 0 当 171）；原值保留
       cfg.repeatSwitch = XyPresetBridge.readInt(gc.repeatClickSwitch, 0);
+      // #101：全局辅助射击切换键（zc.java:531-548）；默认 0
+      cfg.supportFireSwitch = XyPresetBridge.readInt(gc.supportFireSwitch, 0);
     }
 
     // ── 空壳保护：一个可写控件都没有时拒收（否则会往设备写一个空配置） ──
@@ -627,7 +644,7 @@ export class XyPresetBridge {
    * 默认设备画像：**HJ K3**（`deviceType = 6`）。
    *
    * 版本号用 8.5 / git 884 是**保守高版本**，不是真机实测值：三个版本分支
-   * （`acd.java:114` 需 ≥ 8.1.777、`abw.java:87` 需 ≥ 8.2.844、`HJDevice.java:120-129`
+   * （`zc.java:114` 需 ≥ 8.1.777、`yv.java:87` 需 ≥ 8.2.844、`HJDevice.java:120-129`
    * 的 repeatSupport 需 ≥ 8.5.884）全部**打开**，即"按最新固件能力拼包"。
    * 理由：K3 现役固件普遍高于 8.5.884；版本号只用于打开分支，不写进包头（`acc.java:17-26`
    * 只写魔数/槽位/gameId/占位串）。UI 拿不到真机版本时用它最不容易"少写特性"；
@@ -645,49 +662,54 @@ export class XyPresetBridge {
 
   // ══════════════════════════════════════════════════ 各段构造
 
-  /** 方向盘（`aca.java`；`add`/内层 `walk_on` 见文件头「陷阱 2」「不确定项 1」） */
+  /** 方向盘（`yz.java`；`add`/内层 `walk_on` 见文件头「陷阱 2」「不确定项 1」） */
   private static buildDirection(raw: XyJsonDirection, attr: XyJsonDirectionAttr | null,
     warnings: Array<string>): XyDirection {
     const d: XyDirection = new XyDirection();
     if (attr === null) {
       XyPresetBridge.warn(warnings, 'direction 缺少 attribute：圆心与半径按 0 处理');
     } else {
-      d.centerX = XyPresetBridge.readInt(attr.centerX, 0); // aca.java:27 getOriginCenterX()
-      d.centerY = XyPresetBridge.readInt(attr.centerY, 0); // aca.java:27 getOriginCenterY()
-      d.r = XyPresetBridge.readInt(attr.radius, 0); // aca.java:30 getR() = attribute.radius（px）
+      d.centerX = XyPresetBridge.readInt(attr.centerX, 0); // yz.java:27 getOriginCenterX()
+      d.centerY = XyPresetBridge.readInt(attr.centerY, 0); // yz.java:27 getOriginCenterY()
+      d.r = XyPresetBridge.readInt(attr.radius, 0); // yz.java:30 getR() = attribute.radius（px）
       if (d.r < 0) {
         XyPresetBridge.warn(warnings,
           `direction.attribute.radius=${d.r}（负哨兵）：源实现不裁剪，将按 r*3240/screenMin 缩放成负数写入 u16（不确定项 2）`);
       }
     }
-    d.up = XyPresetBridge.readInt(raw.up, XyBridgeConst.DIR_KEY_MISSING); // aca.java:22
+    d.up = XyPresetBridge.readInt(raw.up, XyBridgeConst.DIR_KEY_MISSING); // yz.java:22
     d.right = XyPresetBridge.readInt(raw.right, XyBridgeConst.DIR_KEY_MISSING); // :23
     d.down = XyPresetBridge.readInt(raw.down, XyBridgeConst.DIR_KEY_MISSING); // :24
     d.left = XyPresetBridge.readInt(raw.left, XyBridgeConst.DIR_KEY_MISSING); // :25
-    // aca.java:32 外层字段；缺省 1（DirectionBean.java:150-154 构造器 walk_on=1，Gson 走构造器）
+    // yz.java:32 外层字段；缺省 1（DirectionBean.java:150-154 构造器 walk_on=1，Gson 走构造器）
     if (raw.walk_on === undefined || raw.walk_on === null) {
       XyPresetBridge.warn(warnings,
         `direction 缺 walk_on：按 DirectionBean.java:150-154 构造器默认值 1 处理（会写静步尾）`);
     }
     d.walkOn = XyPresetBridge.readInt(raw.walk_on, XyBridgeConst.WALK_ON_DEFAULT);
-    d.walkKey = XyPresetBridge.readInt(raw.keycode_walk, 0); // aca.java:34
-    if (d.walkOn === XyBridgeConst.WALK_ON && d.walkKey <= 0) {
+    d.walkKey = XyPresetBridge.readInt(raw.keycode_walk, 0); // yz.java:34 getKeycode_walk()
+    // #117：新基准 yz.java:34 只认 walkKey>0（与 walk_on 无关）。
+    if (d.walkKey <= 0) {
       XyPresetBridge.warn(warnings,
-        'direction.walk_on=1 但 keycode_walk 未绑定（0）：编码器仍会写静步尾 [132][0][130]（源实现同样如此）');
+        'direction.keycode_walk 未绑定（<=0）：新基准 yz.java:34 只按 walkKey>0 写静步尾，本次不写（walk_on 不参与编码）');
+    } else if (d.walkOn !== XyBridgeConst.WALK_ON) {
+      XyPresetBridge.warn(warnings,
+        `direction.walk_on=${d.walkOn} 但 keycode_walk=${d.walkKey}>0：编码器（yz.java:34）仍会写静步尾`);
     }
     return d;
   }
 
-  /** 鼠标（`acf.java`；灵敏度取 moveSpeed，见文件头「陷阱 1」） */
+  /** 鼠标（`ze.java`；灵敏度取 moveSpeed，见文件头「陷阱 1」） */
   private static buildMouse(attr: XyJsonMouseAttr | null, warnings: Array<string>): XyMouse {
     const m: XyMouse = new XyMouse();
     if (attr === null) {
       XyPresetBridge.warn(warnings, 'mouse 缺少 attribute：圆心与灵敏度按 0 处理');
       return m;
     }
-    m.centerX = XyPresetBridge.readInt(attr.centerX, 0); // acf.java:23
+    m.centerX = XyPresetBridge.readInt(attr.centerX, 0); // ze.java:23
     m.centerY = XyPresetBridge.readInt(attr.centerY, 0);
-    m.moveSpeed = XyPresetBridge.readInt(attr.moveSpeed, 0); // acf.java:26（0 → 编码器取 32）
+    m.moveSpeed = XyPresetBridge.readInt(attr.moveSpeed, 0); // ze.java（0 → 编码器取 32）
+    m.resetTime = XyPresetBridge.readInt(attr.resetTime, 0); // #106 MouseAttribute.resetTime（缺省 0）
     const hasSpeed: boolean = attr.speed !== undefined && attr.speed !== null;
     const hasMoveSpeed: boolean = attr.moveSpeed !== undefined && attr.moveSpeed !== null;
     if (hasSpeed && !hasMoveSpeed) {
@@ -698,14 +720,14 @@ export class XyPresetBridge {
     return m;
   }
 
-  /** 摇杆（`ace.java`） */
+  /** 摇杆（`zd.java`） */
   private static buildMotion(raw: XyJsonMotion, index: number, warnings: Array<string>): XyMotion {
     const m: XyMotion = new XyMotion();
     let attr: XyJsonMotionAttr | null = null;
     if (raw.attribute !== undefined && raw.attribute !== null && typeof raw.attribute === 'object') {
       attr = raw.attribute;
     }
-    m.motionId = XyPresetBridge.readInt(raw.motionId, XyBridgeConst.MOTION_ID_MISSING); // ace.java:26
+    m.motionId = XyPresetBridge.readInt(raw.motionId, XyBridgeConst.MOTION_ID_MISSING); // zd.java:26
     if (raw.motionId === undefined || raw.motionId === null) {
       XyPresetBridge.warn(warnings,
         `motions[${index}] 缺少顶层 motionId：按 0 处理 → 编码成 134（KMC_SPACE），不是 130（KMC_RIGHT_SHIFT）`);
@@ -714,10 +736,10 @@ export class XyPresetBridge {
       XyPresetBridge.warn(warnings, `motions[${index}] 缺少 attribute：圆心/半径/锁跑键按 0 处理`);
       return m;
     }
-    m.centerX = XyPresetBridge.readInt(attr.centerX, 0); // ace.java:27
+    m.centerX = XyPresetBridge.readInt(attr.centerX, 0); // zd.java:27
     m.centerY = XyPresetBridge.readInt(attr.centerY, 0);
-    m.r = XyPresetBridge.readInt(attr.r, 0); // ace.java:30（px）
-    m.lockRun = XyPresetBridge.readInt(attr.lock_run, 0); // ace.java:32
+    m.r = XyPresetBridge.readInt(attr.r, 0); // zd.java:30（px）
+    m.lockRun = XyPresetBridge.readInt(attr.lock_run, 0); // zd.java:32
     if (m.r < 0) {
       XyPresetBridge.warn(warnings,
         `motions[${index}].attribute.r=${m.r}（负哨兵）：源实现不裁剪，将缩放成负数写入 u16（不确定项 2）`);
@@ -725,7 +747,7 @@ export class XyPresetBridge {
     return m;
   }
 
-  /** 单个按键（`acd.java`）：`onDown` 优先，退化到紧凑平铺写法 */
+  /** 单个按键（`zc.java`）：`onDown` 优先，退化到紧凑平铺写法 */
   private static buildKey(raw: XyJsonKey, index: number, warnings: Array<string>): XyKey {
     const k: XyKey = new XyKey();
     let attr: XyJsonKeyAttr | null = null;
@@ -761,7 +783,7 @@ export class XyPresetBridge {
         `keys[${index}] type 为 0：acd 无对应分支，不产生字节（记录数仍 +1）`);
     } else if (XyBridgeConst.SERIALIZED_TYPES.indexOf(k.type) < 0) {
       XyPresetBridge.warn(warnings,
-        `keys[${index}] type=${k.type} 不在 acd 的 9 个分支内（1/3/7/8/10/13/17/20/23），不产生字节（记录数仍 +1）`);
+        `keys[${index}] type=${k.type} 不在 zc 的编码分支内（1/3/4/5/6/7/8/10/13/17/20/23/24/26/27），不产生字节（记录数仍 +1）`);
     }
     // endX/endY 缺省按 Gson 语义 = 0（与 PresetCodec 一致；不再用编辑器哨兵 -101）
     if (k.type === XyOp.TYPE_DOUBLE_POINT &&
@@ -778,40 +800,73 @@ export class XyPresetBridge {
     k.keyCode = XyPresetBridge.readInt(raw.keyCode, XyBridgeConst.KEY_CODE_MISSING);
 
     if (attr !== null) {
-      k.freq = XyPresetBridge.readInt(attr.freq, 0); // acd.java:108/135/190
-      k.upmouse = XyPresetBridge.readInt(attr.upmouse, 0); // acd.java:77/159/181/197
-      k.r = XyPresetBridge.readInt(attr.r, 0); // acd.java:221（仅 type3）
-      k.mobaController = XyPresetBridge.readInt(attr.mobaController, 0); // acd.java:217
+      k.freq = XyPresetBridge.readInt(attr.freq, 0); // zc.java:108/135/190
+      k.upmouse = XyPresetBridge.readInt(attr.upmouse, 0); // zc.java:77/159/181/197
+      k.r = XyPresetBridge.readInt(attr.r, 0); // zc.java:221（仅 type3）
+      k.mobaController = XyPresetBridge.readInt(attr.mobaController, 0); // zc.java:217
       let support: XyJsonSupport | null = null;
       if (attr.support !== undefined && attr.support !== null && typeof attr.support === 'object') {
         support = attr.support;
       }
-      k.switchKey = support === null ? 0 : XyPresetBridge.readInt(support.switchKey, 0); // acd.java:115
+      k.switchKey = support === null ? 0 : XyPresetBridge.readInt(support.switchKey, 0); // zc.java:115
       // abw.e():105-114 读的是第一个 type==20 的 support1..4；这里如实填到每个键上，由 deriveSupport 取第一个 type20
       k.support1 = support === null ? 0 : XyPresetBridge.readInt(support.support1, 0);
       k.support2 = support === null ? 0 : XyPresetBridge.readInt(support.support2, 0);
       k.support3 = support === null ? 0 : XyPresetBridge.readInt(support.support3, 0);
       k.support4 = support === null ? 0 : XyPresetBridge.readInt(support.support4, 0);
+      // #105：KeyBean.KeyAttribute.getMacroAttributes()（KeyBean.java:647-664）：
+      // macroAttributes[] 非空优先；否则退回旧单数 macroAttribute（getMacroAttributes 的 fallback）。
+      const macroIds: Array<number> = [];
       let macro: XyJsonMacro | null = null;
-      if (attr.macroAttribute !== undefined && attr.macroAttribute !== null &&
+      let macroProvided: boolean = false;
+      if (attr.macroAttributes !== undefined && attr.macroAttributes !== null) {
+        if (Array.isArray(attr.macroAttributes) && attr.macroAttributes.length > 0) {
+          const arr: Array<XyJsonMacro> = attr.macroAttributes;
+          for (let mi = 0; mi < arr.length; mi++) {
+            const one: XyJsonMacro | null = XyPresetBridge.asMacro(arr[mi]);
+            if (one === null) {
+              continue;
+            }
+            macroProvided = true;
+            const id: number = XyPresetBridge.readInt(one.macroId, 0);
+            if (id > 0) {
+              macroIds.push(id);
+            }
+          }
+        }
+      }
+      if (macroIds.length === 0 && attr.macroAttribute !== undefined && attr.macroAttribute !== null &&
         typeof attr.macroAttribute === 'object') {
         macro = attr.macroAttribute;
+        macroProvided = true;
+        const id: number = XyPresetBridge.readInt(macro.macroId, 0);
+        if (id > 0) {
+          macroIds.push(id);
+        }
       }
-      k.macroId = macro === null ? 0 : XyPresetBridge.readInt(macro.macroId, 0); // acd.java:209-212
+      k.macroIds = macroIds;
+      k.macroId = macroIds.length > 0 ? macroIds[0] : 0;
       if (k.type === XyOp.TYPE_MACRO_UTMAN) {
-        // 宏槽位索引由编码器算（acv.java:257-269），本层只如实填 macroId
+        // 宏槽位索引由编码器算（zo.java:263-281），本层只如实填 macroIds
         k.macroIndex = -1;
-        // acv.java:259-265 要求「宏存在且 actions.size()>0」才占槽；本仓无宏库（macro_touch.d 未接入），
-        // 无法证实宏存在 → 按「无宏」处理：macroValid=false，不占槽、不写 [136][key][idx]
         k.macroValid = false;
-        if (macro === null) {
+        if (!macroProvided) {
           XyPresetBridge.warn(warnings,
-            `keys[${index}] type=23 缺 attribute.macroAttribute.macroId：按 0 处理`);
+            `keys[${index}] type=23 缺 attribute.macroAttribute/macroAttributes.macroId：按 0 处理`);
         }
         XyPresetBridge.warn(warnings,
           `keys[${index}] type=23（按键宏）：本仓无宏库，按无宏处理（macroValid=false）：不占宏槽、` +
-          '不写 136 记录，记录数仍按原版 +1');
+          '不写 136 记录（记录数按 zc.java 口径）');
       }
+      // #103/B4：type26 三段延迟真实 JSON 路径是 attribute.support.deltaTime1..3
+      // （KeyBean.KeyAttribute.getDeltaTime1() 转发 this.support.deltaTime1，KeyBean:467-479）；
+      // 兼容旧写法/历史样本的顶层 attribute.deltaTime1..3（support 未给时回退）。
+      const sd1: number | null | undefined = support === null ? undefined : support.deltaTime1;
+      const sd2: number | null | undefined = support === null ? undefined : support.deltaTime2;
+      const sd3: number | null | undefined = support === null ? undefined : support.deltaTime3;
+      k.deltaTime1 = XyPresetBridge.readInt(sd1 !== undefined && sd1 !== null ? sd1 : attr.deltaTime1, 0);
+      k.deltaTime2 = XyPresetBridge.readInt(sd2 !== undefined && sd2 !== null ? sd2 : attr.deltaTime2, 0);
+      k.deltaTime3 = XyPresetBridge.readInt(sd3 !== undefined && sd3 !== null ? sd3 : attr.deltaTime3, 0);
       if (attr.points !== undefined && attr.points !== null) {
         if (!Array.isArray(attr.points)) {
           XyPresetBridge.warn(warnings, `keys[${index}].attribute.points 不是数组，已忽略`);
@@ -833,7 +888,7 @@ export class XyPresetBridge {
     }
     if (k.type === XyOp.TYPE_MUTIPOINT && k.points.length === 0) {
       XyPresetBridge.warn(warnings,
-        `keys[${index}] type=8（分身触点）但 attribute.points 为空：不产生字节（acd.java:141-152 遍历 points）`);
+        `keys[${index}] type=8（分身触点）但 attribute.points 为空：不产生字节（zc.java:141-152 遍历 points）`);
     }
     return k;
   }
@@ -904,6 +959,13 @@ export class XyPresetBridge {
 
   private static asKey(v: XyJsonKey | null | undefined): XyJsonKey | null {
     if (v === undefined || v === null || typeof v !== 'object') {
+      return null;
+    }
+    return v;
+  }
+
+  private static asMacro(v: XyJsonMacro | null | undefined): XyJsonMacro | null {
+    if (v === undefined || v === null || typeof v !== 'object' || Array.isArray(v)) {
       return null;
     }
     return v;

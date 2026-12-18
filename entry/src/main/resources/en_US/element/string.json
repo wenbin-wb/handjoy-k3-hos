@@ -58,7 +58,7 @@
     },
     {
       "name": "privacy_content",
-      "value": "This app uses Bluetooth only when you initiate it, to connect to HandJoy input devices and display their input, firmware and connection status for configuration and troubleshooting. All data stays on this device; nothing is uploaded and no personal data is collected."
+      "value": "This app connects to HandJoy input devices over Bluetooth or USB when you initiate it. It reads device input, firmware and connection status for setup and troubleshooting, and writes key mappings and other configuration to the device only after you confirm (USB dongle writes have no read-back verification; the device result is authoritative).\n\nThe app accesses the network only when you tap \"Check for catalog updates\", to download public catalog indexes and preset files (built-in presets work offline; you may also enter a custom catalog source). It only downloads public files and does not upload your mappings or personal information.\n\nBackground keep-alive requests a long-running task only while a device is connected and the option is enabled, to maintain the Bluetooth connection.\n\nSettings, mappings and diagnostic logs are stored in the app's local sandbox and can be cleared by \"Reset local settings\" in Settings. Exported files and shared mappings go only where you send them via the system file picker or share sheet. The app requests only permissions for Bluetooth, network access and background keep-alive; it does not request location, contacts, calendar or other unrelated permissions. Saving files uses the system file picker and needs no storage permission."
     },
     {
       "name": "nav_mapping",

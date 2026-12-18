@@ -48,12 +48,20 @@ entry/src/main/ets/
 │   ├── AppLog.ets                     # hilog + 内存环形日志（诊断页数据源）
 │   ├── SettingsStore.ets              # preferences 封装的设置读写
 │   ├── BreakpointUtil.ets             # 响应式断点
-│   └── DeviceCapability.ets           # 型号能力矩阵
+│   ├── DeviceCapability.ets           # 型号能力矩阵
+│   ├── DeviceHub.ets / DeviceHubSelfTest.ets  # 统一设备门面（BLE/USB 快照+能力矩阵）与自检
+│   ├── EditStore.ets                  # 「我的配置」本地存档（filesDir/mappings）
+│   ├── HjConst.ets / XyUuids.ets      # BLE 协议常量 / 逍遥通道 UUID
+│   └── PermissionUtil.ets / TutorialLinks.ets  # 权限申请封装 / 教程链接
 ├── protocol/                          # 纯逻辑：0x67 帧、各命令解析、自检
 ├── mapping/                           # 纯逻辑：映射预置模型/编解码/资源库/自检
-├── ble/                               # BLE 连接层 + 会话状态中枢（多页订阅）
+│   ├── CatalogModel.ets / CatalogSync.ets  # 在线目录校验模型 / 异步同步+本地缓存
+│   ├── ConfigShare.ets                # 分享文本编解码
+│   └── PresetSelfTest.ets             # 预置 / 目录自检
+├── ble/                               # BLE 连接层（HjBleCentral）+ 会话状态中枢（HjSession）+ USB 幽眼会话
+├── editor/                            # 编辑器辅助模块（截图背景、配置表、安全区、子键位）
 ├── service/KeepAlive.ets              # 后台长时任务
-├── view/Widgets.ets                   # 通用组件（卡片/信息行/徽标/键帽/操作块/空态）
+├── view/                              # 公共 UI 组件（Widgets.ets 等纯展示）+ 面板（UsbDevicePanel 等）
 └── pages/                             # 页面（Index 为 Navigation 宿主 + 首页）
 ```
 
@@ -72,7 +80,7 @@ entry/src/main/ets/
 | 高频输入事件 | 页面内缓冲区 + 120ms 合批刷新 | 鼠标移动可达 100+/s，逐条 setState 会掉帧 |
 | 页面入参 | `NavPathStack.pushPath({ name, param })` | 当前页面无需参数，预留 |
 | 偏好设置 | `SettingsStore`（preferences） | 开关即时生效并持久化 |
-| 跨页共享 | 默认不用全局 `AppStorage`（唯一例外：`editor.pendingPreset` 预置→编辑器一次性传递） | 会话状态走 `HjSession`；`AppStorage` 只用于 PresetPage→EditorPage 的一次性暂存（#59：未连接时明示「仅暂存」，编辑器 aboutToAppear 消费）。 |
+| 跨页共享 | 非会话的少量跨页一次性传递/UI 标记走 `AppStorage`；会话状态走 `HjSession` | 实际使用（#142 更正，并非「唯一例外」）：`editor.pendingPreset`、`editor.pendingSavedName`（PresetPage/DevicePage→EditorPage）、`last_applied_preset`（DeviceHub→首页提示）、首页/编辑器引导标记（`HOME_GUIDE_KEY`/`EDITOR_GUIDE_KEY`）、设置页强制布局档位与序号（`AppStorageKey.LAYOUT_OVERRIDE[_SEQ]`）。 |
 
 ---
 
@@ -80,16 +88,16 @@ entry/src/main/ets/
 
 | 项 | 实现 |
 |---|---|
-| 颜色令牌 | `resources/base/element/color.json`（浅色）+ `resources/dark/element/color.json`（深色），页面颜色已令牌化（代码级硬编码 `#` 已清零；`Color.White/Color.Black` 仅用于语义白/黑） |
+| 颜色令牌 | `resources/base/element/color.json`（浅色）+ `resources/dark/element/color.json`（深色）；pages/view 下已无硬编码 `#…` 色值字面量；系统语义色仅剩 `Color.White`（38 处）/`Color.Black`（1 处）+ `view/EditorSubPointNode.ets:56` 的 `Color.Blue`（#142 更正，非仅语义黑白） |
 | 尺寸令牌 | `resources/base/element/float.json`（圆角/间距/字号/触控最小尺寸 `touch_min=44vp`） |
-| 国际化 | `resources/base`（英文兜底）、`zh_CN`、`en_US` 三套 `string.json`（10 个框架级 key 全命中）；`AppScope` 应用名也做了 zh_CN/en_US；页面说明类文案仍为中文（见 §4 取舍说明） |
+| 国际化 | `resources/base`（英文兜底）、`zh_CN`、`en_US` 三套 `string.json`（各 18 个 key）；被业务引用的只有 11 个框架级 key / 12 处 `$r('app.string.*')`（隐私声明、页面标题、应用名），**界面以中文为主**，页面说明类文案未做双语（见 §4 取舍说明） |
 | 深浅色切换 | 设置页三选一（跟随系统/浅色/深色），写 `SettingsStore` 并在启动时 `setColorMode` |
 | 应用图标/启动页 | 沿用模板 `layered_image` 与 `startWindowBackground`（已补齐深浅色两套值） |
 
 > 已知取舍与覆盖范围（如实说明）：
 > 1. **已资源化**：应用名、页面标题（`nav_*`）、隐私声明全文、权限用途说明；**设置项标签仍是硬编码中文（未资源化）**；
 > 2. **仍为中文**：各卡片内的说明文案、协议术语（「摇杆」「帧 cmd=」）、诊断输出——这些属技术内容，翻译反而降低可读性，且英文用户极少；
-> 3. 当前 `$r('app.string.*')` 引用 key 在 base / zh_CN / en_US 三套资源中**完整覆盖**（可用脚本核对），不存在缺失 key 的运行时回退风险；**仅统计被引用的 12 处 app.string.*（10 个 key）**，页面说明类文案仍为中文（#35 更正）。
+> 3. 当前 `$r('app.string.*')` 引用 key 在 base / zh_CN / en_US 三套资源中**完整覆盖**（可用脚本核对），不存在缺失 key 的运行时回退风险；**仅统计被引用的 12 处 app.string.*（11 个 key）**，页面说明类文案仍为中文（#142 更正；此前写 10 个 key）。README 不再写「中英双语」。
 >
 > 后续若要完整双语，需把 pages 内的说明文案迁到资源（工作量约半天），已列入待办。
 
@@ -111,8 +119,8 @@ entry/src/main/ets/
 
 | 项 | 实现 |
 |---|---|
-| 长时任务 | `service/KeepAlive.ets`：`backgroundTaskManager.startBackgroundRunning(context, ['bluetoothInteraction'], wantAgent)`，声明 `KEEP_BACKGROUND_RUNNING`；失败仅告警不阻断（部分设备/场景不支持） |
-| API 依据 | `@ohos.resourceschedule.backgroundTaskManager.d.ts:771`（字符串数组重载）、`:1180`（`BLUETOOTH_INTERACTION = 5`） |
+| 长时任务 | `service/KeepAlive.ets`：`backgroundTaskManager.startBackgroundRunning(context, ['bluetoothInteraction'], wantAgent)`，声明 `KEEP_BACKGROUND_RUNNING`；`module.json5` 的 `abilities[EntryAbility].backgroundModes` 已声明 `["bluetoothInteraction"]`（#138 补上，缺它时系统会拒绝长时任务）；申请失败仅告警不阻断（部分设备/场景不支持），**实际生效仍需真机验证** |
+| API 依据 | `@ohos.resourceschedule.backgroundTaskManager.d.ts:856`（字符串数组重载）、`:1321`（`BLUETOOTH_INTERACTION = 5`，本机 SDK 2026-12-18 核对；行号随 SDK 版本可能变） |
 | 生命周期 | `EntryAbility.onCreate` 初始化会话/设置/保活上下文；页面 `aboutToAppear/aboutToDisappear` 成对订阅/退订；`onPageShow` 刷新断点 |
 | 资源释放 | BLE 监听器成对 `off()`、GATT `close()`、RSSI 定时器与合批定时器在清理路径统一停止 |
 
@@ -134,7 +142,7 @@ entry/src/main/ets/
 - 关键状态不只靠颜色表达（在线/离线同时有文字徽标）。
 - 键盘测试页的高亮同时改变背景色与文字色，色弱用户可分辨。
 - （第四轮 #70）Toggle 的 `accessibilityText` 含当前值；可点 Text/行补 `accessibilityRole` / `accessibilitySelected`；诊断页日志操作（只看错误/复制/导出/清空）最小 44vp 热区；`ActionTile` 补 role/focusable/tabIndex。
-- （第四轮 #64）正文用品牌色走 `brand_text`（浅 #1E64D6 / 深 #7FA8FF），不再直接用 `brand`；`text_tertiary` 两套均 ≥4.5:1。
+- （第四轮 #64）正文用品牌色走 `brand_text`（浅 `#A62C14` / 深 `#FF9278`，`resources/base|dark/element/color.json`），不再直接用 `brand`；`text_tertiary` 两套均 ≥4.5:1（#142 更正旧值 `#1E64D6`/`#7FA8FF`）。
 
 ---
 
@@ -142,10 +150,12 @@ entry/src/main/ets/
 
 | 层级 | 手段 |
 |---|---|
-| 协议逻辑 | `protocol/HjSelfTest.ets` 102 项断言（纯逻辑，不依赖硬件；`HjSelfTest.add(report, …)` 102 处） |
+| 协议逻辑 | `protocol/HjSelfTest.ets` 105 项断言（2026-12-18 计 `HjSelfTest.add(` 105 处；纯逻辑，不依赖硬件）；其他组：Xiaoyao/Macro/Youyan/Edit/XyPresetBridge/Preset/Catalog/DeviceHub 自检 |
 | 映射预置逻辑 | `mapping/PresetSelfTest.ets`（正例/反例/往返/资源可读性） |
 | 页面可达性 | 模拟器实机安装 + 逐页截图（tablet 档位已验；手机档位用「强制布局档位」验证版式；2in1 暂未声明） |
 | 静态检查 | `devecocli check lint`（DevEco Code Linter） |
+| 无头自检 | 第四轮 #139B：`node tools/run-selftest.mjs`（`tools/check.sh`/`check.ps1` 会调用；Node ≥22.7 的 `--experimental-transform-types`；`--list` 列组；失败退出码 1，Node 过低退出码 2）。只覆盖 pure-logic 自检，不替代 build/lint；不含需 ResourceManager 的 `runPresetLibrarySelfTest` |
+| 目录数据校验 | `python3 tools/validate-catalog.py`（#139A 起哈希按 LF 归一化口径，Windows CRLF 检出不再误报）；`build-catalog.py --check` |
 | 构建 | `devecocli build`（clean + 增量均通过，无 ArkTS 告警） |
 
 ---
@@ -163,5 +173,5 @@ entry/src/main/ets/
 ### 异常日志约定（#31）
 
 - `AppLog.warn/info/error/debug(tag, text, err?)` 第三参传异常对象：主日志自动带 `code`/`message`，`stack` 追加在同一日志条目内（`\nstack/…`，不再拆成 DEBUG 行，普通模式也能留住）；hilog 统一 `%{private}s`；`debug()` 只在 `setVerbose(true)`（专业模式）时记录。
-- 日志写入/导出统一 `AppLog.sanitize`（#67）：MAC 只留末 4 位、`名称="…"`/`「…」` 折叠、长 hex/长数字折叠；导出前再次脱敏。
+- 日志写入/导出统一 `AppLog.sanitize`（#67，按 #140 复核更正）：MAC 只留末 4 位；设备名按**具体模式**折叠——`名称="…"`、`已连接：… 协议=`、`正在连接 ……`（#140B 补上）→ `<设备>`；长 hex/长数字折叠。**不做全局的 `「…」` 折叠**（「…」大量是普通 UI 文案，见 AppLog.sanitize 注释）；用户自定义宏名是否进日志仍待源头治理（#140，见 docs/39）。导出前再次脱敏。
 - `catch` 块必须记录异常对象；只有清理阶段的二次异常/返回默认值的纯探测允许注释后忽略，且不得吞掉业务失败。

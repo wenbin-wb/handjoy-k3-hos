@@ -2,12 +2,12 @@
  * 按键宏库（应用侧，`MacroUtmanBean[]`，对齐 `macro_touch.d`）的纯逻辑 + 0x2100 写包计划。
  *
  * 依据（`re/android/jadx/sources/`，均为真行号）：
- * - `acv.java:246-272`：写映射前从宏库按 **映射里 type23 按键顺序** 收集宏（`getKeys()`），
+ * - `zo.java:246-272`：写映射前从宏库按 **映射里 type23 按键顺序** 收集宏（`getKeys()`），
  *   `macroId → 槽位` 写进 `acd.a`（HashMap，后写覆盖 → 同 macroId 取最后槽位），
  *   累计 <5 才追加，然后 `abyVar.a(i)` 的 **i（0 起）** 就是 0x2100 头包第 4 字节的宏索引。
- * - `acv.java:259`：只有宏存在且 `actions.size() > 0` 才占槽。
+ * - `zo.java:259`：只有宏存在且 `actions.size() > 0` 才占槽。
  * - 1.30.3.3326 `z1/yx.java:28-58`：一个宏的字节流 = 动作(+循环时过滤 cancelRepeat 的第二遍 + `[34][d]`)；
- *   旧包 `aby.java#c():32-79` 不读 runMode，新基准已改（#96）；
+ *   旧包 `yx.java#c():32-79` 不读 runMode，新基准已改（#96）；
  *   `MacroKeyBean.java:18-19` 默认 `duration=15`、`slideDuration=90`。
  *
  * 本模块不碰 BLE，也不 import UI；只做模型操作、槽位推导与写包计划（可被 MacroSelfTest 直接验证）。
@@ -152,10 +152,21 @@ export class MacroStore {
 
   // ────────────────────────────────────── type23 绑定维护
 
+  /** #105：EditControl 的生效宏 id 列表（多宏 macroIds 优先，空则回退旧单数 macroId） */
+  static effectiveIds(c: EditControl): Array<number> {
+    if (c.macroIds.length > 0) {
+      return c.macroIds;
+    }
+    if (c.macroId > 0) {
+      return [c.macroId];
+    }
+    return [];
+  }
+
   /**
    * 按宏库重算所有 type23 按键的 `macroValid` 与 `macroIndex`：
    * - macroId 指向宏库里「存在且 actions.length>0」的宏 → macroValid=true、macroIndex=-1（保存时由
-   *   XiaoyaoCodec.macroIndexMap 按 type23 顺序重算槽位，对齐 acv.java:259-263）。
+   *   XiaoyaoCodec.macroIndexMap 按 type23 顺序重算槽位，对齐 zo.java:259-263）。
    * - 宏不存在 / 无动作 → macroValid=false、macroIndex=-1（不占槽；acd 不写 136）。
    * - **回读 legacy**：macroId=0 且 macroIndex>=0（设备回读只带槽位）→ 原样保留，不破坏回读字节。
    */
@@ -166,22 +177,27 @@ export class MacroStore {
       if (c.type !== XyOp.TYPE_MACRO_UTMAN) {
         continue;
       }
-      if (c.macroId === 0 && c.macroIndex >= 0) {
+      const ids: Array<number> = MacroStore.effectiveIds(c);
+      if (ids.length === 0 && (c.macroIndex >= 0 || c.macroIndexes.length > 0)) {
         continue; // 回读 legacy，无 macroId 可对
       }
-      const m: MacroDef | null = MacroStore.findMacro(mapping.macros, c.macroId);
-      if (m !== null && m.actions.length > 0) {
-        c.macroValid = true;
-        c.macroIndex = -1;
-      } else {
-        c.macroValid = false;
-        c.macroIndex = -1;
+      let allOk: boolean = ids.length > 0;
+      for (let j = 0; j < ids.length; j++) {
+        const m: MacroDef | null = MacroStore.findMacro(mapping.macros, ids[j]);
+        if (m === null || m.actions.length === 0) {
+          allOk = false;
+        }
+      }
+      c.macroValid = allOk;
+      c.macroIndex = -1;
+      if (ids.length > 0) {
+        c.macroId = ids[0];
       }
     }
   }
 
   /**
-   * 按 acv.java:255-265 的收集顺序返回要写进设备的宏（槽位即下标，0 起、最多 5 个）。
+   * 按 zo.java:255-265 的收集顺序返回要写进设备的宏（槽位即下标，0 起、最多 5 个）。
    * 输入是 `controls` 顺序（Android getKeys()），不是宏库数组顺序。
    * 不做 macroId 去重（与 Java 一致：同一宏被两个 type23 引用会占两个槽）。
    */
@@ -194,9 +210,12 @@ export class MacroStore {
       if (c.type !== XyOp.TYPE_MACRO_UTMAN || !c.macroValid) {
         continue;
       }
-      const m: MacroDef | null = MacroStore.findMacro(mapping.macros, c.macroId);
-      if (m !== null && m.actions.length > 0) {
-        set.macros.push(m);
+      const ids: Array<number> = MacroStore.effectiveIds(c);
+      for (let j = 0; j < ids.length && set.macros.length < limit; j++) {
+        const m: MacroDef | null = MacroStore.findMacro(mapping.macros, ids[j]);
+        if (m !== null && m.actions.length > 0) {
+          set.macros.push(m);
+        }
       }
     }
     return MacroCodec.orderForDevice(set, limit);
@@ -215,26 +234,31 @@ export class MacroStore {
       if (c.type !== XyOp.TYPE_MACRO_UTMAN) {
         continue;
       }
+      const ids: Array<number> = MacroStore.effectiveIds(c);
       if (c.macroValid) {
-        validType23++;
-        const m: MacroDef | null = MacroStore.findMacro(mapping.macros, c.macroId);
-        if (m === null) {
-          errs.push(`按键宏（${c.uid.length > 0 ? c.uid : `controls[${i}]`}）指向不存在的宏 id=${c.macroId}`);
-          continue;
+        validType23 += ids.length;
+        for (let j = 0; j < ids.length; j++) {
+          const m: MacroDef | null = MacroStore.findMacro(mapping.macros, ids[j]);
+          if (m === null) {
+            errs.push(`按键宏（${c.uid.length > 0 ? c.uid : `controls[${i}]`}）指向不存在的宏 id=${ids[j]}`);
+            continue;
+          }
+          if (checked.indexOf(m.macroId) >= 0) {
+            continue;
+          }
+          checked.push(m.macroId);
+          const one: Array<string> = MacroCodec.validate(m, byteLimit, bufferCap);
+          for (let k = 0; k < one.length; k++) {
+            errs.push(`宏「${m.name.length > 0 ? m.name : m.macroId}」：${one[k]}`);
+          }
         }
-        if (checked.indexOf(m.macroId) >= 0) {
-          continue;
+      } else if (ids.length > 0 && c.macroIndex < 0 && c.macroIndexes.length === 0) {
+        for (let j = 0; j < ids.length; j++) {
+          const m: MacroDef | null = MacroStore.findMacro(mapping.macros, ids[j]);
+          const why: string = m === null ? '宏库中不存在该宏' : '该宏没有动作';
+          errs.push(`按键宏（${c.uid.length > 0 ? c.uid : `controls[${i}]`}）绑定的宏 id=${ids[j]} 未生效：${why}；` +
+            '请补动作或解绑后再保存');
         }
-        checked.push(m.macroId);
-        const one: Array<string> = MacroCodec.validate(m, byteLimit, bufferCap);
-        for (let k = 0; k < one.length; k++) {
-          errs.push(`宏「${m.name.length > 0 ? m.name : m.macroId}」：${one[k]}`);
-        }
-      } else if (c.macroId > 0 && c.macroIndex < 0) {
-        const m: MacroDef | null = MacroStore.findMacro(mapping.macros, c.macroId);
-        const why: string = m === null ? '宏库中不存在该宏' : '该宏没有动作';
-        errs.push(`按键宏（${c.uid.length > 0 ? c.uid : `controls[${i}]`}）绑定的宏未生效：${why}；` +
-          '请补动作或解绑后再保存');
       }
     }
     const limit: number = slotLimit > 0 ? slotLimit : MACRO_SLOT_MAX;
@@ -254,7 +278,7 @@ export class MacroStore {
     for (let i = 0; i < ms.length; i++) {
       const p: MacroWritePlan = new MacroWritePlan();
       p.macro = ms[i];
-      p.slot = i; // aby.java：`abyVar.a(i)`，i 从 0 开始；adl.java:144 头包第 4 字节
+      p.slot = i; // yx.java：`abyVar.a(i)`，i 从 0 开始；adl.java:144 头包第 4 字节
       p.bytes = MacroCodec.encode(ms[i], screenMin, bufferCap);
       out.push(p);
     }

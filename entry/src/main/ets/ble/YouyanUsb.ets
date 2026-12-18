@@ -16,7 +16,7 @@
 import { BusinessError, usbManager } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AppLog } from '../common/AppLog';
-import { YouyanBytes, YouyanFrame, YouyanFrameReader } from '../protocol/YouyanProtocol';
+import { YouyanFrame, YouyanFrameReader } from '../protocol/YouyanProtocol';
 
 /** USB 相关错误码（SDK d.ts；集中常量避免魔法值） */
 export class YouyanUsbCode {
@@ -29,6 +29,10 @@ export class YouyanUsbCode {
   static readonly FS_WOULD_BLOCK: number = 13900034;
   /** 无配件（getAccessoryList 抛 14400004）：正常状态，不刷错误 */
   static readonly NO_ACCESSORY: number = 14400004;
+  /** #109：USB Host 真实断线类错误（access denied 14400001 / no such device 14400008 / pipe invalid 14400013） */
+  static readonly HOST_ACCESS_DENIED: number = 14400001;
+  static readonly HOST_NO_DEVICE: number = 14400008;
+  static readonly HOST_PIPE_INVALID: number = 14400013;
 }
 
 /** 连线方式 */
@@ -134,6 +138,8 @@ export class YouyanUsb {
   /** USB Host bulk 传输超时（ms；`afx` 读用 10、写用 500） */
   private static readonly HOST_READ_TIMEOUT_MS: number = 100;
   private static readonly HOST_WRITE_TIMEOUT_MS: number = 500;
+  /** #109：连续「无数据/超时」日志的节流间隔（不刷屏，也不把超时累计成掉线） */
+  private static readonly HOST_TRANSIENT_LOG_MS: number = 10000;
 
   hooks: YouyanUsbHooks = new YouyanUsbHooks();
   private reader: YouyanFrameReader = new YouyanFrameReader();
@@ -527,8 +533,22 @@ export class YouyanUsb {
     });
   }
 
+  /**
+   * #109：只有「真实错误」（access denied / no such device / pipe invalid）才累计到
+   * MAX_CONSECUTIVE_ERRORS 并 onLost。超时（bulkTransfer reject 或返回 -1）只代表本轮没数据：
+   * 基准 Android `z1/afx.java:39-47` 的 10ms 超时只让本轮 read 返回，外层 `afu.java:97-100`
+   * 的 `while(e) b()` 会无限重新进入读循环 —— 超时 ≠ 掉线，静止 ≥1.5s 不能判连接丢失。
+   * 成功读到数据（或正常返回 0 空闲）会重置计数。
+   */
+  static isHostFatalReadError(code: number): boolean {
+    return code === YouyanUsbCode.HOST_ACCESS_DENIED || code === YouyanUsbCode.HOST_NO_DEVICE ||
+      code === YouyanUsbCode.HOST_PIPE_INVALID;
+  }
+
   private async hostReadLoop(gen: number): Promise<void> {
     let consecutiveErrors: number = 0;
+    let transientStreak: number = 0;
+    let lastTransientLogAt: number = 0;
     while (!this.stopRequested && gen === this.generation) {
       const pipe: usbManager.USBDevicePipe | null = this.hostPipe;
       const ep: usbManager.USBEndpoint | null = this.hostEpIn;
@@ -544,9 +564,20 @@ export class YouyanUsb {
           return;
         }
         const err: BusinessError = e as BusinessError;
+        if (!YouyanUsb.isHostFatalReadError(err.code)) {
+          // 超时（SDK 未公开固定错误码）或未知类型：按本轮无数据处理，只退避继续读，不计连续错误
+          transientStreak += 1;
+          if (transientStreak === 1 || Date.now() - lastTransientLogAt >= YouyanUsb.HOST_TRANSIENT_LOG_MS) {
+            lastTransientLogAt = Date.now();
+            AppLog.info(YouyanUsb.TAG,
+              `USB Host 读超时/无数据（${err.code} ${err.message}），本轮跳过并继续读（已连续 ${transientStreak} 次）`);
+          }
+          await this.sleep(YouyanUsb.EMPTY_READ_BACKOFF_MS);
+          continue;
+        }
         consecutiveErrors += 1;
         if (consecutiveErrors >= YouyanUsb.MAX_CONSECUTIVE_ERRORS) {
-          AppLog.warn(YouyanUsb.TAG, `USB Host 连续读异常（${err.code} ${err.message}）`, err);
+          AppLog.warn(YouyanUsb.TAG, `USB Host 真实读错误连续 ${consecutiveErrors} 次（${err.code} ${err.message}）`, err);
           this.stopRequested = true;
           this.hooks.onLost(err.code);
           return;
@@ -559,19 +590,25 @@ export class YouyanUsb {
         return;
       }
       if (n > 0) {
+        // 成功读到数据：重置所有计数
+        if (transientStreak > 0) {
+          AppLog.info(YouyanUsb.TAG, `USB Host 恢复收包（此前连续 ${transientStreak} 次超时/无数据）`);
+        }
+        transientStreak = 0;
         consecutiveErrors = 0;
         this.onChunk(buf.slice(0, n));
       } else if (n < 0) {
-        // -1：驱动异常；做有限退避后重试，连续失败则断开
-        consecutiveErrors += 1;
-        if (consecutiveErrors >= YouyanUsb.MAX_CONSECUTIVE_ERRORS) {
-          AppLog.warn(YouyanUsb.TAG, 'USB Host bulkTransfer 连续返回 -1');
-          this.stopRequested = true;
-          this.hooks.onLost(0);
-          return;
+        // -1（SDK 文档：driver abnormal）也可能由超时/无数据引起（issue #109）→ 同样按本轮无数据处理，不断线
+        transientStreak += 1;
+        if (transientStreak === 1 || Date.now() - lastTransientLogAt >= YouyanUsb.HOST_TRANSIENT_LOG_MS) {
+          lastTransientLogAt = Date.now();
+          AppLog.info(YouyanUsb.TAG,
+            `USB Host bulkTransfer 返回 -1（本轮无数据），继续读（已连续 ${transientStreak} 次）`);
         }
-        await this.sleep(YouyanUsb.ERROR_BACKOFF_MS);
+        await this.sleep(YouyanUsb.EMPTY_READ_BACKOFF_MS);
       } else {
+        // 0 字节：本轮没数据（正常空闲，不是错误）
+        transientStreak = 0;
         consecutiveErrors = 0;
         await this.sleep(YouyanUsb.EMPTY_READ_BACKOFF_MS);
       }
