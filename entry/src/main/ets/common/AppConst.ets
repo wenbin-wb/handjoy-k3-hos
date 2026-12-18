@@ -43,6 +43,10 @@ export class StoreKey {
   static readonly DEVELOPER_MODE: string = 'developer_mode';
   /** 编辑器对齐用的游戏截图（相册 URI，仅本机保存） */
   static readonly EDITOR_BG_URI: string = 'editor_bg_uri';
+  /** 按游戏分开的对齐截图 URI key 前缀（key = 前缀 + 游戏包名；空游戏沿用旧的 EDITOR_BG_URI） */
+  static readonly EDITOR_BG_URI_BY_GAME_PREFIX: string = 'editor_bg_uri_by_game_';
+  /** 最近进入的方案游戏 id（首页一级游戏卡片显示「上次使用」） */
+  static readonly LAST_GAME_ID: string = 'last_game_id';
   /**
    * 手动指定的设备型号 type（-1 = 自动识别）。
    * 本应用扩展：设备广播名识别不出型号时手动纠正能力判定。

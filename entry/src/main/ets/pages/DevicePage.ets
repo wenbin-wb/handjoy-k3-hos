@@ -365,7 +365,7 @@ export struct DevicePage {
         this.getUIContext().showAlertDialog({
           title: '还没有可微调的当前配置',
           message: `${this.hubSnap.modelLabel} 走 USB 直连，协议没有回读，App 读不到设备里现有的键位。\n\n` +
-            '请先在「推荐配置」或「我的配置」里选一份并写入；写入成功后会自动保存本地副本，下次可直接微调。',
+            '请先在「选择方案」里按游戏选一份预设并写入；写入成功后会自动保存本地副本，下次可直接微调。',
           primaryButton: {
             value: '去选择方案',
             action: (): void => {

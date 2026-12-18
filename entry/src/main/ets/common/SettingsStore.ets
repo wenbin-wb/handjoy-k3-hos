@@ -347,12 +347,30 @@ export class SettingsStore {
   }
 
   /** 编辑器对齐背景图（相册 URI；空串表示未设置） */
-  static getEditorBgUri(): string {
-    return SettingsStore.getStr(StoreKey.EDITOR_BG_URI, '');
+  /**
+   * 编辑器对齐背景：按游戏包名分开存（截图跟游戏走）。
+   * game 为空 → 旧单图 key（兼容旧的无游戏配置）；**不跨游戏回退**（没设就是空，不借别的游戏图）。
+   */
+  static getEditorBgUri(game: string = ''): string {
+    const g: string = game === undefined || game === null ? '' : game.trim();
+    if (g.length === 0) {
+      return SettingsStore.getStr(StoreKey.EDITOR_BG_URI, '');
+    }
+    return SettingsStore.getStr(StoreKey.EDITOR_BG_URI_BY_GAME_PREFIX + g, '');
   }
 
-  static setEditorBgUri(uri: string): void {
-    SettingsStore.put(StoreKey.EDITOR_BG_URI, uri);
+  static setEditorBgUri(uri: string, game: string = ''): void {
+    const g: string = game === undefined || game === null ? '' : game.trim();
+    const key: string = g.length === 0 ? StoreKey.EDITOR_BG_URI : StoreKey.EDITOR_BG_URI_BY_GAME_PREFIX + g;
+    SettingsStore.put(key, uri);
+  }
+
+  static getLastGameId(): string {
+    return SettingsStore.getStr(StoreKey.LAST_GAME_ID, '');
+  }
+
+  static setLastGameId(gameId: string): void {
+    SettingsStore.put(StoreKey.LAST_GAME_ID, gameId === undefined || gameId === null ? '' : gameId);
   }
 
   static setColorMode(v: number): void {

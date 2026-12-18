@@ -395,17 +395,13 @@ export struct LoadDataPanel {
           }
         }, (meta: EditedMappingMeta) => `sa-${meta.name}-${meta.updatedAt}-${this.loadKind}-${this.loadSelName}`)
 
-        // ---- 分组 3：官方预置 ----
+        // ---- 官方预设只读：这里不再提供直接载入官方预设的入口 ----
+        // （从「首页 → 选择方案 → 游戏 → 复制并微调」进入，先复制成我的配置再编辑）
         ListItem() {
-          Text('官方预置').fontSize(12).fontColor($r('app.color.editor_text_tertiary')).width('100%')
+          Text('官方预设只读：请从「选择方案 → 选游戏 → 复制并微调」进入。')
+            .fontSize(11).fontColor($r('app.color.editor_text_tertiary')).width('100%')
             .padding({ top: 8, bottom: 4, left: 8 })
         }
-        ForEach(this.presetNames, (name: string) => {
-          ListItem() {
-            this.loadRow(this.presetLabel(name),
-              this.loadedFrom === ('预置:' + name) ? '当前' : '', 4, name)
-          }
-        }, (name: string) => `pr-${name}-${this.loadKind}-${this.loadSelName}`)
       }
       .width('100%')
       .layoutWeight(1)

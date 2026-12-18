@@ -689,7 +689,7 @@ export struct UsbDevicePanel {
           .lineHeight(17)
           .width('100%')
         if (this.savedList.length === 0) {
-          EmptyTip('还没有本地存档：在「推荐配置」选一个写入，或在编辑器里「保存到本地」。')
+          EmptyTip('还没有本地存档：在「选择方案」里按游戏选一个预设写入，或在编辑器里「保存到本地」。')
         }
         ForEach(this.savedList, (m: EditedMappingMeta) => {
           Row({ space: 8 }) {

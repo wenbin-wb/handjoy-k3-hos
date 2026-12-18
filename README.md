@@ -34,7 +34,7 @@
 | 使用必看 / 快捷键速查 / 新手引导 | ✅ | `pages/HelpPage.ets` + Index/Settings 入口；编辑器 3 步对齐引导卡、显眼导入截图、使用帮助浮层 |
 | 横屏异形屏避让 | ✅ 静态 | `editor/EditorSafeArea.ets` + `view/SafeArea.ets`（AvoidArea CUTOUT/SYSTEM/NAVIGATION_INDICATOR，px→vp，画布全屏不内缩）；真机横屏截图待验 |
 | 固件信息与升级链路 | ⚠️ 只读 | 协议已逆向（见 `docs/archive/08-firmware-oad.md`），写入需真机联调后才开放 |
-| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 105 + 预置 78（解析 34 + 目录 27 + 同步 9 + 分享解包 8）+ 内置预设库 37（诊断页预置合计 115）+ 逍遥编码 90 + 预置桥接 54 + 宏 79 + 编辑器 89 + 幽眼 USB 55 + 统一设备能力矩阵 16 项；日志可复制或导出文件（#66/#67 后默认不含原始帧，导出已脱敏） |
+| 协议自检 / 预置自检 / 宏自检 / 编辑器自检 / 日志导出 | ✅ | 协议 105 + 预置 81（解析 34 + 目录 30 + 同步 9 + 分享解包 8）+ 内置预设库 37（诊断页预置合计 118）+ 逍遥编码 90 + 预置桥接 54 + 宏 79 + 编辑器 89 + 幽眼 USB 55 + 统一设备能力矩阵 16 项；日志可复制或导出文件（#66/#67 后默认不含原始帧，导出已脱敏） |
 | 深浅色 / 中英双语 / 手机-平板自适应（2in1 暂未声明，见 #46） | ✅ | 断点三档 + 资源令牌 |
 | 首启隐私声明 / **运行时权限申请** / 权限最小化 / 后台保活 | ✅ | 未授权时扫描置灰并引导申请；蓝牙长时任务可开关 |
 | 键鼠映射注入 / 宏执行 | ❌ | 平台限制，见 docs/04 |
@@ -102,6 +102,7 @@ App 内路径：`扫描设备 → 连接 K3 → 输入测试确认按键上报 �
 | [docs/33-k3-realdevice-verification-round9.md](docs/33-k3-realdevice-verification-round9.md) | K3 真机验证记录（2026-12-17）：第六～七轮 UI/文案通过；在线同步 404→公开仓库+Pages 后「更新成功 16 项/已是最新」；GATT 超时/RSSI 单次告警；未验写入项 |
 | [docs/34-ui-redesign.md](docs/34-ui-redesign.md) | 去 AI 味 UI 重设计、原版设备图/RSSI、型号化输入测试、配置分享/接收、真机验证记录、后续设备切换/USB 自动识别与独立复核修复（§11）、剩余对齐缺口 |
 | [docs/35-unified-device-refactor.md](docs/35-unified-device-refactor.md) | 统一设备模型与交互重构的**方案 + 2026-12-18 实施记录（§6）**：DeviceHub 把 BLE/USB 合并为一个「当前设备」；首页/设备/预设/编辑器/输入测试/设置同一套逻辑；D4 无回读本地副本闭环、按型号筛选；真机验证与未验边界 |
+| [docs/36-game-first-preset-ia.md](docs/36-game-first-preset-ia.md) | 游戏优先的方案库两级 IA（一级游戏卡片 → 二级官方预设 + 该游戏我的配置）、官方预设只读与复制后微调、我的配置按游戏归属/更改所属游戏、对齐背景截图跟游戏走；含真机走查 |
 | [docs/28-apk-1.30.3.3326-diff.md](docs/28-apk-1.30.3.3326-diff.md) | **基准升级至 `1.30.3.3326` 对比报告**：协议差异、新增 USB 设备（K5/K6/New K5）、D4 幽眼专项说明与新旧类名映射 |
 
 ### 协议与实现参考
@@ -144,6 +145,7 @@ python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432   # �
 
 ## 六、验证状态
 
+- 2026-12-18 **游戏优先方案库 + 按游戏背景**：一级 8 张游戏卡片（不再平铺所有方案）；二级官方预设只读 + 「我的配置 · 这个游戏」；官方详情只能「复制并微调」（`官方预设 · 副本.json` 带 `game`）；我的配置可「更改所属游戏」；编辑器对齐截图按 `mapping.game` 独立存储/加载（`editor_bg_uri_by_game_com.netease.hyxd` + `editor_bg_com.netease.hyxd.png`），切和平精英的配置无背景、切回荒野行动恢复。详见 [docs/36](docs/36-game-first-preset-ia.md) §8。
 - 2026-12-18 **统一设备模型最终改造（P0–P4）**：`devecocli build` **BUILD SUCCESSFUL**；`devecocli check lint` **0 error / 16 warning**；统一设备能力矩阵自检 **16/16**（诊断页真机）；真机 D4：推荐配置按型号筛选 → 写入 → 「我的配置」出现 `D4 · 当前配置` 本地副本 → 首页「微调当前键位」打开副本 → 编辑器「发送到 USB 幽眼」→ 同副本更新；InputPage USB 进入/退出 `ReportMode 1/0` 由 hilog 证实。详见 [docs/35 §6](docs/35-unified-device-refactor.md)。同轮修复：16 份内置预置缺 `direction/mouse` 导致推荐无法写入（重建预置 + 同名内置优先）、本地副本名冒号非法、USB 单包/宏上限 500。**K3 BLE 本轮未接真机复验**（如实记 docs/35 §6.7）。
 - 2026-12-18 UI 重做/优化 + D4 真机联调：`devecocli build` **BUILD SUCCESSFUL**；`devecocli check lint` **0 error / 16 warning**，全部是必要的 `@Component` vs `@Builder` 性能提醒（见 docs/34 §13）；幽眼协议自检 **55/55**（含 2 条真机回包 fixture + 4 条 USB 输入解析断言）。
 - 更早第五轮清理：`devecocli build` 0 error/0 告警；`devecocli check lint` 0 error/9 warning；`devecocli check arkts` 0 error（65 文件/22 条声明型 warning）。

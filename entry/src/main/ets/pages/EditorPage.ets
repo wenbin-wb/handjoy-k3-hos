@@ -164,6 +164,8 @@ export struct EditorPage {
   /** 对齐截图透明度（0..1，默认 1=原图）与显隐开关（#16：工具栏快捷开关 + 滑杆） */
   @State bgOpacity: number = 1;
   @State bgVisible: boolean = true;
+  /** 背景加载请求序号：连续切游戏/配置时旧请求晚到只释放、不覆盖当前画布（防串图） */
+  private bgLoadSeq: number = 0;
   /** 上次读取的设备映射（用于对比）。
    * 浮动面板：0=无 1=属性 2=列表 3=存档 */
   @State panelTab: number = 0;
@@ -504,7 +506,7 @@ export struct EditorPage {
     await this.enterConfigMode();
     // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）。
     // 这个 await 的续体只更新 bgPixelMap/bgPath，不再包含任何生命周期副作用。
-    this.bgPath = SettingsStore.getEditorBgUri();
+    this.bgPath = SettingsStore.getEditorBgUri(this.bgGameKey());
     await this.loadBackground(this.bgPath);
   }
 
@@ -579,6 +581,8 @@ export struct EditorPage {
     // #83：解除 avoidAreaChange 监听（getLastWindow 晚到回调由 avoidSeq 丢弃）
     this.unbindAvoidArea();
     // #68A：释放对齐截图 PixelMap，避免每次导入/离页留下原生内存
+    // 先作废在途的背景加载（晚到的 createPixelMap 结果只释放，不再写状态）
+    this.bgLoadSeq += 1;
     const oldBg: image.PixelMap | undefined = this.bgPixelMap;
     this.bgPixelMap = undefined;
     this.releasePixelMap(oldBg);
@@ -657,21 +661,51 @@ export struct EditorPage {
     }
   }
 
-  /** 背景图沙箱路径（固定文件名，覆盖式保存，不占空间） */
+  /** 当前映射所属游戏（包名；空 = 未归类，沿用旧单图）。截图跟游戏走：不同游戏各用各的。 */
+  private bgGameKey(): string {
+    return this.mapping.game.length > 0 ? this.mapping.game.trim() : '';
+  }
+
+  /** 背景图沙箱路径：按游戏分开（游戏包名安全化）；未归类沿用旧 editor_bg.png */
   private bgFilePath(): string {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      return `${ctx.filesDir}/editor_bg.png`;
+      const g: string = this.bgGameKey();
+      if (g.length === 0) {
+        return `${ctx.filesDir}/editor_bg.png`;
+      }
+      const safe: string = g.replace(/[^A-Za-z0-9._-]/g, '_');
+      return `${ctx.filesDir}/editor_bg_${safe}.png`;
     } catch (e) {
       return '';
     }
   }
 
-  /** 从沙箱文件加载背景为 PixelMap；失败则清空状态并记录原因（不静默） */
+  /**
+   * 按当前 mapping.game 重新载入对齐背景（切换数据/加载另一游戏的配置后调用）。
+   * 没有为该游戏设过截图时 loadBackground('') 会清掉旧 PixelMap，不会串用别的游戏截图。
+   * 最新请求为准由 loadBackground 的 bgLoadSeq 保证（旧请求晚到只释放结果，不写状态）。
+   */
+  private async reloadGameBackground(): Promise<void> {
+    try {
+      await this.loadBackground(SettingsStore.getEditorBgUri(this.bgGameKey()));
+    } catch (e) {
+      AppLog.warn('ui', '切换游戏背景失败', e);
+    }
+  }
+
+  /**
+   * 从沙箱文件加载背景为 PixelMap；失败则清空状态并记录原因（不静默）。
+   * 竞态：连续切换游戏/配置时旧请求可能晚到 → 单调递增 bgLoadSeq，过期结果只释放、不落到当前画布；
+   * 过期请求失败也不能清当前游戏的 key（forGame 是调用开始时应捕获的那一个）。
+   */
   private async loadBackground(path: string): Promise<void> {
+    const seq: number = ++this.bgLoadSeq;
+    const forGame: string = this.bgGameKey();
     if (path.length === 0) {
       const old: image.PixelMap | undefined = this.bgPixelMap;
       this.bgPixelMap = undefined;
+      this.bgPath = '';
       await this.releasePixelMap(old);
       return;
     }
@@ -681,17 +715,24 @@ export struct EditorPage {
       file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
       source = image.createImageSource(file.fd);
       const next: image.PixelMap = await source.createPixelMap();
+      if (seq !== this.bgLoadSeq) {
+        await this.releasePixelMap(next);
+        return;
+      }
       // #68A：替换前先释放旧 PixelMap，再挂新图
       const old: image.PixelMap | undefined = this.bgPixelMap;
       this.bgPixelMap = next;
+      this.bgPath = path;
       await this.releasePixelMap(old);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
-      const old: image.PixelMap | undefined = this.bgPixelMap;
-      this.bgPixelMap = undefined;
-      await this.releasePixelMap(old);
-      this.bgPath = '';
-      SettingsStore.setEditorBgUri('');
+      if (seq === this.bgLoadSeq) {
+        const old: image.PixelMap | undefined = this.bgPixelMap;
+        this.bgPixelMap = undefined;
+        this.bgPath = '';
+        await this.releasePixelMap(old);
+        SettingsStore.setEditorBgUri('', forGame);
+      }
       AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}`, e);
     } finally {
       // #68A：ImageSource 必须在 finally 释放（createPixelMap 抛异常也不能泄漏）
@@ -842,7 +883,7 @@ export struct EditorPage {
       }
     }
     this.bgPath = dst;
-    SettingsStore.setEditorBgUri(dst);
+    SettingsStore.setEditorBgUri(dst, this.bgGameKey());
     await this.loadBackground(dst);
     if (this.bgPixelMap !== undefined) {
       // 新截图默认全不透明并显示：避免沿用上次调低的透明度导致导入后看不见
@@ -867,7 +908,7 @@ export struct EditorPage {
     await this.releasePixelMap(old);
     this.bgOpacity = 1;
     this.bgVisible = true;
-    SettingsStore.setEditorBgUri('');
+    SettingsStore.setEditorBgUri('', this.bgGameKey());
     const p: string = this.bgFilePath();
     if (p.length > 0) {
       try {
@@ -3458,6 +3499,7 @@ export struct EditorPage {
     this.loadedFrom = '';
     this.markClean();
     this.touch();
+    this.reloadGameBackground();
     this.status = '已载入预置：' + EditCodec.summary(this.mapping);
   }
 
@@ -3781,6 +3823,7 @@ export struct EditorPage {
       // 载入替换后刷新未保存基线（#15）
       this.markClean();
       this.touch();
+      this.reloadGameBackground();
       this.status = `已导入预置 ${name}：${EditCodec.summary(this.mapping)}`;
     } catch (e) {
       this.status = `导入预置失败：${(e as BusinessError).code}`;
@@ -3875,6 +3918,9 @@ export struct EditorPage {
       const prevMacros: Array<MacroDef> = this.mapping.macros;
       this.mapping = EditCodec.fromXy(cfg, this.screenMin());
       this.mapping.macros = prevMacros;
+      // 设备回读只带数字 gameId（不是目录 id），不能可靠映射到某个游戏；不继承旧归属 → 进「未归类」，
+      // 免把另一游戏的设备内容错归到旧游戏（独立复核发现；背景随后按未归类的旧单图 key 走）。
+      this.mapping.game = '';
       const relinked: number = MacroStore.relinkReadback(this.mapping);
       // #80：保留 A/M 来源槽位（A=1 / M=2）；写回目标槽由「保存到外设」入口决定，
       // 不再在读取时强制归一 A（否则读 M 再保存会悄悄写到 A）。
@@ -3884,6 +3930,7 @@ export struct EditorPage {
       // 读取替换后刷新未保存基线（#15）
       this.markClean();
       this.touch();
+      this.reloadGameBackground();
       this.loadedFrom = slot === XyConst.SLOT_A ? 'A空间' : 'M空间';
       // A/M「配置名」等效（原版 DeviceInfoActivity.onReadDeviceInfoReady：
       // 设备只存 gameId，原版用本地游戏库反查名字，查不到显示 game_other「其他」）
@@ -3921,6 +3968,7 @@ export struct EditorPage {
     // 载入替换后刷新未保存基线（#15）
     this.markClean();
     this.touch();
+    this.reloadGameBackground();
     this.status = `已加载存档：${name}（${EditCodec.summary(m)}）`;
   }
 
@@ -4250,6 +4298,7 @@ export struct EditorPage {
   private restoreDefaultMap(): void {
     let loaded: EditMapping | null = null;
     let source: string = '';
+    const keepGame: string = this.mapping.game; // 恢复默认不清掉所属游戏（背景截图跟游戏走）
     if (this.presetNames.length > 0) {
       const name: string = this.presetNames[0];
       try {
@@ -4275,6 +4324,7 @@ export struct EditorPage {
       loaded.screenMin = this.screenMin();
     }
     this.mapping = loaded;
+    this.mapping.game = keepGame;
     if (this.hubSnap.type >= 0) {
       this.mapping.deviceType = this.hubSnap.type;
     }
@@ -4283,6 +4333,7 @@ export struct EditorPage {
     this.loadedFrom = '';
     this.markClean();
     this.touch();
+    this.reloadGameBackground();
     this.status = source.length > 0 ? `已恢复默认：${source}` : '未找到匹配的默认键位，已清空画布';
   }
 
@@ -4305,6 +4356,7 @@ export struct EditorPage {
       this.loadedFrom = '';
       this.markClean();
       this.touch();
+      this.reloadGameBackground();
       this.status = '已恢复自动存档：' + EditCodec.summary(this.mapping);
     };
     if (!this.isDirty()) {

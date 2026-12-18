@@ -391,6 +391,13 @@ export function runCatalogSelfTest(): Array<PresetTestItem> {
     equal(items, '#84 搜索：无命中返回空数组（不是 null）', '0', `${CatalogModel.searchGames(games, 'zzzz').length}`);
     equal(items, '#84 按 id 找游戏：不存在返回 null', 'null',
       `${CatalogModel.findGame(games, 'nope') === null ? 'null' : 'found'}`);
+    // 我的配置按游戏归属：EditMapping.game 是包名（androidPackages 任一），大小写不敏感
+    const byPkg: CatalogGame | null = CatalogModel.findGameByPackage(games, 'COM.TENCENT.TMGP.CF');
+    equal(items, '按包名找游戏（大小写不敏感）→ cf', 'cf', `${byPkg !== null ? byPkg.id : '-'}`);
+    equal(items, '按包名找游戏：未知包名返回 null', 'null',
+      `${CatalogModel.findGameByPackage(games, 'com.example.nope') === null ? 'null' : 'found'}`);
+    equal(items, '按包名找游戏：空串返回 null', 'null',
+      `${CatalogModel.findGameByPackage(games, '   ') === null ? 'null' : 'found'}`);
   }
 
   const pOk = CatalogModel.validatePreset('pubgm', CatalogFixture.PRESET_JSON, ['pubgm', 'cf']);

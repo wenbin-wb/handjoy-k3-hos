@@ -643,6 +643,27 @@ export class CatalogModel {
     return null;
   }
 
+  /**
+   * 按包名找游戏（任一 androidPackages，大小写不敏感）；找不到返回 null。
+   * 用于「我的配置按游戏归属」：EditMapping.game 存的是游戏包名。
+   */
+  static findGameByPackage(games: Array<CatalogGame>, pkg: string): CatalogGame | null {
+    const raw: string = pkg === undefined || pkg === null ? '' : pkg;
+    const p: string = raw.trim().toLowerCase();
+    if (p.length === 0) {
+      return null;
+    }
+    for (let i = 0; i < games.length; i++) {
+      const pkgs: Array<string> = games[i].androidPackages;
+      for (let k = 0; k < pkgs.length; k++) {
+        if (pkgs[k].toLowerCase() === p) {
+          return games[i];
+        }
+      }
+    }
+    return null;
+  }
+
   /** 全部游戏 id（按 games 顺序） */
   static gameIds(games: Array<CatalogGame>): Array<string> {
     const out: Array<string> = [];
