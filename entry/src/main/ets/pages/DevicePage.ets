@@ -47,6 +47,13 @@ export struct DevicePage {
   private static readonly RECOIL_MIN: number = 0;
   private static readonly RECOIL_MAX: number = 100;
   private static readonly RECOIL_COUNT: number = 4;
+  /**
+   * #146：4 档压枪力度对应的游戏内快捷键角标。
+   * 来源：仓库既有文案（`HelpPage.shortcutCard` / `view/EditorHelpOverlay.ets` / 本文件 785 行原有说明）
+   * 已一致写明「游戏中按 Win/Ctrl + 1/2/3/4 快捷切换第 1–4 组压枪力度」——按既有口径第 N 组对应数字键 N，
+   * 这里只是把已确认的文案拆成每张卡片的角标，不新增未核实的映射。
+   */
+  private static readonly RECOIL_HOTKEYS: Array<string> = ['Win/Ctrl+1', 'Win/Ctrl+2', 'Win/Ctrl+3', 'Win/Ctrl+4'];
 
   private hub: DeviceHub = DeviceHub.get();
   private listener: DeviceListener = new DeviceListener();
@@ -734,26 +741,43 @@ export struct DevicePage {
           // #82-3：「压枪档 1–4」切换（复用原 4 组力度控件）——点选后作为当前编辑/复制目标
           Row({ space: 10 }) {
             ForEach(this.recoilValues(), (v: number, idx: number) => {
-              Column({ space: 4 }) {
-                Text(`压枪档 ${idx + 1}`)
-                  .fontSize($r('app.float.font_caption'))
-                  .fontColor($r('app.color.text_tertiary'))
-                Text(this.recoilReady() ? `${v}` : '--')
-                  .fontSize($r('app.float.font_metric'))
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_text') : $r('app.color.text_primary'))
-                if (this.snap.xyRecoilCur === idx) {
-                  Text('键盘当前档')
-                    .fontSize($r('app.float.font_caption'))
-                    .fontColor($r('app.color.brand_text'))
-                } else if (this.recoilEditIdx === idx) {
-                  Text('正在编辑')
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Column({ space: 4 }) {
+                  Text(`压枪档 ${idx + 1}`)
                     .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_tertiary'))
+                  Text(this.recoilReady() ? `${v}` : '--')
+                    .fontSize($r('app.float.font_metric'))
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.snap.xyRecoilCur === idx ? $r('app.color.brand_text') : $r('app.color.text_primary'))
+                  if (this.snap.xyRecoilCur === idx) {
+                    Text('键盘当前档')
+                      .fontSize($r('app.float.font_caption'))
+                      .fontColor($r('app.color.brand_text'))
+                  } else if (this.recoilEditIdx === idx) {
+                    Text('正在编辑')
+                      .fontSize($r('app.float.font_caption'))
+                      .fontColor($r('app.color.text_tertiary'))
+                  } else if (!this.recoilReady()) {
+                    // #146：空闲/未读取槽位的生效条件说明——先读取才有力度可切，避免玩家以为快捷键能直接生效
+                    Text('需先读取')
+                      .fontSize($r('app.float.font_caption'))
+                      .fontColor($r('app.color.text_tertiary'))
+                  }
                 }
+                .width('100%')
+                .padding({ top: 8, bottom: 8 })
+
+                // #146：角标标注该槽位对应的游戏内热键（见 RECOIL_HOTKEYS 注释的文案来源）
+                Text(DevicePage.RECOIL_HOTKEYS[idx])
+                  .fontSize($r('app.float.font_micro'))
+                  .fontColor($r('app.color.text_tertiary'))
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .backgroundColor($r('app.color.bg_card_alt'))
+                  .borderRadius($r('app.float.radius_pill'))
+                  .margin({ top: 4, right: 4 })
               }
               .layoutWeight(1)
-              .padding({ top: 8, bottom: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .borderRadius($r('app.float.radius_card'))
               .backgroundColor(this.recoilEditIdx === idx ? $r('app.color.brand_soft') : $r('app.color.btn_secondary_bg'))
@@ -775,7 +799,8 @@ export struct DevicePage {
                 // #38：重建 dialog，确保第 2–4 组使用本次 slot/value
                 this.openRecoilDialog(idx + 1, v);
               })
-              .accessibilityText(`压枪档 ${idx + 1} 压枪力度 ${this.recoilReady() ? v : '未读取'}${this.recoilEditIdx === idx ? '，正在编辑' : ''}`)
+              .accessibilityText(`压枪档 ${idx + 1}，快捷键 ${DevicePage.RECOIL_HOTKEYS[idx]}，` +
+                `压枪力度 ${this.recoilReady() ? v : '未读取'}${this.recoilEditIdx === idx ? '，正在编辑' : ''}`)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
             }, (v: number, idx: number) => `recoil-${idx}-${v}`)
           }

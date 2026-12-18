@@ -91,6 +91,12 @@ export struct InputPage {
   private pending: Array<InputRow> = [];
   private flushTimer: number = -1;
   private pressedCodes: Set<number> = new Set<number>();
+  /**
+   * #146：滚轮没有「按住」语义（每次滚动都是一次性增量事件），要在键位网格里给「滚轮上/下」
+   * 做实时高亮只能人为维持一段短暂的高亮窗口；这里记录每个合成键码（`K.KEY_M_WHEEL_UP/DOWN`）
+   * 对应的 setTimeout 句柄，到时自动从 `pressedCodes` 移除，连续滚动会不断顺延而不是常亮。
+   */
+  private wheelFlashTimers: Map<number, number> = new Map<number, number>();
   /** 轨迹采样节流时间戳 */
   private mouseTrailAt: number = 0;
   private joyLeftTrailAt: number = 0;
@@ -147,6 +153,11 @@ export struct InputPage {
    * （每事件仍累积普通字段坐标，只是不再逐事件写 @State），比逐事件写状态更省。
    */
   private static readonly TRAIL_SAMPLE_MS: number = 50;
+  /**
+   * #146：「滚轮上/下」高亮块的瞬时点亮时长（毫秒）。滚轮没有持续按住的物理状态，
+   * 180ms 足够玩家肉眼确认「滚了一下」，又不会因为连续滚动而看起来像常亮。
+   */
+  private static readonly WHEEL_FLASH_MS: number = 180;
 
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
@@ -205,6 +216,11 @@ export struct InputPage {
       clearTimeout(this.flushTimer);
       this.flushTimer = -1;
     }
+    // #146：清掉滚轮高亮的残留定时器，避免页面销毁后 setTimeout 回调仍去写已销毁组件的 @State。
+    this.wheelFlashTimers.forEach((timer: number): void => {
+      clearTimeout(timer);
+    });
+    this.wheelFlashTimers.clear();
     // #14/#94：释放本页的配置模式令牌（引用计数归零才恢复 HID / ReportMode(0)）。
     // EditorPage 在栈里仍持有令牌时，这里不会下发 HID(0) 把编辑器里的外设切回普通模式。
     const wasConnected: boolean = this.hubSnap.connected;
@@ -307,6 +323,12 @@ export struct InputPage {
       this.pushMouseTrail(ev.x, ev.y);
     } else if (ev.kind === HjEventKind.MOUSE_WHEEL) {
       this.pendingWheelText = `${ev.wheel}`;
+      // #146：滚轮没有「按下/松开」两态，借用按键高亮网格做瞬时闪烁，方便确认映射触发。
+      if (ev.wheel > 0) {
+        this.flashCode(K.KEY_M_WHEEL_UP);
+      } else if (ev.wheel < 0) {
+        this.flashCode(K.KEY_M_WHEEL_DOWN);
+      }
     } else if (ev.kind === HjEventKind.JOYSTICK) {
       // #6：新版固件 130 帧左右摇杆各发一路（motionId 1=左 2=右）；V2/HY 摇杆帧恒为左（motionId=1）。
       // 旧事件缺字段（motionId=0）按左处理，保持兼容。
@@ -343,6 +365,26 @@ export struct InputPage {
       }
     }
     this.pressed = next;
+  }
+
+  /**
+   * #146：把一个合成键码（目前只用于 `K.KEY_M_WHEEL_UP` / `K.KEY_M_WHEEL_DOWN`）短暂加入
+   * `pressedCodes` 再自动移除，复用同一套按键高亮渲染路径。连续滚动会不断顺延已有定时器，
+   * 不会叠加出多个定时器各自把它删早。
+   */
+  private flashCode(code: number): void {
+    this.pressedCodes.add(code);
+    this.setPressedChanged(Array.from(this.pressedCodes));
+    const existing: number | undefined = this.wheelFlashTimers.get(code);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+    }
+    const timer: number = setTimeout(() => {
+      this.pressedCodes.delete(code);
+      this.setPressedChanged(Array.from(this.pressedCodes));
+      this.wheelFlashTimers.delete(code);
+    }, InputPage.WHEEL_FLASH_MS);
+    this.wheelFlashTimers.set(code, timer);
   }
 
   /** 触摸板轨迹（原版 RockerAndTouchTestFragment 第二个 StickTraceView，走 b()） */
@@ -1270,6 +1312,21 @@ export struct InputPage {
       new KeyDef('鼠标右', K.KEY_M_RIGHT, true)
     ];
     rows.push(r4);
+
+    // #146：鼠标中键 / 滚轮上下 / 侧键 EX1-EX5 实时高亮——此前网格只有鼠标左右两键，
+    // 验证映射是否触发时看不到这些按键是否被正确上报。
+    const r5: KeyRow = new KeyRow();
+    r5.keys = [
+      new KeyDef('鼠标中', K.KEY_M_MIDDLE, true),
+      new KeyDef('滚轮上', K.KEY_M_WHEEL_UP, true),
+      new KeyDef('滚轮下', K.KEY_M_WHEEL_DOWN, true),
+      new KeyDef('EX1', K.HJMOUSE_EX1, false),
+      new KeyDef('EX2', K.HJMOUSE_EX2, false),
+      new KeyDef('EX3', K.HJMOUSE_EX3, false),
+      new KeyDef('EX4', K.HJMOUSE_EX4, false),
+      new KeyDef('EX5', K.HJMOUSE_EX5, false)
+    ];
+    rows.push(r5);
     return rows;
   }
 }

@@ -59,6 +59,11 @@ export class EditorToolbarCallbacks {
   /** #95：工具栏实测宽度（vp，每次布局变化回调）→ EditorPage 用它按安全区算拖动边界 */
   onWidthChange: (width: number) => void = (width: number): void => {
   };
+  /** #147：轻量撤销/重做历史栈——撤销到上一次「拖动结束」或「增删控件」之前的状态 */
+  onUndo: () => void = (): void => {
+  };
+  onRedo: () => void = (): void => {
+  };
 }
 
 @Component
@@ -80,6 +85,9 @@ export struct EditorToolbar {
   @Prop hasMouse: boolean = false;
   /** #95：窄横屏时由父页自适应缩窄透明度滑杆宽度（默认 64，最小 24） */
   @Prop bgSliderWidth: number = 64;
+  /** #147：撤销/重做栈是否非空——为空时按钮置灰但仍可点（点击只提示「没有可撤销的操作」） */
+  @Prop canUndo: boolean = false;
+  @Prop canRedo: boolean = false;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
   private panBaseX: number = 0;
   private panBaseY: number = 0;
@@ -187,6 +195,36 @@ export struct EditorToolbar {
           action: (): void => { this.callbacks.onAddMouse(); }
         }
       ])
+
+      // #147：轻量撤销/重做——只记录「拖动结束」与「增删控件」两类操作，不做到像素级每次拖动都入栈。
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.arrow_counterclockwise'))
+          .fontSize(17)
+          .fontColor([this.canUndo ? $r('app.color.editor_text_primary') : $r('app.color.editor_text_disabled')])
+      }
+      .width($r('app.float.touch_sm'))
+      .height($r('app.float.touch_sm'))
+      .backgroundColor($r('app.color.editor_button_bg'))
+      .borderRadius(9)
+      .accessibilityText('撤销上一步拖动或增删操作')
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick(() => {
+        this.callbacks.onUndo();
+      })
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(17)
+          .fontColor([this.canRedo ? $r('app.color.editor_text_primary') : $r('app.color.editor_text_disabled')])
+      }
+      .width($r('app.float.touch_sm'))
+      .height($r('app.float.touch_sm'))
+      .backgroundColor($r('app.color.editor_button_bg'))
+      .borderRadius(9)
+      .accessibilityText('重做上一步被撤销的操作')
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick(() => {
+        this.callbacks.onRedo();
+      })
 
       // 截图入口：图标按钮，点按从相册选择对齐游戏截图；使用说明见首次引导卡与帮助浮层。
       Stack({ alignContent: Alignment.Center }) {

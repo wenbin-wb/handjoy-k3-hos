@@ -4,6 +4,7 @@
  * 说明：鸿蒙端无法注入触摸，这里提供「配置数据可读、可校验、可导出」能力，便于与原安卓版配置互通。
  */
 import { common } from '@kit.AbilityKit';
+import { bundleManager, Want } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { uniformTypeDescriptor } from '@kit.ArkData';
@@ -37,6 +38,7 @@ import {
   ConfigShare, ShareExtractResult, SHARE_FORMAT_JSON, MAX_SHARE_TEXT_CHARS
 } from '../mapping/ConfigShare';
 import { UiButton } from '../view/DesignComponents';
+import { RenameMappingDialog } from '../view/Dialogs';
 import { ConfigShareSheet } from '../view/ConfigShareSheet';
 import { SafeAreaWatcher, SafeInsets } from '../view/SafeArea';
 
@@ -141,6 +143,12 @@ export struct PresetPage {
   private selectSeq: number = 0;
   /** 正在进行的在线检查的取消令牌（用户点「取消检查」或页面销毁时 cancel()） */
   private syncCancel: CatalogSyncCancel | null = null;
+  /**
+   * #146：「重命名 / 复制为新配置」共用的文本输入弹窗。
+   * CustomDialogController 构造期会静态捕获初值，每次打开都按当前配置重建 controller；
+   * 要处理的原文件名通过闭包捕获（见 `openRenameDialog`/`openDuplicateDialog`），不需要额外字段。
+   */
+  private renameDialog: CustomDialogController | undefined = undefined;
   /** 玩家语言下的常用配置名（确认弹窗 / 成功 toast 用；技术名 A 空间只留专业模式与日志） */
   private static readonly APPLY_SPACE_LABEL: string = '配置 1（常用 / 自动）';
 
@@ -644,6 +652,205 @@ export struct PresetPage {
       AppConst.TOAST_LONG_MS);
   }
 
+  // ───────────────────────── #146：「我的配置」重命名 / 复制为新配置 / 删除 ─────────────────────────
+
+  /** 新名字是否已被另一份本地配置占用（不含当前正在重命名的原名）。 */
+  private savedNameTaken(name: string, exceptName: string): boolean {
+    const existing: Array<EditedMappingMeta> = EditStore.list();
+    for (let i = 0; i < existing.length; i++) {
+      if (existing[i].name === name && name !== exceptName) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 输入弹窗的统一校验：格式（与 EditStore 保存时同一条规则）+ 是否重名。空串 = 合法。 */
+  private validateSavedName(name: string, exceptName: string): string {
+    const nameErr: string = EditStore.nameError(name);
+    if (nameErr.length > 0) {
+      return nameErr;
+    }
+    if (this.savedNameTaken(name, exceptName)) {
+      return `已有一份叫「${name}」的配置，换个名字试试`;
+    }
+    return '';
+  }
+
+  /** 打开「重命名配置」弹窗（只改本地存档的文件名，不改官方预设，不动设备）。 */
+  private openRenameDialog(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
+    const oldName: string = meta.name;
+    this.renameDialog = new CustomDialogController({
+      builder: RenameMappingDialog({
+        title: '重命名配置',
+        hint: '只改本地这份配置的名字，不会改动键位，也不会写入设备。',
+        name: oldName,
+        validate: (name: string): string => this.validateSavedName(name, oldName),
+        onSave: (name: string): void => {
+          this.renameSaved(oldName, name);
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center
+    });
+    this.renameDialog.open();
+  }
+
+  /**
+   * 重命名：读旧档 → 用新名字保存 → 成功后才删除旧档（写失败时旧档原样保留，不会丢配置）。
+   * 文件名即 EditStore 的主键；标题字段仅在它原本就等于旧文件名时同步成新名字，自定义标题不被覆盖。
+   */
+  private renameSaved(oldName: string, newName: string): void {
+    if (this.blockWhileApplying() || oldName === newName) {
+      return;
+    }
+    const err: string = this.validateSavedName(newName, oldName);
+    if (err.length > 0) {
+      showToast(this.getUIContext(), err, AppConst.TOAST_LONG_MS);
+      return;
+    }
+    let m: EditMapping | null = null;
+    try {
+      m = EditStore.load(oldName);
+    } catch (e) {
+      AppLog.warn('ui', '重命名：读取本地配置失败', e);
+    }
+    if (m === null) {
+      showToast(this.getUIContext(), '读取本地配置失败，可能已被删除', AppConst.TOAST_DEFAULT_MS);
+      this.loadSaved();
+      this.applyFilter();
+      return;
+    }
+    if (m.title === oldName) {
+      m.title = newName;
+    }
+    if (!EditStore.save(newName, m)) {
+      showToast(this.getUIContext(), '重命名失败，原配置未改动，请检查存储空间后重试', AppConst.TOAST_LONG_MS);
+      return;
+    }
+    if (!EditStore.remove(oldName)) {
+      // 新名字已写入成功、旧名没删掉：不假装成功，明确告知出现了两份，由用户决定去留
+      AppLog.warn('ui', `重命名：新档已写入但旧档删除失败（${oldName}）`);
+      this.loadSaved();
+      this.applyFilter();
+      showToast(this.getUIContext(),
+        `已保存为「${newName}」，但旧配置「${oldName}」未删除，请手动删除旧的那份`, AppConst.TOAST_LONG_MS);
+      return;
+    }
+    this.savedDetailVisible = false;
+    this.loadSaved();
+    this.applyFilter();
+    showToast(this.getUIContext(), `已重命名为「${newName}」`, AppConst.TOAST_DEFAULT_MS);
+  }
+
+  /** 打开「复制为新配置」弹窗：预填一个不与现有存档冲突的名字（基于原配置名）。 */
+  private openDuplicateDialog(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
+    const oldName: string = meta.name;
+    const suggested: string = this.uniqueSavedName(`${oldName} · 副本`);
+    this.renameDialog = new CustomDialogController({
+      builder: RenameMappingDialog({
+        title: '复制为新配置',
+        hint: '会另存一份独立副本（键位完全相同），原配置保持不变。',
+        name: suggested,
+        confirmLabel: '复制',
+        validate: (name: string): string => this.validateSavedName(name, ''),
+        onSave: (name: string): void => {
+          this.duplicateSaved(oldName, name);
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center
+    });
+    this.renameDialog.open();
+  }
+
+  /** 复制：读旧档 → 以新名字另存（标题改为新名字），原档原样保留。 */
+  private duplicateSaved(oldName: string, newName: string): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
+    const err: string = this.validateSavedName(newName, '');
+    if (err.length > 0) {
+      showToast(this.getUIContext(), err, AppConst.TOAST_LONG_MS);
+      return;
+    }
+    let src: EditMapping | null = null;
+    try {
+      src = EditStore.load(oldName);
+    } catch (e) {
+      AppLog.warn('ui', '复制配置：读取本地配置失败', e);
+    }
+    if (src === null) {
+      showToast(this.getUIContext(), '读取本地配置失败，可能已被删除', AppConst.TOAST_DEFAULT_MS);
+      this.loadSaved();
+      this.applyFilter();
+      return;
+    }
+    // 浅拷贝字段：load() 每次返回全新对象，改 title 不会影响原档（原档不重新 save）
+    src.title = newName;
+    if (!EditStore.save(newName, src)) {
+      showToast(this.getUIContext(), '复制失败，请检查存储空间后重试', AppConst.TOAST_LONG_MS);
+      return;
+    }
+    this.loadSaved();
+    this.applyFilter();
+    showToast(this.getUIContext(), `已复制为新配置「${newName}」`, AppConst.TOAST_LONG_MS);
+  }
+
+  /** 删除前的二次确认（默认焦点是取消，避免误删）。 */
+  private confirmDeleteSaved(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
+    const name: string = meta.name;
+    const label: string = meta.title.length > 0 ? meta.title : meta.name;
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '删除这份配置？',
+        message: `将删除我的配置「${label}」。只删本机存档，不会改动设备里已写入的键位，也无法恢复。`,
+        primaryButton: {
+          value: '删除',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.deleteSaved(name);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '删除配置确认弹窗打开失败', e);
+      showToast(this.getUIContext(), '无法打开确认弹窗，请稍后重试', AppConst.TOAST_DEFAULT_MS);
+    }
+  }
+
+  /** 执行删除；成功才关详情并刷新列表，失败明确提示，不假装删掉了。 */
+  private deleteSaved(name: string): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
+    const removed: boolean = EditStore.remove(name);
+    if (!removed) {
+      showToast(this.getUIContext(), `删除失败：没找到「${name}」或存储不可写，请重试`, AppConst.TOAST_LONG_MS);
+      this.loadSaved();
+      this.applyFilter();
+      return;
+    }
+    this.savedDetailVisible = false;
+    this.loadSaved();
+    this.applyFilter();
+    showToast(this.getUIContext(), `已删除「${name}」`, AppConst.TOAST_DEFAULT_MS);
+  }
+
   private static metaKey(meta: PresetMeta): string {
     return `${meta.source}:${meta.name}`;
   }
@@ -784,6 +991,38 @@ export struct PresetPage {
     }
     parts.push(`${this.detailKeys.length} 个按键`);
     return parts.join(' · ');
+  }
+
+  /** #146：屏幕比例匹配度档位（0=方案未标比例，1=匹配，2=不匹配）。 */
+  private static readonly RATIO_LEVEL_UNKNOWN: number = 0;
+  private static readonly RATIO_LEVEL_MATCH: number = 1;
+  private static readonly RATIO_LEVEL_MISMATCH: number = 2;
+
+  private ratioMatchLevel(): number {
+    const presetRatio: string = this.detailRatio.trim();
+    if (presetRatio.length === 0) {
+      return PresetPage.RATIO_LEVEL_UNKNOWN;
+    }
+    return presetRatio === this.currentRatio()
+      ? PresetPage.RATIO_LEVEL_MATCH : PresetPage.RATIO_LEVEL_MISMATCH;
+  }
+
+  /**
+   * #146：官方预置的屏幕比例匹配度提示。
+   * 当前手机比例来自 display.getDefaultDisplaySync() → XyPresetBridge.ratioOfScreen（与写入时选行同口径：
+   * 16:9 / 18:9 / 19.5:9 三档，折叠屏展开后的宽屏也归到最接近的档位）。只提示不阻断，需微调时引导进编辑器。
+   */
+  private ratioMatchHint(): string {
+    const level: number = this.ratioMatchLevel();
+    const cur: string = this.currentRatio();
+    if (level === PresetPage.RATIO_LEVEL_UNKNOWN) {
+      return `当前屏幕比例约 ${cur}。该方案未标注制作比例，写入后如按键位置有偏差，请进「复制并微调」调整。`;
+    }
+    if (level === PresetPage.RATIO_LEVEL_MATCH) {
+      return `屏幕比例匹配：该方案按 ${this.detailRatio.trim()} 制作，与当前手机屏幕比例一致，可按原位置使用。`;
+    }
+    return `屏幕比例不匹配：该方案按 ${this.detailRatio.trim()} 制作，当前手机屏幕约 ${cur}。` +
+      '直接写入可能按键位置偏移，建议写入后进「复制并微调」检查并调整键位位置。';
   }
 
   private openShare(): void {
@@ -2060,6 +2299,40 @@ export struct PresetPage {
             })
               .width('100%')
 
+            // #146：本地方案生命周期管理——重命名 / 复制为新配置 / 删除（三列等宽，最小触控 44vp 由 UiButton 保证）
+            Row({ space: 8 }) {
+              UiButton({
+                label: '重命名',
+                kind: 1,
+                isEnabled: !this.applying,
+                onTap: (): void => {
+                  this.openRenameDialog(this.savedDetailMeta);
+                }
+              })
+                .layoutWeight(1)
+              UiButton({
+                label: '复制为副本',
+                kind: 1,
+                isEnabled: !this.applying,
+                onTap: (): void => {
+                  this.openDuplicateDialog(this.savedDetailMeta);
+                }
+              })
+                .layoutWeight(1)
+              UiButton({
+                label: '删除',
+                kind: 2,
+                showIcon: true,
+                icon: $r('sys.symbol.trash'),
+                isEnabled: !this.applying,
+                onTap: (): void => {
+                  this.confirmDeleteSaved(this.savedDetailMeta);
+                }
+              })
+                .layoutWeight(1)
+            }
+            .width('100%')
+
             if (this.savedDetailRows.length === 0) {
               EmptyTip('这个本地配置里没有控件')
             } else {
@@ -2248,6 +2521,18 @@ export struct PresetPage {
             .fontColor($r('app.color.text_secondary'))
             .lineHeight(21)
             .width('100%')
+          // #146：官方预置的「屏幕比例匹配度提示」——按当前手机屏幕比例（XyPresetBridge.ratioOfScreen 同口径）
+          // 对比方案标注的 ratio；不匹配时只提示「需进编辑器微调」，不阻断写入。
+          Text(this.ratioMatchHint())
+            .fontSize($r('app.float.font_caption'))
+            .fontColor(this.ratioMatchLevel() === PresetPage.RATIO_LEVEL_MISMATCH
+              ? $r('app.color.warning') : $r('app.color.text_secondary'))
+            .lineHeight(18)
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.ratioMatchLevel() === PresetPage.RATIO_LEVEL_MISMATCH
+              ? $r('app.color.warning_soft') : $r('app.color.bg_card_alt'))
+            .borderRadius($r('app.float.radius_card_sm'))
           if (DeviceCompat.mismatchText(this.detailDevice, this.hubSnap).length > 0) {
             Text(DeviceCompat.mismatchText(this.detailDevice, this.hubSnap))
               .fontSize($r('app.float.font_caption'))
@@ -2279,6 +2564,10 @@ export struct PresetPage {
                   .fontSize($r('app.float.font_body'))
                   .fontColor($r('app.color.text_primary'))
                   .layoutWeight(1)
+                // #146：与「我的配置」详情一致，每个按键都标注功能类型（按下抬起 / 按键宏 / 连点…）
+                Text(EditCodec.typeName(k.type))
+                  .fontSize($r('app.float.font_caption'))
+                  .fontColor($r('app.color.text_secondary'))
                 if (this.developerMode) {
                   Text(`type ${k.type}`)
                     .fontSize($r('app.float.font_caption'))
@@ -2901,6 +3190,8 @@ export struct PresetPage {
       // #93：二级页渲染的是 gameSaved / ungroupedCount（applyFilter 派生），只 loadSaved 不刷新。
       this.loadSaved();
       this.applyFilter();
+      // #146：写入成功后，尽力而为地提供「立即打开游戏」快捷入口（不阻塞，查不到就不显示）。
+      this.offerGameLaunch(mapping.game);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       AppLog.warn('xy', `预置页写入异常：code=${err.code} message=${err.message}`, e);
@@ -2917,6 +3208,97 @@ export struct PresetPage {
   private rememberApplied(label: string): void {
     // #94：按设备维度（BLE deviceId / USB type_serial）记录，避免 K3 与 D4 互相串显。
     this.hub.rememberAppliedPlan(label);
+  }
+
+  // ───────────────────────── #146：关联游戏「一键直达开玩」（尽力而为，不编造成功） ─────────────────────────
+
+  /**
+   * 写入成功后，按 `games.json` 的 `hosBundles`（鸿蒙包名，当前因无一手来源而留空，见 catalog/README §1）
+   * 逐个用 `bundleManager.getBundleInfo` 查询是否已安装（`ohos.permission.GET_BUNDLE_INFO`，normal 级、
+   * 系统自动授权，无需运行时弹窗）；查到第一个已安装的包才弹出「立即打开」确认框，查不到/`hosBundles`
+   * 为空则什么都不做——不伪造一个点了也跳不过去的按钮。
+   */
+  private offerGameLaunch(androidPackage: string): void {
+    const game: CatalogGame | null = CatalogModel.findGameByPackage(this.games, androidPackage);
+    if (game === null || game.hosBundles.length === 0) {
+      return;
+    }
+    this.findInstalledHosBundle(game.hosBundles).then((bundle: string): void => {
+      if (bundle.length === 0) {
+        return;
+      }
+      this.promptGameLaunch(game.name, bundle);
+    }).catch((e: Object): void => {
+      AppLog.warn('ui', '查询游戏是否已安装失败（不影响写入结果）', e);
+    });
+  }
+
+  /** 依次查询 hosBundles，返回第一个已安装的包名；都查不到（或查询异常）返回空串。 */
+  private async findInstalledHosBundle(hosBundles: Array<string>): Promise<string> {
+    for (let i = 0; i < hosBundles.length; i++) {
+      const bundle: string = hosBundles[i];
+      if (bundle.length === 0) {
+        continue;
+      }
+      try {
+        // 只查自己应用之外的指定包名信息；GET_BUNDLE_INFO_DEFAULT 足够判断「存在且未被禁用」。
+        await bundleManager.getBundleInfo(bundle, bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+        return bundle;
+      } catch (e) {
+        // 17700001 = 未安装该包；其余错误也按「查不到」处理，不中断后续候选包名的查询。
+        continue;
+      }
+    }
+    return '';
+  }
+
+  private promptGameLaunch(gameName: string, bundle: string): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '写入成功',
+        message: `检测到已安装《${gameName}》，是否现在打开？`,
+        primaryButton: {
+          value: `打开《${gameName}》`,
+          action: (): void => {
+            this.launchGame(gameName, bundle);
+          }
+        },
+        secondaryButton: {
+          value: '稍后自己切换',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '「立即打开游戏」确认弹窗打开失败', e);
+    }
+  }
+
+  /**
+   * 隐式 Want 跳转：`bundleName` + `ohos.want.action.home` + `entity.system.home`——这是鸿蒙应用声明
+   * 「桌面图标可启动」主入口的标准 skill（与本应用 module.json5 里 EntryAbility 的 skills 同一规则），
+   * 不需要已知对方 abilityName，也不需要 GET_BUNDLE_INFO_PRIVILEGED 等特权权限。
+   * 跳转失败（未找到匹配 ability / 系统拒绝等）只提示降级为手动切换，不假装成功。
+   */
+  private launchGame(gameName: string, bundle: string): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const want: Want = {
+        bundleName: bundle,
+        action: 'ohos.want.action.home',
+        entities: ['entity.system.home']
+      };
+      ctx.startAbility(want).then((): void => {
+        showToast(this.getUIContext(), `正在打开《${gameName}》`, AppConst.TOAST_DEFAULT_MS);
+      }).catch((e: Object): void => {
+        const err: BusinessError = e as BusinessError;
+        AppLog.warn('ui', `打开游戏失败：code=${err.code} message=${err.message}`, e);
+        showToast(this.getUIContext(), `无法自动打开《${gameName}》，请手动切换到游戏`, AppConst.TOAST_LONG_MS);
+      });
+    } catch (e) {
+      AppLog.warn('ui', '打开游戏异常', e);
+      showToast(this.getUIContext(), `无法自动打开《${gameName}》，请手动切换到游戏`, AppConst.TOAST_LONG_MS);
+    }
   }
 
   // ------------------------------------------------------------ #84 在线目录
