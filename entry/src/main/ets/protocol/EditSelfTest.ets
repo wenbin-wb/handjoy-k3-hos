@@ -956,5 +956,99 @@ export function runEditSelfTest(): Array<EditTestItem> {
     (t: string, text: string): boolean => true);
   expect(items, '#72 回归：用户保存路径 saveVia 仍拒绝保留名 __auto__', 'false', `${autoReject}`);
 
+
+  // ══════════════ 第四轮（#103/#105/#106）：新字段往返与校验域 ══════════════
+  const fwMap: EditMapping = EditCodec.blank();
+  fwMap.mouse = new XyMouse();
+  fwMap.mouse.resetTime = 12345;
+  const fwJson: string = EditStore.toJsonText('rs4', fwMap);
+  const fwLoaded: EditMapping | null = EditStore.fromJsonText(fwJson);
+  expect(items, '#106 mouse.resetTime 经 toJsonText/fromJsonText 往返（旧档缺省 0）',
+    '12345/12345/0',
+    `${fwMap.mouse.resetTime}/${fwLoaded !== null && fwLoaded.mouse !== null ? fwLoaded.mouse.resetTime : -1}/` +
+      `${EditCodec.blank().mouse === null ? new XyMouse().resetTime : -2}`);
+  const fwXy: XyConfig = EditCodec.toXy(fwMap, SCREEN_MIN);
+  const fwBack: EditMapping = EditCodec.fromXy(fwXy, SCREEN_MIN);
+  fwMap.supportFireSwitch = 94;
+  const sfStore: EditMapping | null = EditStore.fromJsonText(EditStore.toJsonText('sf4', fwMap));
+  const sfXy: XyConfig = EditCodec.toXy(fwMap, SCREEN_MIN);
+  expect(items, '#101 EditMapping.supportFireSwitch 经 store/toXy/fromXy 透传',
+    '94/94/94/94',
+    `${sfStore !== null ? sfStore.supportFireSwitch : -1}/${sfXy.supportFireSwitch}/` +
+      `${EditCodec.fromXy(sfXy, SCREEN_MIN).supportFireSwitch}/${EditCodec.clone(fwMap).supportFireSwitch}`);
+  expect(items, '#106 mouse.resetTime 经 toXy/fromXy 透传',
+    '12345/12345',
+    `${fwXy.mouse !== null ? fwXy.mouse.resetTime : -1}/${fwBack.mouse !== null ? fwBack.mouse.resetTime : -1}`);
+
+  const mf: EditMapping = EditCodec.blank();
+  const mc: EditControl = new EditControl();
+  mc.uid = 'k1'; mc.type = 23; mc.keyRaw = 110; mc.x = 1000; mc.y = 2000;
+  mc.macroIds = [7, 8]; mc.macroId = 7; mc.macroValid = true;
+  mf.controls = [mc];
+  const mfLoaded: EditMapping | null = EditStore.fromJsonText(EditStore.toJsonText('mf4', mf));
+  expect(items, '#105 EditStore 持久化 macroIds=[7,8]/macroId=7',
+    '7,8/7',
+    `${mfLoaded !== null && mfLoaded.controls.length > 0 ? mfLoaded.controls[0].macroIds.join(',') : 'none'}/` +
+      `${mfLoaded !== null && mfLoaded.controls.length > 0 ? mfLoaded.controls[0].macroId : -1}`);
+  const mfXy: XyConfig = EditCodec.toXy(mf, SCREEN_MIN);
+  expect(items, '#105 EditCodec.toXy 透传 macroIds=[7,8]',
+    '7,8', `${mfXy.keys.length > 0 ? mfXy.keys[0].macroIds.join(',') : 'none'}`);
+  expect(items, '#105 EditCodec.validate 不拒绝多宏 type23', '0',
+    `${EditCodec.validate(mf).length}`);
+
+  // #103：validate 的 TYPE_MAX 从 23 扩到 27，24/26/27 不再报「类型非法」
+  const nt: EditMapping = EditCodec.blank();
+  const ntTypes: Array<number> = [24, 26, 27];
+  for (let i = 0; i < ntTypes.length; i++) {
+    const nc: EditControl = new EditControl();
+    nc.uid = `n${i + 1}`; nc.type = ntTypes[i]; nc.keyRaw = 110; nc.x = 1000 + i; nc.y = 2000;
+    nc.deltaTime1 = 10; nc.deltaTime2 = 20; nc.deltaTime3 = 30;
+    nt.controls.push(nc);
+  }
+  const ntIssues: Array<string> = EditCodec.validate(nt);
+  let ntBad: number = 0;
+  for (let i = 0; i < ntIssues.length; i++) {
+    if (ntIssues[i].indexOf('非法') >= 0 || ntIssues[i].indexOf('不产生设备字节') >= 0) {
+      ntBad++;
+    }
+  }
+  expect(items, '#103 type24/26/27 通过 validate 类型域（无「非法/不产生字节」）', '0', `${ntBad}`);
+  const ntLoaded: EditMapping | null = EditStore.fromJsonText(EditStore.toJsonText('nt4', nt));
+  expect(items, '#103 type26 deltaTime1/2/3 持久化',
+    '10/20/30', ntLoaded !== null && ntLoaded.controls.length > 1
+      ? `${ntLoaded.controls[1].deltaTime1}/${ntLoaded.controls[1].deltaTime2}/${ntLoaded.controls[1].deltaTime3}` : 'none');
+
+  // #117：walkKey 非法/未收录（keyToDevice=0）被 validate 提示
+  const wv: EditMapping = EditCodec.blank();
+  const wd: XyDirection = new XyDirection();
+  wd.walkOn = 1; wd.walkKey = 99999; // 未收录 → keyToDevice=0；>0 会写设备键 0 → validate 必须提示
+  wd.centerX = 1000; wd.centerY = 1000; wd.r = 100;
+  wv.direction = wd;
+  let ww: boolean = false;
+  const wvIssues: Array<string> = EditCodec.validate(wv);
+  for (let i = 0; i < wvIssues.length; i++) {
+    if (wvIssues[i].indexOf('静步键 walkKey') >= 0) {
+      ww = true;
+    }
+  }
+  expect(items, '#117 validate 对 direction.walkKey 非法键给出提示', 'true', `${ww}`);
+
+
+  // ══════════════ 独立复核 B3：type4/5/6 键盘 MOBA 分支 validate 通过 ══════════════
+  const mv46: EditMapping = EditCodec.blank();
+  for (let mi = 4; mi <= 6; mi++) {
+    const mc46: EditControl = new EditControl();
+    mc46.uid = `m${mi}`; mc46.type = mi; mc46.keyRaw = 110; mc46.x = 1000; mc46.y = 2000;
+    mv46.controls.push(mc46);
+  }
+  const mv46Issues: Array<string> = EditCodec.validate(mv46);
+  let mv46Bad: number = 0;
+  for (let i = 0; i < mv46Issues.length; i++) {
+    if (mv46Issues[i].indexOf('非法') >= 0 || mv46Issues[i].indexOf('不产生') >= 0) {
+      mv46Bad++;
+    }
+  }
+  expect(items, 'B3 type4/5/6 通过 validate（SERIALIZED_TYPES/KEYBOARD_BRANCH_TYPES 已补）', '0', `${mv46Bad}`);
+
   return items;
 }

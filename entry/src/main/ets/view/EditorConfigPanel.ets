@@ -84,8 +84,11 @@ export class EditorConfigPanelHost {
   /** 底部「完成」：按键飞回画布、面板淡出、清捕获态（EditorPage.closeCfgPanel） */
   onCloseCfgPanel: () => void = (): void => {
   };
-  /** 方向盘「疾跑切换开关」：写 direction.walkOn 并 touch */
+  /** 方向盘「疾跑切换开关」：开=引导进入「设置静步键」捕获；关=清 walkKey/walkOn（#117） */
   onWalkOnChange: (on: boolean) => void = (on: boolean): void => {
+  };
+  /** #117：方向盘「设置静步键」捕获入口（独立于开关，可在已设置后随时重新设置） */
+  onWalkKeyCapture: () => void = (): void => {
   };
   /** 方向盘四向键捕获（槽位 0上 1左 2下 3右） */
   onDirCapture: (slot: number) => void = (slot: number): void => {
@@ -152,6 +155,9 @@ export class EditorConfigPanelParams {
   // ---- 右栏：说明（类型名与左栏功能名一致，直接复用 funcName） ----
   /** 说明文字（cfgDoc；原版 drag_config_stv_doc） */
   doc: string = '';
+  /** #120：当前 type 未被左栏任何功能项映射（回读/导入的辅助射击/MOBA 等）；
+   *  面板只读提示 + 点击任何项前先确认，避免误把它改成普通点击。 */
+  unsupportedType: boolean = false;
   /** 当前普通按键在 5760×3240 虚拟画布的坐标摘要；无普通按键时为空 */
   positionText: string = '';
 
@@ -164,10 +170,12 @@ export class EditorConfigPanelParams {
   isMouse: boolean = false;
 
   // ---- 方向盘（DragViewConfigDorNormalUtman）----
-  /** 疾跑切换开关（direction.walkOn === 1） */
+  /** 疾跑切换开关（#117：门控已改为 walkKey>0，这里显示值与之一致，不是裸 direction.walkOn） */
   walkOn: boolean = false;
   /** 静步触发键名（direction.walkKey） */
   walkKeyLabel: string = '';
+  /** #117：正在捕获静步触发键（等待设备按键） */
+  walkKeyCapturing: boolean = false;
   dirUpName: string = '';
   dirDownName: string = '';
   dirLeftName: string = '';
@@ -375,7 +383,10 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
       }
       Text(params.doc)
         .fontSize(13)
-        .fontColor($r('app.color.editor_text_secondary'))
+        // #120：未映射类型的说明文字是只读提示（「该功能面板暂未开放，请勿改类型」），用高亮色
+        // 而不是普通说明色，提醒用户这不是常规文案
+        .fontColor(params.unsupportedType ? $r('app.color.editor_text_warning')
+          : $r('app.color.editor_text_secondary'))
         .lineHeight(20)
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 8 })
@@ -386,7 +397,8 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
         // 逍遥模式左栏只有「普通模式」一项（acj.j()：200）；
         // 右栏 = 说明「摇杆普通设置」+ 疾跑切换开关 + 自定义方向键（依次按下四个键）
         if (params.isDirection) {
-          // 疾跑切换开关（drag_config_dor_run_fast_shift_toggle）
+          // 疾跑切换开关（drag_config_dor_run_fast_shift_toggle）；#117：门控改为 walkKey>0 后，
+          // 开关显示值与是否已设静步键一致（而非裸 walkOn 字段），避免「关再开复活旧 walkKey」的假状态。
           Row({ space: 8 }) {
             Text('疾跑切换开关（Caps）：').fontSize(12).fontColor(Color.White)
             Blank()
@@ -398,13 +410,26 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               })
           }
           .width('100%')
-          if (params.walkOn) {
-            // drag_view_config_int_slowly_mode_key_description：「%s将作为静步触发键」
-            Text(params.walkKeyLabel + '将作为静步触发键')
+          // #117：静步键的唯一写入口——不再靠开关假状态，始终显示当前值 + 「设置/重新设置」按钮
+          Row({ space: 8 }) {
+            Text(
+              params.walkOn ? (params.walkKeyLabel + ' 将作为静步触发键') : '尚未设置静步触发键（可选）'
+            )
               .fontSize(11)
-              .fontColor($r('app.color.editor_highlight'))
-              .width('100%')
+              .fontColor(params.walkOn ? $r('app.color.editor_highlight') : $r('app.color.editor_text_soft'))
+              .layoutWeight(1)
+            Button(params.walkKeyCapturing ? '取消' : (params.walkOn ? '重新设置' : '设置静步键'))
+              .height($r('app.float.touch_min'))
+              .fontSize(11)
+              .backgroundColor($r('app.color.editor_accent'))
+              .fontColor(Color.White)
+              .accessibilityText('设置静步触发键')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick(() => {
+                params.host.onWalkKeyCapture();
+              })
           }
+          .width('100%')
           // 自定义方向键（drag_view_config_direction_key_setting_reminder）：
           // 安卓为十字表格（custom_keys_denoter）——「上」居中独占一行，下一行「左 / 下 / 右」，
           // 格内只显示键名（DorNormalUtman.java:336-343），方向靠格子位置表达

@@ -81,3 +81,13 @@ export class StoreKey {
   /** 无回读设备的「当前配置」本地副本名（键后缀为设备 deviceType，如 259） */
   static readonly DEVICE_MIRROR_NAME_PREFIX: string = 'device_mirror_name_';
 }
+
+/**
+ * 非持久化 AppStorage 键（运行时事件/跨页刷新用，不写 preferences）。
+ * #129⑤：设置页选择布局档位后写这两个键；Index 等页面订阅后即时重算 tier
+ * （`LAYOUT_OVERRIDE` = 档位值，`LAYOUT_OVERRIDE_SEQ` = 递增序号，供 @StorageProp 触发刷新）。
+ */
+export class AppStorageKey {
+  static readonly LAYOUT_OVERRIDE: string = 'layout_override';
+  static readonly LAYOUT_OVERRIDE_SEQ: string = 'layout_override_seq';
+}

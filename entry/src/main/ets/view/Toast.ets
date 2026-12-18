@@ -6,22 +6,20 @@
 import { UIContext } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AppLog } from '../common/AppLog';
-
-/** 默认展示时长（毫秒），对应原 DiagnosePage / PresetPage / SettingsPage 的 1500ms */
-const DEFAULT_TOAST_DURATION_MS: number = 1500;
+import { AppConst } from '../common/AppConst';
 
 /**
  * 显示轻量提示。
  * 提示失败不应影响业务流程，但必须留痕（含错误码与原文），便于诊断页排查。
  * @param ui 调用方的 UIContext（页面内传 this.getUIContext()）
  * @param msg 提示文案
- * @param duration 展示时长（毫秒），不传时为 1500ms
+ * @param duration 展示时长（毫秒），不传时用统一常量 AppConst.TOAST_DEFAULT_MS（2000ms，长文案 2600ms）
  */
 export function showToast(ui: UIContext, msg: string, duration?: number): void {
   try {
     ui.getPromptAction().showToast({
       message: msg,
-      duration: duration === undefined ? DEFAULT_TOAST_DURATION_MS : duration
+      duration: duration === undefined ? AppConst.TOAST_DEFAULT_MS : duration
     });
   } catch (e) {
     const err: BusinessError = e as BusinessError;

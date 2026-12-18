@@ -44,6 +44,10 @@ struct Index {
   @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
   /** #94：全局写入信号（值不用于展示；用于在 PresetPage/EditorPage 写成功后触发首页重算） */
   @StorageProp('last_applied_preset') appliedSignal: string = '';
+  /** #129⑤：设置页切换布局档位后递增的序号（AppStorage 非持久化键）→ 首页立即重算 tier */
+  @StorageProp('layout_override_seq') @Watch('onLayoutOverrideSeq') layoutOverrideSeq: number = 0;
+  /** #129④：上次扫描时间（HH:mm）；扫描结果清空后空态仍能显示 */
+  @State lastScanTime: string = '';
   @State snap: ConnSnapshot = new ConnSnapshot();
   @State scanItems: Array<HjScanItem> = [];
   @State privacyVisible: boolean = false;
@@ -52,6 +56,10 @@ struct Index {
   @State permState: number = PermState.UNKNOWN;
   /** 最近一次连接/扫描错误（#25：蓝牙未开等给出持续引导而非一闪而过的 toast） */
   @State lastError: string = '';
+  /** #129③：用户点「知道了」消掉的那条错误（同一文案不再重复显示） */
+  private errorDismissed: string = '';
+  /** #116：上次同步的开发者模式；onState 只在它变化时才做偏好/权限同步 */
+  private lastDevMode: boolean = false;
   /** #86：蓝牙开关状态（关闭时才显示引导条） */
   @State btOn: boolean = true;
   /** #86：首次连接 3 步引导（可关闭，不挡主操作） */
@@ -90,7 +98,10 @@ struct Index {
       this.guideDismissed = guideSeen;
     }
     this.hub.init();
+    this.lastDevMode = SettingsStore.getDeveloperMode();
     this.hubListener.onState = (s: ActiveDeviceSnapshot): void => {
+      const wasConnected: boolean = this.hubSnap.connected;
+      const wasScanning: boolean = this.snap.scanning;
       this.hubSnap = s;
       this.snap = s.ble;
       this.usbSnap = s.usb;
@@ -98,12 +109,27 @@ struct Index {
       if (s.connected || s.errorText.length === 0) {
         this.lastError = '';
       }
-      // #78：设置页重置后 HjSession.setDeveloperMode(false) 会广播状态；不依赖 Index.onPageShow
-      this.syncFromSettings();
+      if (s.errorText.length === 0) {
+        this.errorDismissed = '';
+      }
+      // #129④：连接成功 / 断开后清空旧扫描结果，页面上不再挂已不在的设备
+      if ((s.connected && !wasConnected) || (wasConnected && !s.connected) ||
+        (s.scanning && !wasScanning)) {
+        if (this.scanItems.length > 0) {
+          this.scanItems = [];
+        }
+      }
+      // #116：不再每次状态广播都查系统权限/偏好（BreakpointUtil + PermissionUtil + access.getState）。
+      // 只有开发者模式变化（设置页重置等）才需要同步一次；其余由 onPageShow / AppStorage 信号驱动。
+      if (this.lastDevMode !== s.developerMode) {
+        this.lastDevMode = s.developerMode;
+        this.syncFromSettings();
+      }
       this.syncGuide();
     };
     this.hubListener.onScan = (items: Array<HjScanItem>): void => {
       this.scanItems = items;
+      this.lastScanTime = Index.clockText(new Date());
     };
     this.hubListener.onError = (msg: string): void => {
       this.lastError = msg;
@@ -235,20 +261,44 @@ struct Index {
     this.deviceSwitcherVisible = true;
   }
 
-  private usbModelName(): string {
-    return this.hubSnap.usbModel.length > 0 ? this.hubSnap.usbModel : 'USB 幽眼';
+  /** #129⑤：布局档位覆盖序号变化 → 立即重算 tier（不依赖 onPageShow） */
+  private onLayoutOverrideSeq(): void {
+    this.tier = BreakpointUtil.tier(this.getUIContext());
   }
 
-  private usbHasDevice(): boolean {
-    return this.hubSnap.usbConnected || this.hubSnap.usbDetected;
+  private static clockText(d: Date): string {
+    const hh: string = d.getHours().toString().padStart(2, '0');
+    const mm: string = d.getMinutes().toString().padStart(2, '0');
+    return `${hh}:${mm}`;
   }
 
-  private closeSwitcherAndScanBle(): void {
+  /** #129③：首页错误只保留连接卡内这一处（lastError 与 hubSnap.errorText 合并，不重复渲染两遍） */
+  private homeErrorText(): string {
+    const msg: string = this.lastError.length > 0 ? this.lastError : this.hubSnap.errorText;
+    return msg === this.errorDismissed ? '' : msg;
+  }
+
+  private dismissHomeError(): void {
+    this.errorDismissed = this.homeErrorText();
+    this.lastError = '';
+  }
+
+  /** #115：刚刚用的是 USB（现在什么都没连）→ 不能无提示退成旧蓝牙设备页 */
+  private usbDisconnected(): boolean {
+    return !this.hubSnap.connected && !this.hubSnap.usbDetected && this.hubSnap.lastKind === LinkKind.USB;
+  }
+
+  /** #115：首页未连接态同样不展示过时蓝牙名/「重连上次设备」 */
+  private bleReconnectUsable(): boolean {
+    return !this.usbDisconnected() && this.snap.lastDeviceId.length > 0;
+  }
+
+  /** #108：在「切换设备」面板里扫描蓝牙（不关闭面板，结果直接显示在面板的蓝牙卡里） */
+  private scanBleFromSwitcher(): void {
     if (this.snap.scanning) {
       this.hub.stopScan();
       return;
     }
-    this.deviceSwitcherVisible = false;
     if (this.snap.connecting) {
       return;
     }
@@ -262,6 +312,14 @@ struct Index {
       return;
     }
     this.hub.scan();
+  }
+
+  private usbModelName(): string {
+    return this.hubSnap.usbModel.length > 0 ? this.hubSnap.usbModel : 'USB 幽眼';
+  }
+
+  private usbHasDevice(): boolean {
+    return this.hubSnap.usbConnected || this.hubSnap.usbDetected;
   }
 
   /** 打开统一设备页（DEVICE 会按当前设备能力显示 BLE/USB 区块）。 */
@@ -380,6 +438,7 @@ struct Index {
   private connectScanItem(item: HjScanItem): void {
     const doConnect = (): void => {
       SettingsStore.saveLastDevice(item.deviceId, item.name);
+      this.deviceSwitcherVisible = false;
       this.hub.connectBle(item.deviceId, item.name);
     };
     if (!this.hubSnap.connected) {
@@ -560,8 +619,13 @@ struct Index {
             }
             this.openDeviceSettings();
           },
+          scanItems: this.scanItems,
+          bleScanHit: this.snap.scanHit,
           onScanBle: (): void => {
-            this.closeSwitcherAndScanBle();
+            this.scanBleFromSwitcher();
+          },
+          onConnectScan: (item: HjScanItem): void => {
+            this.connectScanItem(item);
           },
           onOpenUsb: (): void => {
             if (this.hubSnap.usbConnected) {
@@ -637,9 +701,6 @@ struct Index {
         .width('100%')
         .padding({ top: 2 })
     }
-    if (this.hubSnap.errorText.length > 0) {
-      this.inlineNotice(this.hubSnap.errorText, 'danger')
-    }
   }
 
   /** 首页扫描卡片只在未连接且发起过扫描/已有结果时出现。 */
@@ -648,6 +709,9 @@ struct Index {
   }
 
   private connectHint(): string {
+    if (this.usbDisconnected()) {
+      return 'USB 幽眼已断开，请重新插好数据线（插上后会自动识别）。';
+    }
     if (this.snap.connecting) {
       return `正在连接 ${this.snap.deviceName.length > 0 ? this.snap.deviceName : '设备'}…`;
     }
@@ -718,7 +782,7 @@ struct Index {
   inlineNotice(text: string, tone: string): void {
     Row({ space: 10 }) {
       SymbolGlyph(tone === 'danger' ? $r('sys.symbol.exclamationmark_circle') : $r('sys.symbol.info_circle'))
-        .fontSize(18)
+        .fontSize($r('app.float.font_section'))
         .fontColor([tone === 'danger' ? $r('app.color.danger') : $r('app.color.warning')])
       Text(text)
         .fontSize($r('app.float.font_caption'))
@@ -745,7 +809,7 @@ struct Index {
         .layoutWeight(1)
       Stack() {
         SymbolGlyph($r('sys.symbol.gearshape'))
-          .fontSize(22)
+          .fontSize($r('app.float.font_metric'))
           .fontColor([$r('app.color.text_primary')])
       }
       .width($r('app.float.touch_min'))
@@ -778,12 +842,13 @@ struct Index {
           IconBadge({ icon: $r('sys.symbol.bluetooth'), tone: 2, badgeSize: 44 })
         }
         Column({ space: 3 }) {
-          Text(this.hubSnap.usbDetected ? `${this.usbModelName()} 已检测到` : '连接设备')
-            .fontSize(21)
+          Text(this.usbDisconnected() ? 'USB 幽眼已断开'
+            : (this.hubSnap.usbDetected ? `${this.usbModelName()} 已检测到` : '连接设备'))
+            .fontSize($r('app.float.font_metric'))
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
           Text(this.connectHint())
-            .fontSize(13)
+            .fontSize($r('app.float.font_body'))
             .fontColor($r('app.color.text_tertiary'))
             .lineHeight(19)
         }
@@ -810,11 +875,11 @@ struct Index {
       if (this.permState !== PermState.GRANTED && !this.usbHasDevice()) {
         Row({ space: 10 }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
-            .fontSize(20)
+            .fontSize($r('app.float.font_metric'))
             .fontColor([$r('app.color.brand_text')])
           Column({ space: 2 }) {
             Text('需要蓝牙权限')
-              .fontSize(14)
+              .fontSize($r('app.float.font_body'))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
             Text('授权后才能搜索附近的键盘')
@@ -824,11 +889,14 @@ struct Index {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Text('授权')
-            .fontSize(13)
+            .fontSize($r('app.float.font_body'))
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+            .focusable(true)
+            .tabIndex(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
               this.askPermission();
             })
@@ -876,20 +944,37 @@ struct Index {
           }
         })
       }
-      UiButton({
-        label: this.snap.lastDeviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
-        kind: 1,
-        showIcon: true,
-        icon: $r('sys.symbol.arrow_clockwise'),
-        isEnabled: this.snap.lastDeviceId.length > 0,
-        onTap: (): void => {
-          this.reconnectLastDevice();
-        }
-      })
+      if (this.usbDisconnected()) {
+        UiButton({
+          label: '重新检测 USB',
+          kind: 0,
+          showIcon: true,
+          icon: $r('sys.symbol.arrow_clockwise'),
+          onTap: (): void => {
+            this.hub.refreshUsbAccessory();
+            if (this.hub.snapshot().usbDetected) {
+              this.connectUsbFromHome();
+            } else {
+              showToast(this.getUIContext(), '仍未检测到 USB 幽眼，请检查数据线', AppConst.TOAST_DEFAULT_MS);
+            }
+          }
+        })
+      } else {
+        UiButton({
+          label: this.bleReconnectUsable() ? '重连上次设备' : '暂无上次设备',
+          kind: 1,
+          showIcon: true,
+          icon: $r('sys.symbol.arrow_clockwise'),
+          isEnabled: this.bleReconnectUsable(),
+          onTap: (): void => {
+            this.reconnectLastDevice();
+          }
+        })
+      }
 
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.info_circle'))
-          .fontSize(16)
+          .fontSize($r('app.float.font_card_title'))
           .fontColor([$r('app.color.text_tertiary')])
         Text(this.hubSnap.usbDetected
           ? 'USB 幽眼直连无需蓝牙；连接前请确认数据线插稳。若要使用蓝牙键盘，点「改连蓝牙设备」。'
@@ -902,16 +987,34 @@ struct Index {
       .width('100%')
       .alignItems(VerticalAlign.Top)
 
-      if (this.lastError.length > 0) {
+      if (this.homeErrorText().length > 0) {
         Column({ space: 8 }) {
-          this.inlineNotice(this.lastError, 'danger')
-          if (this.lastError.indexOf('蓝牙未开启') >= 0 || this.lastError.indexOf('2900003') >= 0) {
+          this.inlineNotice(this.homeErrorText(), 'danger')
+          if (this.homeErrorText().indexOf('蓝牙未开启') >= 0 || this.homeErrorText().indexOf('2900003') >= 0) {
             Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，请到 系统设置 → 应用 → 权限 中检查蓝牙权限。')
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .lineHeight(19)
               .width('100%')
           }
+          Row() {
+            Blank()
+            Text('知道了')
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.brand_text'))
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+              .textAlign(TextAlign.Center)
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .accessibilityText('关闭错误提示')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick(() => {
+                this.dismissHomeError();
+              })
+          }
+          .width('100%')
         }
         .width('100%')
       }
@@ -959,7 +1062,7 @@ struct Index {
           }
           .alignItems(VerticalAlign.Center)
           Text(this.hubSnap.name.length > 0 ? compactDeviceName(this.hubSnap.name) : 'HandJoy 设备')
-            .fontSize(21)
+            .fontSize($r('app.float.font_metric'))
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
             .maxLines(1)
@@ -995,11 +1098,11 @@ struct Index {
           .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
         Text(this.currentPlanText())
-          .fontSize(21)
+          .fontSize($r('app.float.font_metric'))
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
           .width('100%')
-          .maxLines(1)
+          .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .alignItems(HorizontalAlign.Start)
@@ -1048,6 +1151,9 @@ struct Index {
           .fontColor($r('app.color.brand_text'))
           .padding({ left: 4, right: 4, top: 12, bottom: 12 })
           .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+          .focusable(true)
+          .tabIndex(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             this.openDeviceSwitcher();
           })
@@ -1055,7 +1161,7 @@ struct Index {
           .accessibilityRole(AccessibilityRoleType.BUTTON)
         Blank()
         Text('断开连接')
-          .fontSize(13)
+          .fontSize($r('app.float.font_body'))
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.danger'))
           .padding({ left: 8, top: 12, bottom: 12 })
@@ -1082,7 +1188,7 @@ struct Index {
     Column({ space: 10 }) {
       Row() {
         Text('首次使用，按这 3 步完成')
-          .fontSize(15)
+          .fontSize($r('app.float.font_body'))
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
         Blank()
@@ -1090,7 +1196,10 @@ struct Index {
           .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .padding({ left: 12, top: 10, bottom: 10 })
-          .constraintSize({ minHeight: $r('app.float.touch_min') })
+          .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+          .focusable(true)
+          .tabIndex(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             this.dismissGuide();
           })
@@ -1212,7 +1321,10 @@ struct Index {
 
   @Builder
   scanCard(): void {
-    SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个设备` }) {
+    SectionCard({
+      title: '附近设备',
+      subtitle: `${this.scanItems.length} 个设备` + (this.lastScanTime.length > 0 ? ` · 上次扫描 ${this.lastScanTime}` : '')
+    }) {
       Column({ space: 8 }) {
         ForEach(this.scanItems, (item: HjScanItem) => {
           Row({ space: 12 }) {
@@ -1230,7 +1342,7 @@ struct Index {
             .clip(true)
             Column({ space: 2 }) {
               Text(item.name.length > 0 ? item.name : '未命名设备')
-                .fontSize(14)
+                .fontSize($r('app.float.font_body'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(item.isHj ? $r('app.color.brand_text') : $r('app.color.text_primary'))
               // #86：设备地址 / 信号只在专业模式露出，默认只显示设备名
@@ -1252,13 +1364,16 @@ struct Index {
                 .accessibilityText(rssiLabel(item.rssi))
             }
             Text('连接')
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .backgroundColor($r('app.color.brand_soft'))
               .borderRadius($r('app.float.radius_button'))
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
+              .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+              .focusable(true)
+              .tabIndex(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
               .onClick(() => {
                 this.connectScanItem(item);
               })
@@ -1279,7 +1394,7 @@ struct Index {
         if (!this.snap.scanning && this.scanItems.length === 0 && this.snap.scanHit >= 0) {
           Column({ space: 8 }) {
             Text('没有搜索到设备')
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
               .width('100%')
@@ -1287,21 +1402,14 @@ struct Index {
               .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_secondary'))
               .width('100%')
-            // #82-4：iOS BLESearchAndConnectView 的 3 步连接排查（原文），放在扫描空态最前
-            Text('先按这 3 步排查：')
-              .fontSize($r('app.float.font_body'))
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_secondary'))
-              .width('100%')
-              .margin({ top: 4 })
-            ForEach(Index.iosScanTips(), (tip: string) => {
-              Text(tip)
-                .fontSize($r('app.float.font_body'))
-                .fontColor($r('app.color.text_secondary'))
-                .lineHeight(21)
+            // #129④：去重后只保留原版 Android conqaty_fail_desc 的 5 条建议
+            // （iOS 3 条的前两条与 Android 前两条重复，且标题顺序倒置）
+            if (this.lastScanTime.length > 0) {
+              Text(`上次扫描 ${this.lastScanTime}`)
+                .fontSize($r('app.float.font_caption'))
+                .fontColor($r('app.color.text_tertiary'))
                 .width('100%')
-            }, (tip: string) => `ios-${tip}`)
-            Divider().color($r('app.color.divider')).margin({ top: 4, bottom: 4 })
+            }
             ForEach(Index.scanTips(), (tip: string) => {
               Text(tip)
                 .fontSize($r('app.float.font_body'))
@@ -1349,15 +1457,6 @@ struct Index {
     ];
   }
 
-  /** #82-4：iOS BLESearchAndConnectView.strings 原文（1/2/3 步） */
-  private static iosScanTips(): Array<string> {
-    return [
-      '1. 确保外设在手机附近',
-      '2. 确保外设没有被其他手机连上',
-      '3. 尝试解绑外设，重新搜索'
-    ];
-  }
-
   // ---------------- 隐私声明 ----------------
 
   @Builder
@@ -1368,7 +1467,7 @@ struct Index {
         Row({ space: 12 }) {
           IconBadge({ icon: $r('sys.symbol.lock'), tone: 0, badgeSize: 44 })
           Text($r('app.string.privacy_title'))
-            .fontSize(22)
+            .fontSize($r('app.float.font_metric'))
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
             .layoutWeight(1)
@@ -1383,7 +1482,7 @@ struct Index {
           Button($r('app.string.privacy_exit'))
             .layoutWeight(1)
             .height($r('app.float.touch_min'))
-            .fontSize(15)
+            .fontSize($r('app.float.font_body'))
             .borderRadius($r('app.float.radius_button'))
             .backgroundColor($r('app.color.btn_secondary_bg'))
             .fontColor($r('app.color.text_primary'))
@@ -1394,7 +1493,7 @@ struct Index {
           Button($r('app.string.privacy_agree'))
             .layoutWeight(1)
             .height($r('app.float.touch_min'))
-            .fontSize(15)
+            .fontSize($r('app.float.font_body'))
             .borderRadius($r('app.float.radius_button'))
             .backgroundColor($r('app.color.brand'))
             .fontColor($r('app.color.text_on_brand'))

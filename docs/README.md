@@ -6,6 +6,8 @@
 
 | 文档 | 内容 |
 |---|---|
+| [40-round4-all-fixes.md](40-round4-all-fixes.md) | 第四轮深度审核全部 issue（#99–#143、#90）修复汇总：逐条状态、复核阻断项、验证数字与已知残留 |
+| [39-round4-eng-fixes.md](39-round4-eng-fixes.md) | 第四轮工程/安全/性能/文档修复：#135 CatalogSync 异步 IO、#137 URL/响应体上限、#138 backgroundModes、#139 哈希/无头自检、#140 日志脱敏、#142 文档更正（含未做/转交清单） |
 | [38-round4-high-fixes.md](38-round4-high-fixes.md) | 第四轮审核高优先项接手：#98 鼠标键分支表、#107 写入目标 token、#124 K3 内置预置适用族 |
 | [37-round10-issue-fixes.md](37-round10-issue-fixes.md) | 第十轮 issue #93–#97 修复记录：协议容量/循环宏/鼠标键宏、生命周期令牌、本地副本按游戏隔离、安全区与编辑器细节 |
 | [36-game-first-preset-ia.md](36-game-first-preset-ia.md) | 游戏优先的两级方案库：一级游戏卡片 → 二级官方预设 / 该游戏的我的配置；官方预设只读与复制闭环；我的配置按游戏归属；对齐背景截图跟游戏走 |

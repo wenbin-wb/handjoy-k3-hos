@@ -63,6 +63,7 @@ export struct EditorMouseNode {
       y: this.state.vpY - EDITOR_MOUSE_SIZE_VP / 2
     })
     .accessibilityText('视角控件：点击编辑，拖动移动')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => {
       this.onTapMouse();
     })

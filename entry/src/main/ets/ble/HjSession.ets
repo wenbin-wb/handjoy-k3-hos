@@ -61,6 +61,11 @@ export class ConnSnapshot {
   cjzcKeys: Array<number> = [];
   /** 开发者模式：开启后界面显示协议编号、原始数据等专业内容。随快照分发，设置页切换后各页即时刷新 */
   developerMode: boolean = false;
+  /**
+   * #111：本次连接是否由用户主动发起（connect(..., resetAttempts=true)）。
+   * false = 自动重连——DeviceHub 不得因它改写「当前设备」偏好（会抢走用户手动选的 USB）。
+   */
+  manualConnect: boolean = false;
 
   firmwareText(): string {
     return this.firmwareMajor < 0 ? '未知' : `${this.firmwareMajor}.${this.firmwareMinor}`;
@@ -80,6 +85,8 @@ export class ConnSnapshot {
 
 /** 输入事件行（保留给页面渲染） */
 export class InputRow {
+  /** #116：自增 id（ForEach 稳定 key；头插时旧行 key 不变，不整表重建） */
+  id: number = 0;
   ts: number = 0;
   kind: number = 0; // 0=状态 1=按键 2=原始帧 3=错误
   text: string = '';
@@ -115,6 +122,14 @@ export class HjSession {
   private state: ConnSnapshot = new ConnSnapshot();
   private listeners: Array<HjListener> = [];
   private inputs: Array<InputRow> = [];
+  /** #116：inputs 环形缓冲的写入头（满后覆盖最旧，pushInput 不再 O(n) splice） */
+  private inputHead: number = 0;
+  /** #116：输入行自增 id（ForEach 稳定 key，避免 index 变化整表重建） */
+  private inputSeq: number = 0;
+  /** #110：应用是否在后台（后台不得下发 CONFIG；后台完成的连接/初始化要补 HID(0)） */
+  private appInBackground: boolean = false;
+  /** #110：退后台后的 HID 补偿定时器（Android app/a.java:115-148 的 1s/3s 延迟补偿） */
+  private bgHidTimer: number = -1;
   private scanning: boolean = false;
   private scanItems: Array<HjScanItem> = [];
   private initialized: boolean = false;
@@ -136,6 +151,8 @@ export class HjSession {
   private configModeRequired: boolean = false;
 
   private static readonly MAX_INPUT: number = 400;
+  /** #110：退后台后延迟补发 HID 的等待（Android app/a.java: 1000ms） */
+  private static readonly BG_HID_COMPENSATE_MS: number = 1000;
   /**
    * 写配置重试上限：**2 次**（总尝试 ≤ 3）。
    * 依据 `z1/acv.java:157-160` 的 `retryWhen` 条件 `num < 3` 与 `z1/aqq.java:52-57`：
@@ -183,6 +200,10 @@ export class HjSession {
     // #44：连接初始化时下发哪种连接方式——当前页面需要配置模式（编辑器/设备测试在栈顶）时用 CONFIG，
     // 否则用用户持久化偏好。这样即使用户把偏好设为 HID，页面打开期间重连也不会丢按键。
     hooks.resolveConnectType = (persisted: number): number => {
+      // #110：应用在后台时绝不下发 CONFIG（后台连接/重连完成后玩家切回游戏会键鼠无响应）→ 用 HID
+      if (this.appInBackground) {
+        return HjConnectType.HID;
+      }
       return this.configModeRequired ? HjConnectType.CONFIG : persisted;
     };
     hooks.onConnected = (gen: HjProtoGen): void => {
@@ -207,6 +228,14 @@ export class HjSession {
         return; // 旧代际/已断开的迟到回调不得清零
       }
       this.reconnectAttempts = 0;
+      // #110：连接初始化完成时若已在后台，且设备仍处 CONFIG → 补发 HID(0)
+      if (this.appInBackground && this.state.connectType === HjConnectType.CONFIG) {
+        AppLog.info('conn', '连接完成时应用在后台：补发 HID(0)');
+        this.setConnectType(HjConnectType.HID, false);
+      }
+      if (this.appInBackground) {
+        this.scheduleBackgroundHidCompensation();
+      }
     };
     hooks.onDisconnected = (): void => {
       this.state.connected = false;
@@ -241,8 +270,11 @@ export class HjSession {
       AppLog.debug('gatt', `RAW ${uuid.substring(4, 8)} ${hex}`);
     };
     hooks.onFrame = (frame: HjFrame, hex: string): void => {
-      AppLog.debug('protocol', `帧 cmd=${frame.cmd}(0x${frame.cmd.toString(16).toUpperCase()}) ${hex}`);
-      this.pushInput(2, `帧 cmd=${frame.cmd} ${hex}`);
+      // #116：AppLog.debug 自己会早退，但实参模板串在调用前已求值 → 用 isVerbose 门控，普通模式不做字符串拼接
+      if (AppLog.isVerbose()) {
+        AppLog.debug('protocol', `帧 cmd=${frame.cmd}(0x${frame.cmd.toString(16).toUpperCase()}) ${hex}`);
+        this.pushInput(2, `帧 cmd=${frame.cmd} ${hex}`);
+      }
     };
     hooks.onEvent = (ev: HjInputEvent): void => {
       if (ev.kind === HjEventKind.CJZC) {
@@ -376,6 +408,7 @@ export class HjSession {
     s.cjzcSlot = this.state.cjzcSlot;
     s.cjzcKeys = this.state.cjzcKeys.slice();
     s.developerMode = this.state.developerMode;
+    s.manualConnect = this.state.manualConnect;
     return s;
   }
 
@@ -394,28 +427,37 @@ export class HjSession {
     return this.scanItems;
   }
 
+  /** #116：按时间顺序展开环形缓冲（每帧 pushInput 不再 O(n) splice 搬移 400 条） */
   recentInputs(): Array<InputRow> {
-    return this.inputs.slice();
+    if (this.inputs.length < HjSession.MAX_INPUT) {
+      return this.inputs.slice();
+    }
+    return this.inputs.slice(this.inputHead).concat(this.inputs.slice(0, this.inputHead));
   }
 
   clearInputs(): void {
     this.inputs = [];
+    this.inputHead = 0;
   }
 
   private pushInput(kind: number, text: string): void {
     const row: InputRow = new InputRow();
+    row.id = ++this.inputSeq;
     row.ts = Date.now();
     row.kind = kind;
     row.text = text;
-    this.inputs.push(row);
-    if (this.inputs.length > HjSession.MAX_INPUT) {
-      this.inputs.splice(0, this.inputs.length - HjSession.MAX_INPUT);
+    if (this.inputs.length < HjSession.MAX_INPUT) {
+      this.inputs.push(row);
+    } else {
+      this.inputs[this.inputHead] = row;
+      this.inputHead = (this.inputHead + 1) % HjSession.MAX_INPUT;
     }
     for (let i = 0; i < this.listeners.length; i++) {
       try {
         this.listeners[i].onInput(row);
       } catch (e) {
-        // 忽略单页异常
+        // 忽略单页异常（页面已销毁等清理分支，记录堆栈便于排查）
+        AppLog.warn('ui', '输入行回调异常', e);
       }
     }
   }
@@ -517,6 +559,7 @@ export class HjSession {
     this.state.lastDeviceName = name;
     SettingsStore.saveLastDevice(deviceId, name);
     this.state.connecting = true;
+    this.state.manualConnect = resetAttempts;
     this.state.errorText = '';
     this.state.serial = '';
     this.state.firmwareMajor = -1;
@@ -708,6 +751,7 @@ export class HjSession {
    * **不修改 configModeRequired**：回前台时还要按它恢复 CONFIG（EditorPage/InputPage 仍在栈顶）。
    */
   async onAppBackground(): Promise<void> {
+    this.appInBackground = true;
     this.ble.setRssiPollingEnabled(false);
     if (!this.state.connected) {
       return;
@@ -717,6 +761,25 @@ export class HjSession {
     if (!ok) {
       AppLog.warn('conn', '应用退后台切换 HID 失败，设备可能仍处配置模式');
     }
+    // 与 Android app/a.java:115-148 对齐：退后台 1s 后再补一次 HID（覆盖「切后台后才完成的连接」）
+    this.scheduleBackgroundHidCompensation();
+  }
+
+  /** 退后台后的 HID 补偿：1s 后若仍在后台且设备为 CONFIG，再发一次 HID(0) */
+  private scheduleBackgroundHidCompensation(): void {
+    if (this.bgHidTimer !== -1) {
+      clearTimeout(this.bgHidTimer);
+    }
+    this.bgHidTimer = setTimeout((): void => {
+      this.bgHidTimer = -1;
+      if (!this.appInBackground || !this.state.connected) {
+        return;
+      }
+      if (this.state.connectType === HjConnectType.CONFIG) {
+        AppLog.info('conn', '后台补偿：再次下发 HID(0)');
+        this.setConnectType(HjConnectType.HID, false);
+      }
+    }, HjSession.BG_HID_COMPENSATE_MS);
   }
 
   /**
@@ -724,14 +787,30 @@ export class HjSession {
    * 安卓由页面 onStart 重新写 1（DragViewActivity.java:167-169）；鸿蒙页面不重走 aboutToAppear，故按标记恢复。
    */
   async onAppForeground(): Promise<void> {
+    this.appInBackground = false;
+    if (this.bgHidTimer !== -1) {
+      clearTimeout(this.bgHidTimer);
+      this.bgHidTimer = -1;
+    }
     this.ble.setRssiPollingEnabled(true);
-    if (!this.state.connected || !this.configModeRequired) {
+    if (!this.state.connected) {
       return;
     }
-    AppLog.info('conn', '应用回前台：恢复 CONFIG(1)（临时，不覆盖偏好）');
-    const ok: boolean = await this.setConnectType(HjConnectType.CONFIG, false);
-    if (!ok) {
-      AppLog.warn('conn', '应用回前台恢复配置模式失败');
+    if (this.configModeRequired) {
+      AppLog.info('conn', '应用回前台：恢复 CONFIG(1)（临时，不覆盖偏好）');
+      const ok: boolean = await this.setConnectType(HjConnectType.CONFIG, false);
+      if (!ok) {
+        AppLog.warn('conn', '应用回前台恢复配置模式失败');
+      }
+      return;
+    }
+    // #110：非编辑态回前台但设备仍是 CONFIG（如持久偏好=CONFIG 用户主动选的）→ 恢复 HID，避免游戏键鼠无响应
+    if (this.state.connectType === HjConnectType.CONFIG) {
+      AppLog.info('conn', '应用回前台：非编辑态，设备仍为 CONFIG → 恢复 HID(0)');
+      const hidOk: boolean = await this.setConnectType(HjConnectType.HID, false);
+      if (!hidOk) {
+        AppLog.warn('conn', '应用回前台恢复 HID 失败');
+      }
     }
   }
 

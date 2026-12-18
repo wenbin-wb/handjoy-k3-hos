@@ -16,7 +16,7 @@
  *   非整除 `rDevice=101 @ screenMin=1440`），断言 `decode→encode` 逐字节相等。
  * - support 由 keys 推导、macroValid 默认 false、walkOn 默认 1、编码溢出抛错（不返回损坏包）。
  */
-import { K } from './HjKeyEvent';
+import { HjKeyCode, K } from './HjKeyEvent';
 import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
 import { XiaoyaoCodec, XyEncodeLimits, XyOp } from './XiaoyaoCodec';
 
@@ -47,6 +47,25 @@ const REAL_225B_HEX: string =
   '14 CE 07 1A 03 80 08 E3 07 A6 04 80 15 A8 00 D7 11 80 17 E2 0B 69 15 80 1E 68 01 11 0A 81 01 05 00 B4 ' +
   '06 64 14 80 1D 5F 01 09 15 80 1B 7D 01 1C 0B 80 06 E1 00 68 13 80 19 BD 00 05 07 80 05 D8 00 85 0E 80 ' +
   '1F 53 01 73 0C 81 01 04 02 6D 08 40 14 81 01 04 02 6D 08 40 14';
+
+/**
+ * #117：同一 225B 真机夹具按新基准（yz.java:34 `walkKey>0` 才算静步尾）重编码的结果：
+ * 去掉 `84 00 82`（夹具 walkKey 反解为 0）、记录数 27→26、指令流长 184→181。
+ */
+const REAL_225B_WALKKEY0_HEX: string =
+  '02 01 02 00 02 00 64 65 73 63 72 69 70 74 69 6F 6E 30 30 30 ' +
+  '30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 1A B5 ' +
+  '00 81 00 01 70 08 E6 06 20 00 81 01 03 81 83 1A 07 16 04 02 ' +
+  '21 03 16 04 2A 03 81 01 01 03 14 4E 06 71 01 81 01 02 00 06 ' +
+  '06 51 15 B1 09 35 07 8E 10 B1 09 DA 04 44 0B B1 09 53 07 F4 ' +
+  '03 85 E2 83 70 0B DB 04 90 0A D6 05 8C 10 80 2C DB 03 3C 15 ' +
+  '80 2B 17 01 8E 01 80 E1 2D 09 0C 13 80 14 CE 07 1A 03 80 08 ' +
+  'E3 07 A6 04 80 15 A8 00 D7 11 80 17 E2 0B 69 15 80 1E 68 01 ' +
+  '11 0A 81 01 05 00 B4 06 64 14 80 1D 5F 01 09 15 80 1B 7D 01 ' +
+  '1C 0B 80 06 E1 00 68 13 80 19 BD 00 05 07 80 05 D8 00 85 0E ' +
+  '80 1F 53 01 73 0C 81 01 04 02 6D 08 40 14 81 01 04 02 6D 08 ' +
+  '40 14';
+
 
 // ────────────────────────────────────────────── 构造辅助
 
@@ -201,19 +220,19 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
     '64 65 73 63 72 69 70 74 69 6F 6E 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30',
     hexRange(packet, 6, 32));
 
-  // 3. 记录数 / 总长位置（abw.java:99-100）；空流 = 0 / 0，整包 41 字节
+  // 3. 记录数 / 总长位置（yv.java:99-100）；空流 = 0 / 0，整包 41 字节
   checkNum(items, '空配置记录数=0', 0, packet[XiaoyaoCodec.RECORD_COUNT_INDEX]);
   checkNum(items, '空配置总长=0', 0,
     packet[XiaoyaoCodec.STREAM_LEN_INDEX] | (packet[XiaoyaoCodec.STREAM_LEN_INDEX + 1] << 8));
   checkNum(items, '空配置整包长度=41', 41, packet.length);
 
-  // 4. 方向盘（aca.java:21-31）：83 | 4 个方向键 | 02 | X Y R
+  // 4. 方向盘（yz.java:21-31）：83 | 4 个方向键 | 02 | X Y R
   const dirCfg: XyConfig = baseCfg();
   dirCfg.direction = mkDir();
   check(items, '方向盘记录', '83 1A 07 16 04 02 60 03 4A 04 59 01', streamOf(dirCfg));
   checkNum(items, '方向盘记录数=2', 2, countOf(dirCfg));
 
-  // 5. 方向盘 + 静步（aca.java:32-37）：追加 84 k 82，记录数 3
+  // 5. 方向盘 + 静步（yz.java:32-37）：追加 84 k 82，记录数 3
   const dirWalkCfg: XyConfig = baseCfg();
   dirWalkCfg.direction = mkDir();
   dirWalkCfg.direction.walkOn = 1;
@@ -221,13 +240,13 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   check(items, '方向盘静步尾', '83 1A 07 16 04 02 60 03 4A 04 59 01 84 1A 82', streamOf(dirWalkCfg));
   checkNum(items, '静步记录数=3', 3, countOf(dirWalkCfg));
 
-  // 6. 鼠标（acf.java:20-32）：81 00 01 X Y speed 81 01 03 81；moveSpeed=0 → 32
+  // 6. 鼠标（ze.java:20-32）：81 00 01 X Y speed 81 01 03 81；moveSpeed=0 → 32
   const mouseCfg: XyConfig = baseCfg();
   mouseCfg.mouse = mkMouse(3645, 1449, 0);
   check(items, '鼠标记录（moveSpeed 0→32）', '81 00 01 FF 06 3D 0E 20 00 81 01 03 81', streamOf(mouseCfg));
   checkNum(items, '鼠标记录数=2', 2, countOf(mouseCfg));
 
-  // 7. 摇杆（ace.java:26-30）
+  // 7. 摇杆（zd.java:26-30）
   const motionCfg: XyConfig = baseCfg();
   motionCfg.motions = [mkMotion(1, 0)];
   check(items, '摇杆记录 motionId=1', '82 D8 04 E8 03 2C 01', streamOf(motionCfg));
@@ -264,11 +283,11 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   const t7m: XyConfig = baseCfg();
   t7m.keys = [mkKey(XyOp.TYPE_AUTO_CLICK, 25, 1000, 2000)];
   t7m.keys[0].freq = 5; // → 112 = 0x70
-  check(items, 'type7 鼠标键分支 freq=5（周期112）', '81 01 01 03 70 D8 04 E8 03 84 6A 85', streamOf(t7m));
+  check(items, 'type7 鼠标键分支 freq=5（周期112）', '81 01 01 03 70 D8 04 E8 03', streamOf(t7m));
   const t7k: XyConfig = baseCfg();
   t7k.keys = [mkKey(XyOp.TYPE_AUTO_CLICK, 110, 1000, 2000)];
   t7k.keys[0].freq = 10; // → 3
-  check(items, 'type7 键盘分支 freq=10（周期3）', 'C0 09 03 D8 04 E8 03 84 6A 85', streamOf(t7k));
+  check(items, 'type7 键盘分支 freq=10（周期3）', 'C0 09 03 D8 04 E8 03', streamOf(t7k));
   checkNum(items, 'type7 记录数仍为 1', 1, countOf(t7k));
 
   // 10. acd type8（分身多点，键盘分支用 176/177）
@@ -349,27 +368,27 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   t20s.keys = [mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 25, 1000, 2000)];
   t20s.keys[0].freq = 4;
   t20s.keys[0].switchKey = 25; // 鼠标键 → 81 01 <k> 84
-  check(items, 'type20 switchKey 鼠标键前缀', '81 01 01 03 0C D8 04 E8 03 81 01 01 84', streamOf(t20s));
+  check(items, '#101 旧 type20 per-key switchKey 鼠标键前缀不再写（新基准只读全局 supportFireSwitch）', '81 01 01 03 0C D8 04 E8 03', streamOf(t20s));
   const t20s2: XyConfig = baseCfg();
   t20s2.keys = [mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 25, 1000, 2000)];
   t20s2.keys[0].freq = 4;
   t20s2.keys[0].switchKey = 110; // 键盘键 → 84 <k> 84
-  check(items, 'type20 switchKey 键盘前缀', '81 01 01 03 0C D8 04 E8 03 84 09 84', streamOf(t20s2));
+  check(items, '#101 旧 type20 per-key switchKey 键盘前缀不再写（新基准只读全局 supportFireSwitch）', '81 01 01 03 0C D8 04 E8 03', streamOf(t20s2));
 
   // 15. acd type23（按键宏）：88 k idx
-  //     acv.java:259-265 只有「宏存在且 actions.size()>0」才占槽；本仓无宏库 → macroValid 默认 false。
+  //     zo.java:259-265 只有「宏存在且 actions.size()>0」才占槽；本仓无宏库 → macroValid 默认 false。
   //     这里显式 macroValid=true 模拟「宏库证实存在」，验证槽位编号逻辑本身。
   const t23: XyConfig = baseCfg();
   t23.keys = [mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000)];
   t23.keys[0].macroId = 7;
   t23.keys[0].macroValid = true;
   check(items, 'type23 宏槽位（单宏 → idx 0，macroValid=true）', '88 09 00', streamOf(t23));
-  // 缺省（无宏库）：macroValid=false → 不写 136 记录，但记录数仍按 acd.java:225 +1
+  // 缺省（无宏库）：macroValid=false → 不写 136 记录，但记录数仍按 zc.java:225 +1
   const t23none: XyConfig = baseCfg();
   t23none.keys = [mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000)];
   t23none.keys[0].macroId = 7;
   check(items, 'type23 无宏（macroValid=false）不写 136 记录', '', streamOf(t23none));
-  checkNum(items, 'type23 无宏记录数仍为 1', 1, countOf(t23none));
+  checkNum(items, '#99 type23 键盘无引用记录数净为 -1（d.c() 后 continue，byte=255）', 255, countOf(t23none));
   // 解码回显 macroIndex>=0：即使 macroValid=false 也原样写回 [88 k idx]（读回→写回保真）
   const t23echo: XyConfig = baseCfg();
   t23echo.keys = [mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000)];
@@ -404,27 +423,27 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   t3.keys[0].mobaController = 1;
   t3.keys[0].r = 100; // → 300 = 0x012C
   check(items, 'type3 MOBA 分支 mobaController=1', '87 09 01 00 D8 04 E8 03 2C 01', streamOf(t3));
-  checkNum(items, 'type3 记录数=2（原版额外 +1）', 2, countOf(t3));
+  checkNum(items, '#102 type3 记录数=1（新基准无额外 +1）', 1, countOf(t3));
   const t3b: XyConfig = baseCfg();
   t3b.keys = [mkKey(XyOp.TYPE_MOBA_NORMAL, 110, 1000, 2000)];
   t3b.keys[0].mobaController = 2;
   t3b.keys[0].r = 100;
   check(items, 'type3 MOBA 分支 mobaController!=1 → 0', '87 09 00 00 D8 04 E8 03 2C 01', streamOf(t3b));
 
-  // 17. 全局重复点击尾（abw.java:87-92）：repeatSwitch 0 → 171 → 设备码 106（0x6A）
+  // 17. 全局重复点击尾（yv.java:87-92）：repeatSwitch 0 → 171 → 设备码 106（0x6A）
   const tail: XyConfig = baseCfg();
   tail.keys = [mkKey(XyOp.TYPE_AUTO_CLICK, 110, 1000, 2000)];
   tail.keys[0].freq = 5;
   tail.repeatSwitch = 25;
-  check(items, '重复点击尾 repeatSwitch=25（设备码1）', 'C0 09 70 D8 04 E8 03 84 01 85', streamOf(tail));
+  check(items, '#100 重复点击尾 repeatSwitch=25（鼠标键→鼠标形态 81 01 01 85）', 'C0 09 70 D8 04 E8 03 81 01 01 85', streamOf(tail));
 
-  // 18. USB 尾（abw.java:95-98）
+  // 18. USB 尾（yv.java:95-98）
   const usbCfg: XyConfig = baseCfg();
   usbCfg.device.deviceType = 259; // 3 | 256
   usbCfg.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
   check(items, 'USB 设备尾 F0 00', '80 09 D8 04 E8 03 F0 00', streamOf(usbCfg));
 
-  // 19. deviceType==4 时整段不写鼠标（abw.java:53、hjdevice/a.java:146-149）
+  // 19. deviceType==4 时整段不写鼠标（yv.java:53、hjdevice/a.java:146-149）
   const noMouse: XyConfig = baseCfg();
   noMouse.device.deviceType = 4;
   noMouse.mouse = mkMouse(3645, 1449, 0);
@@ -443,15 +462,20 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
       XiaoyaoCodec.keyToDevice(93), // Q → 20（设备码 320）
       XiaoyaoCodec.keyToDevice(999) // 未收录 → 0
     ].join(','));
-  check(items, 'keyToDevice 修饰键/鼠标/手柄抽查',
-    '224,225,226,1,2,3,0,0', [
+  check(items, '#104 keyToDevice 修饰键/鼠标/手柄抽查（n.java:34-35,44-53 新表）',
+    '224,225,226,1,2,3,4,8,240,241,-115,-116,0', [
       XiaoyaoCodec.keyToDevice(131), // LCtrl → 224
       XiaoyaoCodec.keyToDevice(119), // LShift → 225
       XiaoyaoCodec.keyToDevice(133), // LAlt → 226
       XiaoyaoCodec.keyToDevice(25), // 鼠标左键 → 1
       XiaoyaoCodec.keyToDevice(26), // 鼠标右键 → 2
       XiaoyaoCodec.keyToDevice(27), // 鼠标中键 → 3
-      XiaoyaoCodec.keyToDevice(34), // HJMOUSE_EX1：k 表未收录 → 0（原版事实，勿"修正"）
+      XiaoyaoCodec.keyToDevice(34), // #104 HJMOUSE_EX1 → 4（新基准 n.java:49）
+      XiaoyaoCodec.keyToDevice(38), // #104 HJMOUSE_EX5 → 8
+      XiaoyaoCodec.keyToDevice(28), // #104 滚轮左 → 240
+      XiaoyaoCodec.keyToDevice(29), // #104 滚轮右 → 241
+      XiaoyaoCodec.keyToDevice(176), // #104 H1 → -115
+      XiaoyaoCodec.keyToDevice(177), // #104 H2 → -116
       XiaoyaoCodec.keyToDevice(998) // 未收录 → 0
     ].join(','));
   checkNum(items, 'keyToDevice(171) 重复点击默认键', 106, XiaoyaoCodec.keyToDevice(171));
@@ -557,12 +581,12 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   wd.up = 94; wd.right = 109; wd.down = 108; wd.left = 107;
   wd.centerX = 1098; wd.centerY = 2376; wd.r = 115;
   walkDefault.direction = wd;
-  check(items, '缺省 walkOn=1 且 walkKey=0 → 写静步尾 84 00 82（原版同样如此）',
-    '83 1A 07 16 04 02 60 03 4A 04 59 01 84 00 82', streamOf(walkDefault));
-  checkNum(items, '缺省 walkOn=1 记录数=3', 3, countOf(walkDefault));
+  check(items, '#117 缺省 walkOn=1 但 walkKey=0 → 不写静步尾（yz.java:34 门限是 walkKey>0）',
+    '83 1A 07 16 04 02 60 03 4A 04 59 01', streamOf(walkDefault));
+  checkNum(items, '#117 缺省 walkOn=1 且 walkKey=0 记录数=2', 2, countOf(walkDefault));
 
   // 27b. #49 方向盘 walkOn=0/1 的 decode→encode 逐字节回归（含后接 motion / keys）。
-  //   依据：aca.java:32-37 只在 walk_on==1 时写 [84][keyToDevice(walkKey)][82]；
+  //   依据：yz.java:32-37 只在 walk_on==1 时写 [84][keyToDevice(walkKey)][82]；
   //   DirectionBean 构造器的默认 1 只适用于新建对象，不能反推「流里没有静步尾」的原值。
   for (let w: number = 0; w <= 1; w++) {
     const wc: XyConfig = baseCfg();
@@ -638,8 +662,8 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
     'true/99/0/101',
     `${echoDecoded.keys[0].forceNoRepeat}/${echoDecoded.keys[2].periodRaw}/` +
       `${echoDecoded.keys[3].macroIndex}/${echoDecoded.keys[4].rDevice}`);
-  check(items, '合成回显 switchKey（鼠标形态设备字节 0 / 键盘形态设备字节 0）',
-    '0/true/0/false',
+  check(items, '#101 旧 per-key switchKey 回显字段不再被新流填充（-1/false）',
+    '-1/false/-1/false',
     `${echoDecoded.keys[0].switchKeyDevice}/${echoDecoded.keys[0].switchKeyMouseForm}/` +
       `${echoDecoded.keys[1].switchKeyDevice}/${echoDecoded.keys[1].switchKeyMouseForm}`);
   checkNum(items, '回显 rDevice 101 在 1440 短边不被 px 往返截断（direction/key）',
@@ -680,8 +704,11 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   const fxDecoded: XyConfig = XiaoyaoCodec.decode(fixture);
   fxDecoded.device = k3Profile();
   const fxAgain: Uint8Array = XiaoyaoCodec.encode(fxDecoded, SCREEN_MIN);
-  check(items, '真机 225B 夹具 decode→encode 逐字节相等（K3/8.5.884/Utman0，screenMin=1080）',
-    hex(fixture), hex(fxAgain));
+  // #117：夹具 walkKey 反解为 0，新基准不再写 84 00 82（故不是 225B 原样，而是去掉该尾+计数/长度-1）。
+  check(items, '#117 真机 225B 夹具按新基准重编码（去掉 walkKey=0 的静步尾、count 26/len 181）',
+    REAL_225B_WALKKEY0_HEX, hex(fxAgain));
+  checkNum(items, '#117 夹具重编码后记录数 26（原 27，少静步尾的 1 条）',
+    26, XiaoyaoCodec.encode(fxDecoded, SCREEN_MIN)[XiaoyaoCodec.RECORD_COUNT_INDEX]);
   check(items, '真机 225B 夹具解码无错误/无未知 opcode', '', fxDecoded.decodeError + fxDecoded.unknownOps.join(','));
   checkNum(items, '真机 225B 夹具解码记录数 27 / 键 22 / 方向 rDevice 810',
     27 * 1000 + 22 * 10 + 810,
@@ -805,6 +832,236 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
     XiaoyaoCodec.macroMouseKeyFromDeviceCode(247), XiaoyaoCodec.macroMouseKeyFromDeviceCode(248),
     XiaoyaoCodec.macroMouseKeyFromDeviceCode(249)
   ].join(','));
+
+
+  // ══════════════ 第四轮（1.30.3.3326 新基准）#99/#100/#101/#102/#103/#105 ══════════════
+  // #99 type23：鼠标键分支仅 USB≥8.11；键盘分支按 zc.java:428-438 无设备门（源码如此）。
+  let mx: XyConfig = baseCfg();
+  const mkMouseMacro: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 25, 1000, 2000);
+  mkMouseMacro.macroId = 7; mkMouseMacro.macroValid = true;
+  mx.keys = [mkMouseMacro];
+  check(items, '#99 BLE K3 鼠标键 type23 不写引用（zc.java:198 条件不成立）', '', streamOf(mx));
+  checkNum(items, '#99 BLE K3 鼠标键 type23 d.c()+末尾 d.b() 净 0 条', 0, countOf(mx));
+  const d4mx: XyConfig = baseCfg();
+  d4mx.device.deviceType = 259; d4mx.device.versionMinor = 9; d4mx.device.versionGit = 256;
+  d4mx.keys = [mkMouseMacro];
+  check(items, '#99 D4(8.9.256) 鼠标键 type23 不写引用', 'F0 00', streamOf(d4mx));
+  checkNum(items, '#99 D4 鼠标键 type23 记录数 0', 0, countOf(d4mx));
+  let kbmx: XyConfig = baseCfg();
+  const mkKbMacro: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000);
+  mkKbMacro.macroId = 7; mkKbMacro.macroValid = true;
+  kbmx.keys = [mkKbMacro];
+  // zc.java:428-438：键盘分支无 f.isUsbDevice()/8.11 门（与 issue #99 正文的概括不同，按源码为准）
+  check(items, '#99 键盘键 type23 按 zc.java:428-438 无设备门 → 88 09 00', '88 09 00', streamOf(kbmx));
+  checkNum(items, '#99 键盘键 type23 单引用 = 1-1 = 0 条', 0, countOf(kbmx));
+  // #105 多宏：macroAttributes 同键多个 macroId → 逐个引用
+  let mm: XyConfig = baseCfg();
+  const mkMultiKb: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000);
+  mkMultiKb.macroIds = [7, 8]; mkMultiKb.macroId = 7; mkMultiKb.macroValid = true;
+  mm.keys = [mkMultiKb];
+  check(items, '#105 多宏键盘 type23 → 按 id 逐条 88 09 00 88 09 01', '88 09 00 88 09 01', streamOf(mm));
+  checkNum(items, '#105 多宏键盘 2 引用 net=1', 1, countOf(mm));
+  let mmUsb: XyConfig = baseCfg();
+  mmUsb.device.deviceType = 259; mmUsb.device.versionMinor = 11; mmUsb.device.versionGit = 0;
+  const mkMultiM: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 25, 1000, 2000);
+  mkMultiM.macroIds = [7, 8]; mkMultiM.macroId = 7; mkMultiM.macroValid = true;
+  mmUsb.keys = [mkMultiM];
+  check(items, '#105/#99 USB≥8.11 鼠标键多宏 → 88 F2 00 88 F2 01 + USB 尾',
+    '88 F2 00 88 F2 01 F0 00', streamOf(mmUsb));
+  checkNum(items, '#105 多宏鼠标键 2 引用 net=2', 2, countOf(mmUsb));
+  const mmDec: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(mm, SCREEN_MIN));
+  check(items, '#105 多宏键盘 decode→encode 一致', hex(XiaoyaoCodec.encode(mm, SCREEN_MIN)),
+    hex(XiaoyaoCodec.encode(mmDec, SCREEN_MIN)));
+  check(items, '#105 decode 回显 macroIndexes=0,1',
+    '0,1', mmDec.keys.length > 0 ? mmDec.keys[0].macroIndexes.join(',') : 'none');
+
+  // #100 默认 repeatSwitch=0 → 不写尾；>0 时键盘/鼠标形态 + K5K6K7 附加 1 + 版本门
+  checkNum(items, '#100 GlobalConfigBean.repeatClickSwitch 默认 0（无尾）', 0, baseCfg().repeatSwitch);
+  let rq: XyConfig = baseCfg();
+  rq.keys = [mkKey(XyOp.TYPE_AUTO_CLICK, 110, 1000, 2000)];
+  rq.keys[0].freq = 5;
+  check(items, '#100 type7 默认 repeatSwitch=0 → 不写 84 6A 85', 'C0 09 70 D8 04 E8 03', streamOf(rq));
+  rq.repeatSwitch = 94; // 键盘键 → [84][keyToDevice(94)=26][85]
+  check(items, '#100 repeatSwitch=94（键盘键）→ 84 1A 85', 'C0 09 70 D8 04 E8 03 84 1A 85', streamOf(rq));
+  rq.device.versionMinor = 2; rq.device.versionGit = 843;
+  check(items, '#100 8.2.843 < 8.2.844 → 不写尾', 'C0 09 70 D8 04 E8 03', streamOf(rq));
+  rq.device.versionMinor = 5; rq.device.versionGit = 884;
+  let rq20: XyConfig = baseCfg();
+  rq20.keys = [mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 25, 1000, 2000)];
+  rq20.repeatSwitch = 25; // 鼠标键 → 鼠标形态 81 01 01 85；type20 也会 g++
+  check(items, '#100 鼠标键 type20 也会触发重复点击尾（g++）+ 鼠标形态',
+    '81 01 01 03 14 D8 04 E8 03 81 01 01 85', streamOf(rq20));
+  let rqG0: XyConfig = baseCfg();
+  rqG0.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
+  rqG0.repeatSwitch = 25; // 无 type7 / 鼠标 type20 → g==0 → 全局被置 0，无尾
+  check(items, '#100 g==0（无 type7/鼠标 type20）不写尾', '80 09 D8 04 E8 03', streamOf(rqG0));
+
+  // #101 全局 supportFireSwitch 尾（在 keys 之后，不计记录数）
+  let sf: XyConfig = baseCfg();
+  sf.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
+  sf.supportFireSwitch = 94; // 键盘键 → [84][keyToDevice(94)=26][84]
+  check(items, '#101 全局 supportFireSwitch=94（键盘键）→ 84 1A 84', '80 09 D8 04 E8 03 84 1A 84', streamOf(sf));
+  checkNum(items, '#101 全局尾不计入记录数', 1, countOf(sf));
+  sf.supportFireSwitch = 25; // 鼠标键 → [81][01][keyToDevice(25)=1][84]
+  check(items, '#101 全局 supportFireSwitch=25（鼠标键）→ 81 01 01 84', '80 09 D8 04 E8 03 81 01 01 84', streamOf(sf));
+  sf.supportFireSwitch = 0;
+  check(items, '#101 supportFireSwitch 默认 0 → 无尾', '80 09 D8 04 E8 03', streamOf(sf));
+  sf.supportFireSwitch = 94; sf.device.versionMinor = 1; sf.device.versionGit = 776;
+  check(items, '#101 8.1.776 < 8.1.777 → 不写全局尾', '80 09 D8 04 E8 03', streamOf(sf));
+  sf.supportFireSwitch = 25; sf.device.versionMinor = 11; sf.device.versionGit = 0;
+  sf.device.deviceType = 259;
+  check(items, '#101 无 type20 也写全局尾（位置在 keys 之后、USB 尾之前）',
+    '80 09 D8 04 E8 03 81 01 01 84 F0 00', streamOf(sf));
+  const sfDec: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(sf, SCREEN_MIN));
+  checkNum(items, '#101 全局尾 decode 回 supportFireSwitch', 25, sfDec.supportFireSwitch);
+  sfDec.device = sf.device;
+  const sfRt: Uint8Array = XiaoyaoCodec.encode(sfDec, SCREEN_MIN);
+  check(items, '#101 全局尾 decode→encode 字节一致（不挂到 type20）', hex(XiaoyaoCodec.encode(sf, SCREEN_MIN)), hex(sfRt));
+
+  // #102 MOBA type3 记录数：K3/D4/K5 三档（统一 +1；K5 c.c(h)=true 的 AI 分支未建模属性时无字节）
+  const t3k3: XyConfig = baseCfg();
+  t3k3.keys = [mkKey(XyOp.TYPE_MOBA_NORMAL, 110, 1000, 2000)];
+  checkNum(items, '#102 K3 type3 count=1', 1, countOf(t3k3));
+  const t3d4: XyConfig = baseCfg();
+  t3d4.device.deviceType = 259; t3d4.device.versionMinor = 9; t3d4.device.versionGit = 256;
+  t3d4.keys = [mkKey(XyOp.TYPE_MOBA_NORMAL, 110, 1000, 2000)];
+  checkNum(items, '#102 D4 type3 count=1', 1, countOf(t3d4));
+  const t3k5: XyConfig = baseCfg();
+  t3k5.device.deviceType = 387; t3k5.device.versionMajor = 31; t3k5.device.versionMinor = 10; t3k5.device.versionGit = 496;
+  t3k5.keys = [mkKey(XyOp.TYPE_MOBA_NORMAL, 110, 1000, 2000)];
+  checkNum(items, '#102 K5 type3 count=1（c.c(h)=true，mobaAttribute=null 不写字节）', 1, countOf(t3k5));
+
+  // #103 type24/26/27 编码
+  let t24m: XyConfig = baseCfg();
+  t24m.keys = [mkKey(XyOp.TYPE_MACRO_STOP, 25, 1000, 2000)];
+  check(items, '#103 type24 鼠标键 → 81 01 01 86', '81 01 01 86', streamOf(t24m));
+  checkNum(items, '#103 type24 鼠标键 count=1', 1, countOf(t24m));
+  let t24k: XyConfig = baseCfg();
+  t24k.keys = [mkKey(XyOp.TYPE_MACRO_STOP, 110, 1000, 2000)];
+  check(items, '#103 type24 键盘 → 84 09 86', '84 09 86', streamOf(t24k));
+  let t26m: XyConfig = baseCfg();
+  const k26m: XyKey = mkKey(XyOp.TYPE_FIREKEY_CHANGE, 25, 1000, 2000);
+  k26m.deltaTime1 = 10; k26m.deltaTime2 = 20; k26m.deltaTime3 = 30;
+  t26m.keys = [k26m];
+  check(items, '#103 type26 鼠标键 → 81 02 01 04 00 00 + 点 + 3×u16 累加',
+    '81 02 01 04 00 00 D8 04 E8 03 0A 00 1E 00 3C 00', streamOf(t26m));
+  checkNum(items, '#103 type26 鼠标键 count=1', 1, countOf(t26m));
+  let t26k: XyConfig = baseCfg();
+  const k26k: XyKey = mkKey(XyOp.TYPE_FIREKEY_CHANGE, 110, 1000, 2000);
+  k26k.deltaTime1 = 10; k26k.deltaTime2 = 20; k26k.deltaTime3 = 30;
+  t26k.keys = [k26k];
+  check(items, '#103 type26 键盘 → F1 09 04 00 00 + 点 + 3×u16 累加',
+    'F1 09 04 00 00 D8 04 E8 03 0A 00 1E 00 3C 00', streamOf(t26k));
+  checkNum(items, '#103 type26 键盘 continue 跳过 d.b() → count=0', 0, countOf(t26k));
+  let t27m: XyConfig = baseCfg();
+  t27m.keys = [mkKey(XyOp.TYPE_MOBA_CANCEL, 25, 1000, 2000)];
+  check(items, '#103 type27 鼠标键 K3（c.d(h)=false）无字节', '', streamOf(t27m));
+  checkNum(items, '#103 type27 鼠标键 K3 count=1（d.b() 照常）', 1, countOf(t27m));
+  let t27m5: XyConfig = baseCfg();
+  t27m5.device.deviceType = 387; t27m5.device.versionMajor = 31; t27m5.device.versionMinor = 10; t27m5.device.versionGit = 496;
+  t27m5.keys = [mkKey(XyOp.TYPE_MOBA_CANCEL, 25, 1000, 2000)];
+  check(items, '#103 type27 鼠标键 K5 → 81 02 01 06 00 00 + 点',
+    '81 02 01 06 00 00 D8 04 E8 03 F0 00', streamOf(t27m5));
+  let t27k5: XyConfig = baseCfg();
+  t27k5.device.deviceType = 387; t27k5.device.versionMajor = 31; t27k5.device.versionMinor = 10; t27k5.device.versionGit = 496;
+  t27k5.keys = [mkKey(XyOp.TYPE_MOBA_CANCEL, 110, 1000, 2000)];
+  check(items, '#103 type27 键盘 K5 → F1 09 06 00 00 + 点 + 公共尾 84 09 86',
+    'F1 09 06 00 00 D8 04 E8 03 84 09 86 F0 00', streamOf(t27k5));
+  // decode 不丢新类型（24/26 往返一致；27 K5 往返一致；K3 键盘 27 与 24 同形故解成 24 但字节一致）
+  let rt24: XyConfig = baseCfg();
+  rt24.keys = [mkKey(XyOp.TYPE_MACRO_STOP, 25, 1000, 2000)];
+  const rt24d: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(rt24, SCREEN_MIN));
+  check(items, '#103 type24 鼠标键 decode 回 type=24', '24', `${rt24d.keys.length > 0 ? rt24d.keys[0].type : -1}`);
+  check(items, '#103 type24 鼠标键 decode→encode 一致', hex(XiaoyaoCodec.encode(rt24, SCREEN_MIN)),
+    hex(XiaoyaoCodec.encode(rt24d, SCREEN_MIN)));
+  let rt26: XyConfig = baseCfg();
+  const rt26k: XyKey = mkKey(XyOp.TYPE_FIREKEY_CHANGE, 110, 1000, 2000);
+  rt26k.deltaTime1 = 10; rt26k.deltaTime2 = 20; rt26k.deltaTime3 = 30;
+  rt26.keys = [rt26k];
+  const rt26d: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(rt26, SCREEN_MIN));
+  check(items, '#103 type26 键盘 decode→encode 一致', hex(XiaoyaoCodec.encode(rt26, SCREEN_MIN)),
+    hex(XiaoyaoCodec.encode(rt26d, SCREEN_MIN)));
+  check(items, '#103 type26 decode 回三段延迟 10/20/30',
+    '10/20/30', rt26d.keys.length > 0 ? `${rt26d.keys[0].deltaTime1}/${rt26d.keys[0].deltaTime2}/${rt26d.keys[0].deltaTime3}` : 'none');
+  const rt27d: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(t27k5, SCREEN_MIN));
+  rt27d.device = t27k5.device;
+  check(items, '#103 type27 键盘 K5 decode→encode 一致（先回填设备档）', hex(XiaoyaoCodec.encode(t27k5, SCREEN_MIN)),
+    hex(XiaoyaoCodec.encode(rt27d, SCREEN_MIN)));
+  check(items, '#103 type27 K5 decode 保留 type=27', '27', `${rt27d.keys.length > 0 ? rt27d.keys[0].type : -1}`);
+
+
+  // ══════════════ 独立复核阻断修复：B1/B2/B3/I1 ══════════════
+  // B1 #104：keyCodeAt300 补 415-424 后，正向表 keyToDevice(180..189) 必须为 120..124,115..119
+  const b1map: Array<string> = [];
+  for (let c = 180; c <= 189; c++) {
+    b1map.push(`${XiaoyaoCodec.keyToDevice(c)}`);
+  }
+  check(items, 'B1 keyToDevice(180..189)=120..124,115..119（keyCodeAt300 补齐反向表）',
+    '120,121,122,123,124,115,116,117,118,119', b1map.join(','));
+  check(items, 'B1 HjKeyCode.nameOf(176/177)=H1/H2（ajo.java:351-354）',
+    'H1/H2', `${HjKeyCode.nameOf(176)}/${HjKeyCode.nameOf(177)}`);
+
+  // B2 #100/#101：尾顺序 keys → supportFireSwitch → repeatClickSwitch → USB
+  const bothTail: XyConfig = baseCfg();
+  bothTail.keys = [mkKey(XyOp.TYPE_AUTO_CLICK, 110, 1000, 2000)];
+  bothTail.keys[0].freq = 5;
+  bothTail.repeatSwitch = 94;
+  bothTail.supportFireSwitch = 94;
+  check(items, 'B2 两尾同时存在：supportFireSwitch 尾在 repeatClickSwitch 尾之前',
+    'C0 09 70 D8 04 E8 03 84 1A 84 84 1A 85', streamOf(bothTail));
+  const bothDec: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(bothTail, SCREEN_MIN));
+  check(items, 'B2 两尾 decode 回 supportFireSwitch=94 / repeatSwitch=94',
+    '94/94', `${bothDec.supportFireSwitch}/${bothDec.repeatSwitch}`);
+  check(items, 'B2 两尾 decode→encode 字节一致（顺序不漂移）', hex(XiaoyaoCodec.encode(bothTail, SCREEN_MIN)),
+    hex(XiaoyaoCodec.encode(bothDec, SCREEN_MIN)));
+
+  // B3 #102：type4/5/6 键盘键走同一 MOBA 分支（zc.java:349-352 case 3/4/5/6 共用）
+  for (let mt = 4; mt <= 6; mt++) {
+    const mobaCfg: XyConfig = baseCfg();
+    const mobaKey: XyKey = mkKey(mt, 110, 1000, 2000);
+    mobaKey.mobaController = 1;
+    mobaKey.r = 100;
+    mobaCfg.keys = [mobaKey];
+    check(items, `B3 type${mt} 键盘 MOBA 分支字节与 type3 相同`,
+      '87 09 01 00 D8 04 E8 03 2C 01', streamOf(mobaCfg));
+    checkNum(items, `B3 type${mt} 键盘 MOBA count=1（无额外 +1）`, 1, countOf(mobaCfg));
+  }
+
+  // I1 #117：K5/K6/K7 方向静步尾多一个 82；decode 按设备 profile / 包头版本字节 4 消费
+  const k5dir: XyConfig = baseCfg();
+  k5dir.device.deviceType = 387;
+  k5dir.device.versionMajor = 31; k5dir.device.versionMinor = 10; k5dir.device.versionGit = 496;
+  k5dir.direction = mkDir();
+  k5dir.direction.walkOn = 1;
+  k5dir.direction.walkKey = 94;
+  k5dir.motions = [mkMotion(1, 0)];
+  k5dir.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
+  const k5dirBytes: Uint8Array = XiaoyaoCodec.encode(k5dir, SCREEN_MIN);
+  check(items, 'I1 K5 方向盘+静步尾+额外 82+motion+键 字节（无提前消费）',
+    '83 1A 07 16 04 02 60 03 4A 04 59 01 84 1A 82 82 82 D8 04 E8 03 2C 01 80 09 D8 04 E8 03 F0 00',
+    hex(sub(k5dirBytes, XiaoyaoCodec.FIXED_LEN)));
+  const k5dirNoArg: XyConfig = XiaoyaoCodec.decode(k5dirBytes);
+  check(items, 'I1 K5 decode（不传 device，包头版本 4 兜底）→ motions=1 不是 2',
+    '1/94/0', `${k5dirNoArg.motions.length}/${k5dirNoArg.direction !== null ? k5dirNoArg.direction.walkKey : -1}/${k5dirNoArg.unknownOps.length}`);
+  k5dirNoArg.device = k5dir.device;
+  check(items, 'I1 K5 decode→encode 逐字节一致（回填设备档）', hex(k5dirBytes),
+    hex(XiaoyaoCodec.encode(k5dirNoArg, SCREEN_MIN)));
+  const k5dirArg: XyConfig = XiaoyaoCodec.decode(k5dirBytes, k5dir.device);
+  check(items, 'I1 K5 decode(bytes, device) 传 profile → motions=1 往返一致',
+    `1/${hex(k5dirBytes) === hex(XiaoyaoCodec.encode(k5dirArg, SCREEN_MIN))}`,
+    `${k5dirArg.motions.length}/${hex(k5dirBytes) === hex(XiaoyaoCodec.encode(k5dirArg, SCREEN_MIN))}`);
+  const k5noWalk: XyConfig = baseCfg();
+  k5noWalk.device.deviceType = 387;
+  k5noWalk.device.versionMajor = 31; k5noWalk.device.versionMinor = 10; k5noWalk.device.versionGit = 496;
+  k5noWalk.direction = mkDir();
+  k5noWalk.direction.walkOn = 1;
+  k5noWalk.direction.walkKey = 0;
+  k5noWalk.motions = [mkMotion(1, 0)];
+  k5noWalk.keys = [mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000)];
+  const k5noWalkBytes: Uint8Array = XiaoyaoCodec.encode(k5noWalk, SCREEN_MIN);
+  const k5noWalkDec: XyConfig = XiaoyaoCodec.decode(k5noWalkBytes, k5noWalk.device);
+  check(items, 'I1 K5 无静步尾（walkKey=0）→ motions=1、decode→encode 一致',
+    `1/true`, `${k5noWalkDec.motions.length}/${hex(k5noWalkBytes) === hex(XiaoyaoCodec.encode(k5noWalkDec, SCREEN_MIN))}`);
 
   return items;
 }

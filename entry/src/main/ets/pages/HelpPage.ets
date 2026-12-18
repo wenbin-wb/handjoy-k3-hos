@@ -8,31 +8,79 @@ import { RouteName } from '../common/AppConst';
 import { SectionCard } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
 import { UiButton } from '../view/DesignComponents';
+import { ActiveDeviceSnapshot, DeviceHub, DeviceListener } from '../common/DeviceHub';
+import { AppLog } from '../common/AppLog';
 
 @Component
 export struct HelpPage {
   @State tier: number = ScreenTier.COMPACT;
+  /** #130 A：当前连接方式（USB 幽眼 vs 蓝牙 K3）——K3 专属卡片只对蓝牙/未连接可见 */
+  @State hubSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  private hub: DeviceHub = DeviceHub.get();
+  private listener: DeviceListener = new DeviceListener();
   private pathStack: NavPathStack | undefined = undefined;
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    try {
+      this.hub.init();
+      this.hubSnap = this.hub.snapshot();
+      this.listener.onState = (s: ActiveDeviceSnapshot): void => {
+        this.hubSnap = s;
+      };
+      this.hub.addListener(this.listener);
+    } catch (e) {
+      AppLog.warn('ui', '帮助页订阅设备状态失败（保持默认全部显示）', e);
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.hub.removeListener(this.listener);
+  }
+
+  /** K3（蓝牙键盘）专属内容：物理开关 / 首次配对 / 游戏内快捷键 */
+  private showK3Cards(): boolean {
+    return !this.hubSnap.isUsb();
+  }
+
+  /** USB 幽眼说明：已连接 USB 或未连接时显示；BLE 已连接时收起 */
+  private showUsbCard(): boolean {
+    return !this.hubSnap.isBle();
+  }
+
+  private introText(): string {
+    if (this.hubSnap.isUsb()) {
+      return `当前通过 USB 连接（${this.hubSnap.displayName()}）：下面只显示 USB 幽眼的连接与排查说明，` +
+        '蓝牙键盘 K3 专属的物理开关 / 配对 / 快捷键说明已隐藏。';
+    }
+    if (this.hubSnap.isBle()) {
+      return `当前通过蓝牙连接（${this.hubSnap.displayName()}）：下面为 K3 蓝牙键盘的连接、快捷键和排查说明。`;
+    }
+    return '未连接设备：下面同时列出蓝牙键盘（K3）与 USB 幽眼两种连接方式的说明，请按你手上的设备查看；' +
+      '连接后只显示对应设备的内容。';
   }
 
   build() {
     NavDestination() {
       PageContainer({ tier: this.tier, bottomPadding: 32 }) {
-        Text('配置写入键盘后，切回游戏就能使用。下面是连接、快捷键和排查方法。')
+        Text(this.introText())
           .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_secondary'))
           .lineHeight($r('app.float.line_body'))
           .width('100%')
           .padding({ left: 2, right: 2, bottom: 2 })
-        this.switchCard()
-        this.k3PairCard()
-        this.usbCard()
+        if (this.showK3Cards()) {
+          this.switchCard()
+          this.k3PairCard()
+        }
+        if (this.showUsbCard()) {
+          this.usbCard()
+        }
         this.playCard()
         this.interopCard()
-        this.shortcutCard()
+        if (this.showK3Cards()) {
+          this.shortcutCard()
+        }
         this.troubleshootCard()
         this.quickActionsCard()
       }
@@ -46,7 +94,7 @@ export struct HelpPage {
 
   @Builder
   switchCard(): void {
-    SectionCard({ title: '1. 先检查物理开关' }) {
+    SectionCard({ title: '先检查物理开关（蓝牙 K3）' }) {
       Column({ space: 10 }) {
         Text('把 K3 侧边开关拨到「安卓 / 通用」端。')
           .fontSize($r('app.float.font_body'))
@@ -56,7 +104,7 @@ export struct HelpPage {
           .lineHeight(22)
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
-            .fontSize(18)
+            .fontSize($r('app.float.font_section'))
             .fontColor([$r('app.color.danger')])
           Text('拨到苹果端会连不上，或进游戏后按键没有反应。')
             .fontSize($r('app.float.font_caption'))
@@ -76,7 +124,7 @@ export struct HelpPage {
 
   @Builder
   k3PairCard(): void {
-    SectionCard({ title: '2. 首次连接 K3' }) {
+    SectionCard({ title: '首次连接 K3（蓝牙）' }) {
       Column({ space: 12 }) {
         this.stepRow('1', '短按蓝牙键开机，指示灯亮起。')
         this.stepRow('2', '长按蓝牙键（或按说明书操作）进入配对状态，直到指示灯快闪。')
@@ -94,7 +142,7 @@ export struct HelpPage {
 
   @Builder
   usbCard(): void {
-    SectionCard({ title: '3. USB 幽眼（D4 / K5 / K6）' }) {
+    SectionCard({ title: 'USB 幽眼（D4 / K5 / K6）' }) {
       Column({ space: 10 }) {
         Text('用数据线把幽眼接到手机（或 OTG 线）；首次连接会弹系统 USB 授权框，请选择「允许」。' +
           '连接成功后首页会把它显示为「当前设备」，不需要蓝牙。')
@@ -121,7 +169,7 @@ export struct HelpPage {
 
   @Builder
   playCard(): void {
-    SectionCard({ title: '4. 配置写入后怎么用' }) {
+    SectionCard({ title: '配置写入后怎么用' }) {
       Column({ space: 10 }) {
         Text('在「选择方案」里先选游戏、再点方案详情的「写入键盘（推荐）」（USB 幽眼为「发送到 USB 幽眼」），' +
           '或在编辑器里点「保存 / 更多 → 保存到键盘」。写完后切回桌面，打开游戏。')
@@ -131,7 +179,7 @@ export struct HelpPage {
           .lineHeight(22)
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.checkmark_circle'))
-            .fontSize(18)
+            .fontSize($r('app.float.font_section'))
             .fontColor([$r('app.color.success')])
           Text('不需要悬浮窗，也不用让这个 App 一直留在前台。')
             .fontSize($r('app.float.font_caption'))
@@ -172,7 +220,7 @@ export struct HelpPage {
 
   @Builder
   shortcutCard(): void {
-    SectionCard({ title: '5. 游戏内快捷键' }) {
+    SectionCard({ title: '游戏内快捷键（蓝牙 K3）' }) {
       Column({ space: 12 }) {
         this.shortcutRow('Win + Alt + 1', '配置 1（常用 / 自动）')
         this.shortcutRow('Win + Alt + 2', '配置 2（备用 / 手动）')
@@ -192,7 +240,7 @@ export struct HelpPage {
   shortcutRow(keys: string, desc: string): void {
     Column({ space: 5 }) {
       Text(keys)
-        .fontSize(14)
+        .fontSize($r('app.float.font_body'))
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
         .padding({ left: 12, right: 12, top: 8, bottom: 8 })
@@ -210,11 +258,28 @@ export struct HelpPage {
 
   @Builder
   troubleshootCard(): void {
-    SectionCard({ title: '6. 连不上或按键没反应' }) {
+    SectionCard({ title: this.hubSnap.isUsb() ? 'USB 连不上或按键没反应'
+      : (this.hubSnap.isBle() ? '蓝牙 K3 连不上或按键没反应' : '连不上或按键没反应（蓝牙 K3 / USB 幽眼）') }) {
       Column({ space: 12 }) {
-        this.stepRow('1', '检查 K3 物理开关是否在安卓 / 通用端。')
-        this.stepRow('2', '打开「按键测试」，按一下键盘或动一下鼠标，确认硬件有反应。')
-        this.stepRow('3', '回首页重新连接键盘；或到编辑器的「保存 / 更多 → 保存到键盘」重新写入配置；必要时用「恢复默认」。')
+        if (!this.hubSnap.isUsb()) {
+          Text('蓝牙键盘 K3')
+            .fontSize($r('app.float.font_caption'))
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_secondary'))
+          this.stepRow('1', '检查 K3 物理开关是否在安卓 / 通用端。')
+          this.stepRow('2', '打开「按键测试」，按一下键盘或动一下鼠标，确认硬件有反应。')
+          this.stepRow('3', '回首页重新连接键盘；或到编辑器的「保存 / 更多 → 保存到键盘」重新写入配置；必要时用「恢复默认」。')
+        }
+        if (!this.hubSnap.isBle()) {
+          Text('USB 幽眼')
+            .fontSize($r('app.float.font_caption'))
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_secondary'))
+          this.stepRow('1', '检查数据线是否支持数据传输（有些线只能充电），必要时用 OTG 转接头；换一根线或换个口再试。')
+          this.stepRow('2', '首次连接在系统 USB 授权弹窗点「允许」；没弹窗就拔插数据线，或回首页重新检测设备。')
+          this.stepRow('3', '确认首页「当前设备」显示的是幽眼型号（如 D4）。USB 没有回读（无 ACK），发送成功后请到游戏里验证按键是否生效。')
+          this.stepRow('4', 'K5 / K6 / New K5 目前不支持写入映射（只可查看设置/日志）；D4 固件未读到时点「刷新设置」或重新连接后再写入。')
+        }
       }
       .width('100%')
     }

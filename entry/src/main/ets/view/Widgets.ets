@@ -159,7 +159,7 @@ export struct AxisItem {
         .fontColor($r('app.color.text_tertiary'))
         .fontWeight(FontWeight.Medium)
       Text(this.value)
-        .fontSize(16)
+        .fontSize($r('app.float.font_card_title'))
         .fontColor($r('app.color.text_primary'))
         .fontWeight(FontWeight.Medium)
         .maxLines(1)
@@ -226,6 +226,7 @@ export struct ActionTile {
     .backgroundColor(this.primary && this.isEnabled ? $r('app.color.brand') : $r('app.color.bg_card_alt'))
     .borderRadius($r('app.float.radius_card_sm'))
     .opacity(this.isEnabled ? 1 : 0.45)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
     .onClick(() => {
       if (this.isEnabled) {
         this.onTap();

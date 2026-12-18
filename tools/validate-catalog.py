@@ -110,6 +110,20 @@ def sha256(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+def sha256_text_normalized(path: str) -> str:
+    """#139A：按 LF 归一化口径的文件内容哈希。
+
+    build-catalog.py 生成 presetsHash 时读取的是内存中的文本（恒为 LF）；本校验器之前用
+    `open(fp, 'rb').read()` 读原始字节算哈希——Windows 上 `core.autocrlf=true` 的干净检出会把
+    换行签出成 CRLF，导致复算结果和仓库里记录的 presetsHash（LF 口径）不一致，本机却无数据问题，
+    是误报。这里改为按文本模式（通用换行）读取再编码为 UTF-8，与 build 端口径保持一致，
+    不区分 LF/CRLF/CR 签出。
+    """
+    with open(path, "r", encoding="utf-8-sig", newline=None) as f:
+        text = f.read()
+    return sha256(text.encode("utf-8"))
+
+
 # ---------------------------------------------------------------- 1. games.json
 
 def check_games():
@@ -361,7 +375,7 @@ def check_index(games_obj, games, presets):
             fp = os.path.join(CATALOG, "presets", p["id"] + ".json")
             if not os.path.isfile(fp):
                 continue
-            parts.append(f"{p['id']}:{sha256(open(fp, 'rb').read())}\n")
+            parts.append(f"{p['id']}:{sha256_text_normalized(fp)}\n")
         expect = sha256("".join(parts).encode("utf-8"))
         if idx.get("presetsHash") != expect:
             err(f"index.json.presetsHash 不一致：文件 {idx.get('presetsHash')!r} vs 复算 {expect}")

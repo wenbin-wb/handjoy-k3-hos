@@ -1,12 +1,12 @@
 /**
  * 按键宏（Macro）数据模型：对应 Android 侧
  * `com/handjoy/utman/touchservice/entity/MacroUtmanBean.java`、`MacroKeyBean.java`、`PointBean.java`，
- * 以及写入链路 `z1/aby.java`（MacroWriteParams）。行号均为 `re/android/jadx/sources/` 反编译源码真实行号。
+ * 以及写入链路 `z1/yx.java`（MacroWriteParams）。行号均为 `re/android/jadx/sources/` 反编译源码真实行号。
  *
  * ══════════════════════ 字段语义（Gson 名 ↔ JSON key）══════════════════════
  * 源实现用 Gson 直接读写字段名（`akw.a(json, MacroUtmanBean.class)`，`MacroUtmanBean.java:47`；
- * `sk.a(xxx, MacroUtmanBean.class)`，`acv.java:252`），三个 Bean 上**没有** `@SerializedName`，
- * 因此 JSON key 就是 Java 字段名，落盘文件为 `touchdata/<pkg>/macro/macro_touch.d`（`acv.java:246`）。
+ * `sk.a(xxx, MacroUtmanBean.class)`，`zo.java:252`），三个 Bean 上**没有** `@SerializedName`，
+ * 因此 JSON key 就是 Java 字段名，落盘文件为 `touchdata/<pkg>/macro/macro_touch.d`（`zo.java:246`）。
  *
  * MacroUtmanBean（一个宏）
  * ┌ JSON key ─┬ Java 字段 ────┬ 语义 ─────────────────────────────────────────────┬ 依据 ────────────────┐
@@ -18,7 +18,7 @@
  * │ selected  │ boolean       │ 选中态（只影响 UI）                               │ MacroUtmanBean.java:19 │
  * └───────────┴───────────────┴──────────────────────────────────────────────────┴───────────────────────┘
  * 源实现只在两个条件同时成立时才把宏写进外设：被 type23 按键引用（`KeyBean.attribute.macroAttribute.macroId`）
- * **且** `actions.size() > 0`（`acv.java:259`）。
+ * **且** `actions.size() > 0`（`zo.java:259`）。
  *
  * MacroKeyBean（一个动作）→ 本文件 `MacroAction`
  * ┌ JSON key ──────┬ 本模型字段 ──────┬ 语义 ────────────────────────────────────────────────┬ 依据 ─────────────────┐
@@ -37,16 +37,16 @@
  * └────────────────┴──────────────────┴──────────────────────────────────────────────────────┴───────────────────────┘
  *
  * ── 三处必须注意的源码事实（都已在 `MacroCodec` 中逐字节照抄）──────────────────
- * 1. **坐标不换算屏幕尺寸**：`aby.java:38,60` 传给 `BaseBean.devicePointTransform` 的是
+ * 1. **坐标不换算屏幕尺寸**：`yx.java:38,60` 传给 `BaseBean.devicePointTransform` 的是
  *    `getOriginStartX/Y`、`getOriginEndX/Y`（设计坐标原值）；`MacroKeyBean.getStartX()`（会乘
  *    `screenWidth/5760`）**没有被 aby 使用**。因此本模型的 x/y/endX/endY 一律是 5760×3240 设计坐标。
- * 2. **时间全部按 15ms 一档、写成单字节**：`aby.java:41,52,58,69` 都是 `a(x / 15)`，
+ * 2. **时间全部按 15ms 一档、写成单字节**：`yx.java:41,52,58,69` 都是 `a(x / 15)`，
  *    `aej.a(int)`（`aej.java:23-29`）只取低 8 位。故 15ms 以下的值写 0、≥3840ms 的值会回绕。
  * 3. **`MacroKeyBean` 的两个字段有非 0 默认值**：`duration = 15`、`slideDuration = 90`
  *    （`MacroKeyBean.java:18-19`）。本契约按脚手架要求全部初始化为 0，**语义差异如下**：
- *    - `durationMs = 0`：aby 走 `duration <= 0` 分支，**不写** `20 00`（`aby.java:48-49`）——等价于源实现的 0；
+ *    - `durationMs = 0`：aby 走 `duration <= 0` 分支，**不写** `20 00`（`yx.java:48-49`）——等价于源实现的 0；
  *    - `slideDurationMs = 0`：aby 的 `dist / slideDuration` 是 **Java 整型除法**，分母 0 会抛
- *      `ArithmeticException`（`aby.java:62`）——源实现在这里会崩，本移植改为写 speed=0 并置
+ *      `ArithmeticException`（`yx.java:62`）——源实现在这里会崩，本移植改为写 speed=0 并置
  *      `MacroCodec.lastEncodeNote`，同时 `MacroCodec.validate()` 给出错误。**构造滑动动作请显式设 90（或其它 >0 值）。**
  */
 
@@ -62,7 +62,7 @@ export const MACRO_TYPE_SLIDE: number = 102;
  * （`touchservice/service/a.java:486`：`getRunMode() == 2` 传入 loop 标志）。
  * ⚠ 1.30.3.3326 `z1/yx.java:45-51`：`runMode == 2 && 过滤 cancelRepeat 后动作数 > 0` 时，
  * 宏字节先编码原动作、再编码过滤后的动作并追加 `[34][g]`（0x22 循环跳转），最后写 `[00]`。
- * 旧包 `aby.java#c()` 不读 runMode；本仓自 2026-12-18 第十轮（#96）按新基准编码循环宏。
+ * 旧包 `yx.java#c()` 不读 runMode；本仓自 2026-12-18 第十轮（#96）按新基准编码循环宏。
  */
 export const MACRO_RUN_SINGLE: number = 1;
 /** 执行方式：循环（2，见 `MACRO_RUN_SINGLE` 注释） */
@@ -72,13 +72,13 @@ export const MACRO_RUN_LOOP: number = 2;
  * `MacroKeyBean.MACRO_KEY_LIMIT` = 5（`MacroKeyBean.java:5`）。
  * ⚠ 不确定：该常量在反编译源码里**只有定义、没有任何引用点**（全量 grep 仅命中 `MacroKeyBean.java:5`），
 
-/** 设备端宏槽位数上限（`acv.java:262` 的 `arrayList2.size() < 5`） */
+/** 设备端宏槽位数上限（`zo.java:262` 的 `arrayList2.size() < 5`） */
 export const MACRO_SLOT_MAX: number = 5;
 /** 单宏字节硬上限（`adl.java:135-137`：`bArr.length > 250` 返回 -3） */
 export const MACRO_BYTES_LIMIT: number = 250;
-/** 编码缓冲容量（`aby.java:33` 的 `new aej(300)`） */
+/** 编码缓冲容量（`yx.java:33` 的 `new aej(300)`） */
 export const MACRO_BUFFER_CAP: number = 300;
-/** 时间量化单位：延时/时长写入值 = ms / 15（`aby.java:41,52,58,69`） */
+/** 时间量化单位：延时/时长写入值 = ms / 15（`yx.java:41,52,58,69`） */
 export const MACRO_TIME_UNIT_MS: number = 15;
 /** 单字节可表示的最大时间档位：255（`aej.a(int)` 只取低 8 位，`aej.java:27`） */
 export const MACRO_TIME_UNITS_MAX: number = 255;
@@ -88,7 +88,7 @@ export const MACRO_TIME_UNITS_MAX: number = 255;
  * `BaseBean.devicePointTransform`（`BaseBean.java:52-57`：x' = 3240 - y，y' = x）。
  */
 export class MacroAction {
-  /** 101=点击 / 102=滑动（`MacroKeyBean.java:6-7`；aby 的 switch 只处理这两个值，`aby.java:46-72`） */
+  /** 101=点击 / 102=滑动（`MacroKeyBean.java:6-7`；aby 的 switch 只处理这两个值，`yx.java:46-72`） */
   type: number = MACRO_TYPE_CLICK;
   /** 起点 X（设计坐标，`getOriginStartX()`） */
   x: number = 0;
@@ -136,7 +136,7 @@ export class MacroDef {
  * 由 `MacroCodec.orderForDevice(set, limit)` 决定。
  *
  * ⚠ 移植假设（必须由调用方保证）：原版遍历的是**映射里的 type23 按键顺序**
- * （`acv.java:256-265` 的 `paramsBean.getKeys()`），本模型没有按键列表，
+ * （`zo.java:256-265` 的 `paramsBean.getKeys()`），本模型没有按键列表，
  * 因此约定 `macros` 数组**按原版收集顺序**（即 type23 按键出现顺序）填好。
  * 若顺序不同，槽位编号会与原版不同（字节格式不变，但 `[136][key][macroIndex]` 里的索引会变）。
  */

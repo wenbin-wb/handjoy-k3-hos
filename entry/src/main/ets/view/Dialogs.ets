@@ -24,11 +24,11 @@ export struct RecoilEditDialog {
   build() {
     Column({ space: 14 }) {
       Text(`第 ${this.slot} 组压枪力度`)
-        .fontSize(18)
+        .fontSize($r('app.float.font_section'))
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
       Text(`${this.value}`)
-        .fontSize(36)
+        .fontSize($r('app.float.font_display'))
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.brand_text'))
       Slider({
@@ -46,7 +46,7 @@ export struct RecoilEditDialog {
         Button('取消')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(15)
+          .fontSize($r('app.float.font_body'))
           .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.btn_secondary_bg'))
           .fontColor($r('app.color.text_primary'))
@@ -56,7 +56,7 @@ export struct RecoilEditDialog {
         Button('确定')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(15)
+          .fontSize($r('app.float.font_body'))
           .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.brand'))
           .fontColor($r('app.color.text_on_brand'))
@@ -92,13 +92,13 @@ export struct GameNameDialog {
   build() {
     Column({ space: 14 }) {
       Text(`游戏编号显示名（编号 ${this.gameId}）`)
-        .fontSize(18)
+        .fontSize($r('app.float.font_section'))
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
       TextInput({ text: this.name, placeholder: '例如：和平精英' })
         .width('100%')
         .height($r('app.float.touch_min'))
-        .fontSize(15)
+        .fontSize($r('app.float.font_body'))
         .backgroundColor($r('app.color.bg_card_alt'))
         .borderRadius($r('app.float.radius_button'))
         .onChange((v: string) => {
@@ -126,7 +126,7 @@ export struct GameNameDialog {
         Button('取消')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(15)
+          .fontSize($r('app.float.font_body'))
           .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.btn_secondary_bg'))
           .fontColor($r('app.color.text_primary'))
@@ -136,7 +136,7 @@ export struct GameNameDialog {
         Button('保存')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(15)
+          .fontSize($r('app.float.font_body'))
           .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.brand'))
           .fontColor($r('app.color.text_on_brand'))
@@ -179,7 +179,7 @@ export struct SaveGuideDialog {
   build() {
     Column({ space: 12 }) {
       Text('保存到键盘成功')
-        .fontSize(20)
+        .fontSize($r('app.float.font_metric'))
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
       Text('映射配置已成功保存到键盘中，下次使用键盘玩该游戏时，可以脱离本 App 使用' +
@@ -199,12 +199,13 @@ export struct SaveGuideDialog {
         .borderRadius($r('app.float.radius_card_sm'))
       Row({ space: 8 }) {
         Toggle({ type: ToggleType.Checkbox, isOn: this.noMore })
+          .accessibilityText('不再提醒：保存成功后不再弹出此引导')
           .onChange((on: boolean) => {
             this.noMore = on;
             SettingsStore.setShowSaveGuide(!on);
           })
         Text('不再提醒')
-          .fontSize(13)
+          .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_secondary'))
       }
       .width('100%')
@@ -213,7 +214,7 @@ export struct SaveGuideDialog {
         Button('关闭')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(14)
+          .fontSize($r('app.float.font_body'))
           .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.btn_secondary_bg'))
           .fontColor($r('app.color.text_primary'))
@@ -223,7 +224,7 @@ export struct SaveGuideDialog {
         Button('去按键测试')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(14)
+          .fontSize($r('app.float.font_body'))
           .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.brand'))
           .fontColor($r('app.color.text_on_brand'))

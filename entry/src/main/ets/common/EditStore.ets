@@ -98,12 +98,20 @@ class EditControlDto {
   mobaController: number = 0;
   switchKey: number = 0;
   macroId: number = 0;
+  // #105：#105 多宏绑定（旧存档缺省 []）
+  macroIds: Array<number> = [];
+  /** #103：type26 三段延迟 */
+  deltaTime1: number = 0;
+  deltaTime2: number = 0;
+  deltaTime3: number = 0;
   points: Array<EditPointDto> = [];
   label: string = '';
   // #3 设备回显字段（旧存档缺这些键时，fromJson 用类默认值），以及 type20 的 support1..4
   forceNoRepeat: boolean = false;
   periodRaw: number = -1;
   macroIndex: number = -1;
+  /** #105：解码回显的多个宏槽位（旧存档缺省 []） */
+  macroIndexes: Array<number> = [];
   macroValid: boolean = false;
   switchKeyDevice: number = -1;
   switchKeyMouseForm: boolean = false;
@@ -134,6 +142,8 @@ class EditMouseDto {
   centerX: number = 0;
   centerY: number = 0;
   moveSpeed: number = 0;
+  /** #106：resetTime（旧存档缺省 0） */
+  resetTime: number = 0;
 }
 
 class EditMotionDto {
@@ -192,6 +202,7 @@ class EditMappingDto {
   /** 按键宏库（旧存档缺省 []） */
   macros: Array<MacroDefDto> = [];
   repeatSwitch: number = 0;
+  supportFireSwitch: number = 0;
   /** #52A 重复点击尾设备字节回显（旧存档缺省 -1） */
   repeatSwitchDevice: number = -1;
   support: Array<number> = [];
@@ -226,11 +237,16 @@ interface EditControlJson {
   mobaController?: number | null;
   switchKey?: number | null;
   macroId?: number | null;
+  macroIds?: Array<number> | null;
+  deltaTime1?: number | null;
+  deltaTime2?: number | null;
+  deltaTime3?: number | null;
   points?: Array<EditPointJson> | null;
   label?: string | null;
   forceNoRepeat?: boolean | null;
   periodRaw?: number | null;
   macroIndex?: number | null;
+  macroIndexes?: Array<number> | null;
   macroValid?: boolean | null;
   switchKeyDevice?: number | null;
   switchKeyMouseForm?: boolean | null;
@@ -260,6 +276,7 @@ interface EditMouseJson {
   centerX?: number | null;
   centerY?: number | null;
   moveSpeed?: number | null;
+  resetTime?: number | null;
 }
 
 interface EditMotionJson {
@@ -312,6 +329,7 @@ interface EditMappingJson {
   controls?: Array<EditControlJson> | null;
   macros?: Array<MacroDefJson> | null;
   repeatSwitch?: number | null;
+  supportFireSwitch?: number | null;
   repeatSwitchDevice?: number | null;
   support?: Array<number> | null;
   updatedAt?: number | null;
@@ -327,6 +345,16 @@ interface EditFileJson {
 export class EditStore {
   /** `<filesDir>/mappings`；init 之前为空串 */
   private static dirPath: string = '';
+  /**
+   * #135B：list() 的元数据缓存。列表在 PresetPage 的每次 build/applyFilter 中都会调用；
+   * 之前每次都 fs.listFileSync + 逐个 readTextSync/JSON.parse（N 条存档 = N 次整档读盘）。
+   * 缓存随 save/remove 失效（所有写路径都经过本类），外部不直接改文件。
+   */
+  private static listCache: Array<EditedMappingMeta> | null = null;
+
+  private static invalidateListCache(): void {
+    EditStore.listCache = null;
+  }
 
   /**
    * 初始化（应用启动时调一次）。
@@ -343,6 +371,7 @@ export class EditStore {
       return;
     }
     EditStore.dirPath = root + EditStoreConst.SEP + EditStoreConst.DIR_NAME;
+    EditStore.listCache = null;
     if (EditStore.ensureDir()) {
       AppLog.info(EditStoreConst.TAG, `映射存储就绪（目录长度 ${EditStore.dirPath.length}）`);
     }
@@ -358,6 +387,9 @@ export class EditStore {
    * 单个文件损坏只跳过它并记日志，不影响其它映射；永不返回 null。
    */
   static list(): Array<EditedMappingMeta> {
+    if (EditStore.listCache !== null) {
+      return EditStore.listCache.slice();
+    }
     const out: Array<EditedMappingMeta> = [];
     if (!EditStore.ensureDir()) {
       return out;
@@ -398,7 +430,8 @@ export class EditStore {
       }
       return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
     });
-    return out;
+    EditStore.listCache = out;
+    return out.slice();
   }
 
   /**
@@ -453,6 +486,7 @@ export class EditStore {
       return false;
     }
     m.updatedAt = stamp;
+    EditStore.invalidateListCache();
     AppLog.info(EditStoreConst.TAG,
       `映射已保存（${EditStore.safeRef(name)}，${m.controls.length} 控件，${text.length} 字符）`);
     return true;
@@ -563,6 +597,7 @@ export class EditStore {
         return false;
       }
       fs.unlinkSync(path);
+      EditStore.invalidateListCache();
       AppLog.info(EditStoreConst.TAG, `映射已删除（${EditStore.safeRef(name)}）`);
       return true;
     } catch (e) {
@@ -696,6 +731,7 @@ export class EditStore {
     dto.slot = m.slot;
     dto.screenMin = m.screenMin;
     dto.repeatSwitch = m.repeatSwitch;
+    dto.supportFireSwitch = m.supportFireSwitch;
     dto.repeatSwitchDevice = m.repeatSwitchDevice;
     dto.updatedAt = m.updatedAt;
     dto.support = EditStore.supportToArray(m.support);
@@ -719,6 +755,7 @@ export class EditStore {
       mo.centerX = m.mouse.centerX;
       mo.centerY = m.mouse.centerY;
       mo.moveSpeed = m.mouse.moveSpeed;
+      mo.resetTime = m.mouse.resetTime;
       dto.mouse = mo;
     }
     for (let i = 0; i < m.motions.length; i++) {
@@ -782,10 +819,19 @@ export class EditStore {
     dto.mobaController = c.mobaController;
     dto.switchKey = c.switchKey;
     dto.macroId = c.macroId;
+    for (let j = 0; j < c.macroIds.length; j++) {
+      dto.macroIds.push(c.macroIds[j]);
+    }
+    dto.deltaTime1 = c.deltaTime1;
+    dto.deltaTime2 = c.deltaTime2;
+    dto.deltaTime3 = c.deltaTime3;
     dto.label = c.label;
     dto.forceNoRepeat = c.forceNoRepeat;
     dto.periodRaw = c.periodRaw;
     dto.macroIndex = c.macroIndex;
+    for (let j = 0; j < c.macroIndexes.length; j++) {
+      dto.macroIndexes.push(c.macroIndexes[j]);
+    }
     dto.macroValid = c.macroValid;
     dto.switchKeyDevice = c.switchKeyDevice;
     dto.switchKeyMouseForm = c.switchKeyMouseForm;
@@ -820,6 +866,7 @@ export class EditStore {
     m.slot = EditStore.readInt(mj.slot, m.slot);
     m.screenMin = EditStore.readInt(mj.screenMin, m.screenMin);
     m.repeatSwitch = EditStore.readInt(mj.repeatSwitch, m.repeatSwitch);
+    m.supportFireSwitch = EditStore.readInt(mj.supportFireSwitch, m.supportFireSwitch);
     m.repeatSwitchDevice = EditStore.readInt(mj.repeatSwitchDevice, m.repeatSwitchDevice);
     m.updatedAt = EditStore.readInt(mj.updatedAt, m.updatedAt);
     m.support = EditStore.arrayToSupport(mj.support);
@@ -941,11 +988,16 @@ export class EditStore {
     c.mobaController = EditStore.readInt(cj.mobaController, c.mobaController);
     c.switchKey = EditStore.readInt(cj.switchKey, c.switchKey);
     c.macroId = EditStore.readInt(cj.macroId, c.macroId);
+    c.macroIds = EditStore.readIntArray(cj.macroIds, c.macroIds);
+    c.deltaTime1 = EditStore.readInt(cj.deltaTime1, c.deltaTime1);
+    c.deltaTime2 = EditStore.readInt(cj.deltaTime2, c.deltaTime2);
+    c.deltaTime3 = EditStore.readInt(cj.deltaTime3, c.deltaTime3);
     c.label = EditStore.readStr(cj.label, c.label);
     // #3 回显字段（旧存档缺字段 → 类默认值 -1/-1/false/0/false/0）
     c.forceNoRepeat = EditStore.readBool(cj.forceNoRepeat, c.forceNoRepeat);
     c.periodRaw = EditStore.readInt(cj.periodRaw, c.periodRaw);
     c.macroIndex = EditStore.readInt(cj.macroIndex, c.macroIndex);
+    c.macroIndexes = EditStore.readIntArray(cj.macroIndexes, c.macroIndexes);
     c.macroValid = EditStore.readBool(cj.macroValid, c.macroValid);
     c.switchKeyDevice = EditStore.readInt(cj.switchKeyDevice, c.switchKeyDevice);
     c.switchKeyMouseForm = EditStore.readBool(cj.switchKeyMouseForm, c.switchKeyMouseForm);
@@ -998,6 +1050,7 @@ export class EditStore {
     m.centerX = EditStore.readInt(moj.centerX, m.centerX);
     m.centerY = EditStore.readInt(moj.centerY, m.centerY);
     m.moveSpeed = EditStore.readInt(moj.moveSpeed, m.moveSpeed);
+    m.resetTime = EditStore.readInt(moj.resetTime, m.resetTime);
     return m;
   }
 
@@ -1233,6 +1286,22 @@ export class EditStore {
     }
     const n: number = v;
     return Number.isFinite(n) ? Math.trunc(n) : def;
+  }
+
+  /** 读整数数组（#105/#103）：缺省/null/非数组/非 number 元素一律跳过；返回新数组 */
+  private static readIntArray(v: Array<number> | null | undefined, def: Array<number>): Array<number> {
+    if (v === undefined || v === null || !Array.isArray(v)) {
+      return def;
+    }
+    const src: Array<number> = v;
+    const out: Array<number> = [];
+    for (let i = 0; i < src.length; i++) {
+      const n: number = src[i];
+      if (typeof n === 'number' && Number.isFinite(n)) {
+        out.push(Math.trunc(n));
+      }
+    }
+    return out;
   }
 
   /** 读字符串：缺省/null/非 string 一律给默认 */

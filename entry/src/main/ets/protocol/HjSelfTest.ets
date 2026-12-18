@@ -14,7 +14,7 @@ import { ble } from '@kit.ConnectivityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HjCmd, HjDeviceName } from '../common/HjConst';
 import { HjBleCentral, HjBleError } from '../ble/HjBleCentral';
-import { HjCjzcCode, K } from './HjKeyEvent';
+import { HjCjzcCode, HjKeyCode, K } from './HjKeyEvent';
 import { HjEventKind, HjFrame, HjFrameBuilder, HjFrameDecoder, HjInputEvent, HjProtocolParser } from './HjProtocol';
 
 export class SelfTestItem {
@@ -625,6 +625,38 @@ export class HjSelfTest {
     const revK: Array<HjInputEvent> = HjSelfTest.parser(3).parseFrame(readKFrames[0]);
     HjSelfTest.add(report, 'CJCZ 往返（Kmax）：10001/10007/107/131/25/10020/10099',
       `CJZC:3:${kmaxKeys.join(',')}`, HjSelfTest.eventSummary(revK));
+
+    // #104（1.30.3.3326 新基准）：k.java:363-381 raw 415-424 → 内部 185..189,180..184
+    const rawNew: Array<number> = [415, 416, 417, 418, 419, 420, 421, 422, 423, 424];
+    const mapped: Array<string> = [];
+    for (let i = 0; i < rawNew.length; i++) {
+      mapped.push(`${HjKeyCode.normalize(rawNew[i])}`);
+    }
+    HjSelfTest.add(report, '#104 raw 415-424 normalize → 185..189,180..184',
+      '185,186,187,188,189,180,181,182,183,184', mapped.join(','));
+    // ajo.java:357-376：180-189 名称 CtrlQ..CtrlT / AltQ..AltT
+    const ctrlNames: Array<string> = [];
+    for (let c = 180; c <= 189; c++) {
+      ctrlNames.push(HjKeyCode.nameOf(c));
+    }
+    HjSelfTest.add(report, '#104 180-189 名称 = CtrlQ..CtrlT + AltQ..AltT',
+      'CtrlQ,CtrlW,CtrlE,CtrlR,CtrlT,AltQ,AltW,AltE,AltR,AltT', ctrlNames.join(','));
+    HjSelfTest.add(report, '#104 新增常量 10009/10010 与 K 常量一致',
+      '10009:10010:true:true',
+      `${K.KEY_KEY_CROSS_MOUSE}:${K.KEY_GAME_HREO_CENTER}:${K.KEY_KEY_CROSS_MOUSE === 10009}:${K.KEY_GAME_HREO_CENTER === 10010}`);
+    const cjNew: Array<string> = [];
+    for (let usage = 115; usage <= 124; usage++) {
+      cjNew.push(`${HjCjzcCode.fromPageCode(0, usage, false)}`);
+    }
+    HjSelfTest.add(report, '#104 CJCZ Kmax page6 code 115..124 → 185..189,180..184',
+      '185,186,187,188,189,180,181,182,183,184', cjNew.join(','));
+    const cjBack: Array<string> = [];
+    for (let c = 180; c <= 189; c++) {
+      const pc: Array<number> = HjCjzcCode.toPageCode(c, false);
+      cjBack.push(`${pc.join('/')}`);
+    }
+    HjSelfTest.add(report, '#104 CJCZ Kmax 180-189 → page0 code 120..124,115..119',
+      '0/120,0/121,0/122,0/123,0/124,0/115,0/116,0/117,0/118,0/119', cjBack.join(','));
   }
 
   /**

@@ -518,7 +518,8 @@ export class CatalogModel {
    * @param expectedId 文件名（不含 .json）；要求载荷里的 `id` 与之一致
    * @param gameIds 已知游戏 id 列表；空数组表示不校验 gameId 归属（内置预置冷启动时用）
    */
-  static validatePreset(expectedId: string, text: string, gameIds: Array<string>): CatalogPresetCheck {
+  static validatePreset(expectedId: string, text: string, gameIds: Array<string>,
+    games: Array<CatalogGame> = []): CatalogPresetCheck {
     const out: CatalogPresetCheck = new CatalogPresetCheck();
     const src: string = CatalogModel.stripBom(text).trim();
     if (src.length === 0) {
@@ -556,8 +557,15 @@ export class CatalogModel {
     } else if (gameIds.length > 0 && gameIds.indexOf(out.gameId) < 0) {
       errors.push(`gameId 不存在：${out.gameId}`);
     }
-    if (readStr(root, 'game').length === 0) {
+    const gamePackage: string = readStr(root, 'game');
+    if (gamePackage.length === 0) {
       errors.push('缺少 game（游戏包名）');
+    } else if (games.length > 0) {
+      // #133⑧：预置载荷的 game 必须是 gameId 对应游戏的 androidPackages 之一
+      const ownerGame: CatalogGame | null = CatalogModel.findGame(games, out.gameId);
+      if (ownerGame !== null && ownerGame.androidPackages.indexOf(gamePackage) < 0) {
+        errors.push(`game 包名 ${gamePackage} 不属于游戏 ${out.gameId} 的 androidPackages`);
+      }
     }
     out.author = readStr(root, 'author');
     out.description = readStr(root, 'description');

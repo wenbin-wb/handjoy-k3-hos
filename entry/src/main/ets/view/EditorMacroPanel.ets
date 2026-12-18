@@ -16,6 +16,7 @@ import { MacroCodec } from '../protocol/MacroCodec';
 import { MacroBindingInfo } from '../protocol/MacroStore';
 import { editorKeyName } from './EditorKeyNode';
 import { SegBtn } from './EditorWidgets';
+import { AppLog } from '../common/AppLog';
 
 /** 面板回调集合（EditorPage 一次性绑定） */
 export class EditorMacroPanelCallbacks {
@@ -59,6 +60,13 @@ export struct EditorMacroPanel {
   @Prop pendingKeyLabel: string = '';
   /** 用于强制刷新的 tick（父页 touch 递增） */
   @Prop tick: number = 0;
+  /**
+   * #119：动作列表版本号（父页在新增/删除动作等结构性变化时递增）。
+   * 动作卡片 key 必须纳入它——splice 删除中间动作后，仅凭 `${selMacroId}-${i}-${type}` 做 key，
+   * ArkUI 的 ForEach 会在同 key 时保留旧节点（不重建、只复用），导致卡片显示被删动作的旧数值，
+   * 而模型其实已经是下一个动作：继续编辑会写错模型（见 actionCard 的输入都是受控组件，靠 key 重建刷新）。
+   */
+  @Prop actionsRevision: number = 0;
   /** #83：四边安全区内缩（vp，已含最小 12vp），由 EditorPage 按 AvoidArea 传入 */
   @Prop insetLeft: number = 0;
   @Prop insetTop: number = 0;
@@ -111,6 +119,48 @@ export struct EditorMacroPanel {
       return '无动作·不下发';
     }
     return MacroCodec.validate(m, this.macroByteLimit, this.macroBufferCap).length === 0 ? '可下发' : '有错误';
+  }
+
+  /** #121A：引用某个宏的已绑定按键数（优先按 macroId 匹配；legacySlot 回读未带 macroId 时按名字兜底） */
+  private boundKeyCountFor(m: MacroDef): number {
+    const list: Array<MacroBindingInfo> = this.bindings;
+    let n: number = 0;
+    for (let i = 0; i < list.length; i++) {
+      const b: MacroBindingInfo = list[i];
+      if (b.macroId === m.macroId || (b.macroId <= 0 && m.name.length > 0 && b.macroName === m.name)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** #121A：删除宏二次确认——一次误触会删整个宏并解绑所有引用它的按键，之前没有任何确认/撤销 */
+  private confirmDeleteMacro(m: MacroDef): void {
+    const boundCount: number = this.boundKeyCountFor(m);
+    const macroLabel: string = m.name.length > 0 ? m.name : `宏#${m.macroId}`;
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '删除按键宏？',
+        message: `将删除「${macroLabel}」（${m.actions.length} 个动作）` +
+          (boundCount > 0 ? `，并把 ${boundCount} 个绑定它的按键解绑` : '') + '，删除后无法恢复。',
+        autoCancel: true,
+        primaryButton: {
+          value: '删除',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.callbacks.onDeleteMacro(m.macroId);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      // 弹窗打开失败按「安全侧」处理：不删除，用户可以重试（与误触删除相比，少删好过多删）
+      AppLog.warn('ui', '删除按键宏确认弹窗打开失败', e);
+    }
   }
 
   /** 小标题 */
@@ -413,7 +463,7 @@ export struct EditorMacroPanel {
                     .onClick(() => {
                       const m: MacroDef | null = this.selMacro();
                       if (m !== null) {
-                        this.callbacks.onDeleteMacro(m.macroId);
+                        this.confirmDeleteMacro(m);
                       }
                     })
                 }
@@ -512,7 +562,7 @@ export struct EditorMacroPanel {
                   .width('100%')
                 ForEach(this.sel().actions, (a: MacroAction, i: number) => {
                   this.actionCard(this.sel(), i)
-                }, (a: MacroAction, i: number) => `act-${this.selMacroId}-${i}-${a.type}`)
+                }, (a: MacroAction, i: number) => `act-${this.selMacroId}-${this.actionsRevision}-${i}-${a.type}`)
 
                 Row({ space: 8 }) {
                   Text('＋ 添加点击')

@@ -36,6 +36,9 @@ export class EditorToolbarCallbacks {
   };
   onImportBg: () => void = (): void => {
   };
+  /** #122D：「保存 / 更多 → 清除对齐截图」——清除当前游戏的截图并重置显隐/透明度，回到首次引导态 */
+  onClearBg: () => void = (): void => {
+  };
   /** #86：「保存 / 更多 → 使用帮助」（快捷键速查 / 物理开关 / 排查流） */
   onHelp: () => void = (): void => {
   };
@@ -73,6 +76,8 @@ export struct EditorToolbar {
   @Prop toolbarOffsetY: number = 0;
   /** #93：当前来自的本地存档名（空 = 非本地存档进入，不显示「保存当前存档」菜单项） */
   @Prop currentSavedName: string = '';
+  /** #121B：当前是否已有视角控件；决定「添加」菜单显示「添加视角」还是「移除视角（需确认）」 */
+  @Prop hasMouse: boolean = false;
   /** #95：窄横屏时由父页自适应缩窄透明度滑杆宽度（默认 64，最小 24） */
   @Prop bgSliderWidth: number = 64;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
@@ -176,7 +181,11 @@ export struct EditorToolbar {
         { value: '键鼠方向键', action: (): void => { this.callbacks.onAddKbm(); } },
         { value: '手柄方向键', action: (): void => { this.callbacks.onAddGamepad(); } },
         { value: '添加摇杆（备用入口）', action: (): void => { this.callbacks.onAddMotion(); } },
-        { value: '添加视角（备用入口）', action: (): void => { this.callbacks.onAddMouse(); } }
+        // #121B：按 hasMouse 切换文案——有视角时是「移除（需确认）」，不再是看起来像新增、实为删除的误导文案
+        {
+          value: this.hasMouse ? '移除视角（需确认）' : '添加视角（备用入口）',
+          action: (): void => { this.callbacks.onAddMouse(); }
+        }
       ])
 
       // 截图入口：图标按钮，点按从相册选择对齐游戏截图；使用说明见首次引导卡与帮助浮层。
@@ -305,6 +314,11 @@ export struct EditorToolbar {
     items.push({
       value: '设置游戏编号显示名（不改变「我的配置」归属）',
       action: (): void => { this.callbacks.onGameName(); }
+    });
+    // #122D：清除当前游戏的对齐截图——没有截图时也显示，点击会提示「没有可清除的截图」
+    items.push({
+      value: '清除对齐截图',
+      action: (): void => { this.callbacks.onClearBg(); }
     });
     items.push({
       value: '技术信息（包名 / 分辨率，排查用）',

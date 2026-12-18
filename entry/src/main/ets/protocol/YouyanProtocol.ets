@@ -20,7 +20,7 @@
  *   [6..7] innerLen u16 LE = data.length + 6（含 E3E3 + len + cmd1 + cmd2）
  *   [8]    cmd1   [9] cmd2   [10..] data
  */
-import { XyConfig, XyDeviceProfile } from './XiaoyaoModel';
+import { XyConfig } from './XiaoyaoModel';
 import { XiaoyaoCodec, XyEncodeLimits } from './XiaoyaoCodec';
 import { HjEventKind, HjInputEvent } from './HjProtocol';
 import { HjKeyCode, K } from './HjKeyEvent';

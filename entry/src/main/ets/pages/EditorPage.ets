@@ -11,8 +11,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { ConnSnapshot } from '../ble/HjSession';
 import {
-  ActiveDeviceSnapshot, DeviceCompat, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult,
-  LinkKind
+  ActiveDeviceSnapshot, DeviceCompat, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult
 } from '../common/DeviceHub';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint, XY_WIDTH_PRECISION, XY_HEIGHT_PRECISION } from '../protocol/XiaoyaoModel';
@@ -153,6 +152,12 @@ export struct EditorPage {
   @State directionState: EditorDirectionState = new EditorDirectionState();
   @State mousePresent: boolean = false;
   @State mouseState: EditorMouseState = new EditorMouseState();
+  /**
+   * #121B：用户显式删除视角（工具栏「移除视角」确认 / 拖到删除区）后的抑制标记。
+   * 没有这个标记时，物理鼠标一动（MOUSE_MOVE）且当前无视角会自动新建一个默认位置的视角——
+   * 这会让用户刚删除的视角立刻复活并丢失原位置/设置。显式新增（addMouseOnly）时清除。
+   */
+  @State mouseRemovedByUser: boolean = false;
   @State busy: boolean = false;
   /**
    * 对齐背景：游戏截图 + 不透明度。
@@ -168,6 +173,8 @@ export struct EditorPage {
   @State bgVisible: boolean = true;
   /** 背景加载请求序号：连续切游戏/配置时旧请求晚到只释放、不覆盖当前画布（防串图） */
   private bgLoadSeq: number = 0;
+  /** #136A：页面存活标志。aboutToDisappear 后，aboutToAppear 里 await 的续体不得再加载背景/写状态 */
+  private pageAlive: boolean = false;
   /** 上次读取的设备映射（用于对比）。
    * 浮动面板：0=无 1=属性 2=列表 3=存档 */
   @State panelTab: number = 0;
@@ -177,6 +184,13 @@ export struct EditorPage {
   @State macroSelId: number = 0;
   /** #82：等待物理按键捕获绑定的宏 id（0 = 未捕获） */
   @State macroBindId: number = 0;
+  /**
+   * #119：宏动作列表的结构性版本号（新增/删除动作、删宏时递增）。
+   * ForEach 的 key 原来只含 `selMacroId-i-type`，splice 删除中间动作后同 key 导致 ArkUI 复用旧节点、
+   * 卡片显示被删动作的旧值而模型已是下一条——这个 tick 经 EditorMacroPanel 的 actionsRevision 传入，
+   * 纳入 key 后能在结构变化时强制重建卡片（而不是用 tick/renderTick，那样会在每次按键输入时都重建、丢焦点）。
+   */
+  @State macroActionRevision: number = 0;
   /** #82：宏面板提示（绑定结果/校验失败原因） */
   @State macroNotice: string = '';
   /** 连续点击的全局开关键（原版 getGlobalConfigBean().repeatClickSwitch，0=未设） */
@@ -297,6 +311,12 @@ export struct EditorPage {
   }
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
+  /**
+   * #117：正在捕获「静步触发键」（walkKey）；与 dirCaptureSlot 同组互斥、同样复用 capturing 门禁。
+   * 协议门控已改为 walkKey>0（新基准 z1/yz.java:33-41），walkOn 只是展示/持久化字段，
+   * 必须靠这个捕获动作显式写 walkKey，不能再靠裸 Toggle 置假状态。
+   */
+  @State dirWalkCapture: boolean = false;
   /** 方向盘四向键捕获的面板内提示（#61）：等待提示 / 冲突拒绝 / 替换说明；面板打开时 status 不可见 */
   @State dirHint: string = '';
   /** 当前选中的摇杆下标 */
@@ -340,8 +360,6 @@ export struct EditorPage {
   private static readonly KEY_SIZE_VP: number = EDITOR_KEY_SIZE_VP;
   private static readonly DOR_SIZE_VP: number = EDITOR_DIRECTION_SIZE_VP;
   private static readonly MOTION_SIZE_VP: number = EDITOR_MOTION_SIZE_VP;
-  /** 画布子触点（分身点/松开点）的直径（vp） */
-  private static readonly SUB_POINT_VP: number = 24;
   // #32：设计坐标常量只在 protocol/XiaoyaoModel 保留一处，页面不再另写魔法值
   private static readonly DESIGN_W: number = XY_WIDTH_PRECISION;
   private static readonly DESIGN_H: number = XY_HEIGHT_PRECISION;
@@ -393,6 +411,8 @@ export struct EditorPage {
   private static readonly TOOLBAR_SLIDER_DEFAULT_VP: number = 64;
   /** 工具栏纵向拖动时底部至少留出的高度（vp）。 */
   private static readonly TOOLBAR_BOTTOM_GUARD_VP: number = 72;
+  /** #122A：fileIo 在文件不存在时的 BusinessError.code（本仓已核实，见 PresetPage.ets:3106 同款注释） */
+  private static readonly ENOENT_CODE: number = 13900002;
 
   /**
    * #83：注册窗口避让区监听（aboutToAppear 调）。getLastWindow 晚到回调用 avoidSeq 丢弃。
@@ -486,7 +506,20 @@ export struct EditorPage {
       !this.helpVisible;
   }
 
+  /**
+   * #118：引导卡显示期间画布整棵 `.enabled(false)`，但工具栏「添加」菜单的四个入口是独立按钮，
+   * 不经过画布命中测试，必须在回调里显式挡住，否则会在卡片下方新增不可见/不可拖的控件。
+   */
+  private blockedByGuideCard(): boolean {
+    if (!this.guideCardShowing()) {
+      return false;
+    }
+    this.status = '请先选择对齐截图或关闭引导提示，再添加控件';
+    return true;
+  }
+
   async aboutToAppear(): Promise<void> {
+    this.pageAlive = true;
     this.tier = BreakpointUtil.tier(this.getUIContext());
     // 引导状态已在 EntryAbility.onCreate 绑定 PersistentStorage，此时 @StorageLink 读到的是持久值。
     if (AppStorage.get<boolean>(EditorPage.GUIDE_KEY) === undefined) {
@@ -498,6 +531,8 @@ export struct EditorPage {
     this.snap = this.hubSnap.ble;
     this.configModeOwner = this.hub.newConfigModeOwner('editor');
     this.mapping = EditCodec.blank();
+    this.mouseRemovedByUser = false;
+    this.macroActionRevision++;
     // #40：新建映射的画布半径口径必须与写入编码一致（原实现按默认短边，真机屏幕会差 ~15%）
     this.mapping.screenMin = this.screenMin();
     this.mapping.deviceType = this.hubSnap.type >= 0 ? this.hubSnap.type : EditConst.DEVICE_TYPE_DEFAULT;
@@ -526,6 +561,9 @@ export struct EditorPage {
     // 进入编辑：把当前设备切到配置模式（BLE connectType=1 / USB ReportMode=1），按键数据才会上报给 App。
     // DeviceHub.enterConfigMode 同时置「需要配置模式」标记（回前台时恢复）。
     await this.enterConfigMode();
+    if (!this.pageAlive) {
+      return;
+    }
     // 恢复上次用过的对齐截图（读沙箱文件，不依赖相册 URI 的临时权限）。
     // 这个 await 的续体只更新 bgPixelMap/bgPath，不再包含任何生命周期副作用。
     this.bgPath = SettingsStore.getEditorBgUri(this.bgGameKey());
@@ -607,6 +645,8 @@ export struct EditorPage {
   }
 
   aboutToDisappear(): void {
+    // #136A：先置死，令 aboutToAppear 中 await 后的续体不再加载背景/写状态
+    this.pageAlive = false;
     // #20/#74：隐藏/退出时落一份自动存档（对齐安卓 AutoSaved），异常退出也能恢复
     this.saveAutoIfDirty();
     // #68C：离页前清掉面板飞入/关闭定时器
@@ -634,12 +674,16 @@ export struct EditorPage {
     this.lockUiOn = false;
     this.dragInProgress = false;
     this.dirCaptureSlot = -1;
+    this.dirWalkCapture = false;
     this.dirHint = '';
     this.panelTab = 0;
     this.macroPanelOpen = false;
     this.macroBindId = 0;
     this.macroNotice = '';
     this.helpVisible = false;
+    // #123C：离页统一清掉按下态，避免下次重进（或另一实例）残留半透明的“卡住的键”
+    this.pressedCodes = [];
+    this.syncKeyStates();
   }
 
   /** 释放 PixelMap（#68A）；失败只记录不抛出，替换/清除/离页共用 */
@@ -698,7 +742,7 @@ export struct EditorPage {
     return this.mapping.game.length > 0 ? this.mapping.game.trim() : '';
   }
 
-  /** 背景图沙箱路径：按游戏分开（游戏包名安全化）；未归类沿用旧 editor_bg.png */
+  /** 背景图沙箱路径：按游戏分开（游戏包名哈希化）；未归类沿用旧 editor_bg.png */
   private bgFilePath(): string {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -706,11 +750,33 @@ export struct EditorPage {
       if (g.length === 0) {
         return `${ctx.filesDir}/editor_bg.png`;
       }
-      const safe: string = g.replace(/[^A-Za-z0-9._-]/g, '_');
-      return `${ctx.filesDir}/editor_bg_${safe}.png`;
+      // #122C：旧实现把非字母数字字符替换成 '_'（g.replace(/[^A-Za-z0-9._-]/g, '_')）非单射——
+      // 「com.a_b」与「com.a.b」都会映射到同一个文件名，后导入的会覆盖前者，而 SettingsStore 的 key
+      // 仍用原始包名（不冲突），导致 key 与文件错配。改用哈希命名：不同包名碰撞概率可忽略，
+      // key 继续用原始包名存取，不需要任何迁移。
+      const hash: string = EditorPage.fnv1a64Hex(g);
+      return `${ctx.filesDir}/editor_bg_${hash}.png`;
     } catch (e) {
       return '';
     }
+  }
+
+  /**
+   * #122C：64 位强度的 FNV-1a 哈希（十六进制，32 个字符），不依赖 BigInt（ArkTS 严格语法下用
+   * 两个不同种子的 32 位 FNV-1a 拼接，碰撞概率与真正的 64 位哈希相当）。只用于背景文件名，
+   * 不需要可逆——原始包名仍由 SettingsStore 按 key 存取。
+   */
+  private static fnv1a32Hex(s: string, seed: number): string {
+    let hash: number = seed >>> 0;
+    for (let i = 0; i < s.length; i++) {
+      hash ^= s.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+  }
+
+  private static fnv1a64Hex(s: string): string {
+    return EditorPage.fnv1a32Hex(s, 0x811c9dc5) + EditorPage.fnv1a32Hex(s, 0x1000193);
   }
 
   /**
@@ -724,6 +790,10 @@ export struct EditorPage {
     } catch (e) {
       AppLog.warn('ui', '切换游戏背景失败', e);
     }
+    // #122B：切换游戏后统一重置显隐/透明度，避免 A 游戏调低的透明度/隐藏状态带到 B
+    // （哪怕 B 还没有自己的截图也先重置，保证之后导入时是正常状态，而不是继承上一个游戏的设置）。
+    this.bgOpacity = 1;
+    this.bgVisible = true;
   }
 
   /**
@@ -732,6 +802,9 @@ export struct EditorPage {
    * 过期请求失败也不能清当前游戏的 key（forGame 是调用开始时应捕获的那一个）。
    */
   private async loadBackground(path: string): Promise<void> {
+    if (!this.pageAlive) {
+      return;
+    }
     const seq: number = ++this.bgLoadSeq;
     const forGame: string = this.bgGameKey();
     if (path.length === 0) {
@@ -747,7 +820,7 @@ export struct EditorPage {
       file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
       source = image.createImageSource(file.fd);
       const next: image.PixelMap = await source.createPixelMap();
-      if (seq !== this.bgLoadSeq) {
+      if (!this.pageAlive || seq !== this.bgLoadSeq) {
         await this.releasePixelMap(next);
         return;
       }
@@ -763,9 +836,15 @@ export struct EditorPage {
         this.bgPixelMap = undefined;
         this.bgPath = '';
         await this.releasePixelMap(old);
-        SettingsStore.setEditorBgUri('', forGame);
+        // #122A：只在确认文件已不存在（ENOENT）时才清持久化 key；其它解码失败（临时资源问题、
+        // 格式不受支持等）只清内存状态、保留 key——不能把一次瞬时失败当成「截图已损坏」悄悄
+        // 丢弃用户的设置，否则下次进页面会发现设置也没了，而不仅仅是「这次没显示出来」。
+        if (err.code === EditorPage.ENOENT_CODE) {
+          SettingsStore.setEditorBgUri('', forGame);
+        }
       }
-      AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}`, e);
+      AppLog.warn('ui', `加载对齐截图失败：code=${err.code} message=${err.message}` +
+        (err.code === EditorPage.ENOENT_CODE ? '（文件不存在，已清除设置）' : '（保留设置未清除）'), e);
     } finally {
       // #68A：ImageSource 必须在 finally 释放（createPixelMap 抛异常也不能泄漏）
       if (source !== undefined) {
@@ -823,7 +902,11 @@ export struct EditorPage {
           return;
         }
       } else {
-        AppLog.warn('ui', '未能读取截图尺寸，跳过比例校验并继续导入');
+        // #122A：连尺寸都读不出来说明该来源无法被 ImageSource 解析——不再走「跳过比例校验并继续导入」
+        // 的覆盖流程，直接中止并保留旧图/旧 key（之前会照常拷贝，坏图冲掉旧截图）。
+        AppLog.warn('ui', '未能读取截图尺寸，中止导入（保留原截图与设置）');
+        this.status = '导入截图失败：无法读取图片信息（可能不是受支持的图片格式），原截图已保留';
+        return;
       }
       await this.copyAndLoadBackground(result.photoUris[0], dst, w, h);
     } catch (e) {
@@ -894,16 +977,62 @@ export struct EditorPage {
     }
   }
 
-  /** 把选中的截图拷贝进沙箱并加载为画布背景（Picker URI 只有临时权限，退出后台后失效） */
+  /**
+   * #122A：校验文件能否被解码成 PixelMap（不改任何状态，仅探测），用于导入覆盖前的原子性检查。
+   * 复用与 loadBackground 相同的解码路径，确保「校验通过」与「真正加载」判断一致。
+   */
+  private async validateImageDecodable(path: string): Promise<boolean> {
+    let file: fileIo.File | undefined = undefined;
+    let source: image.ImageSource | undefined = undefined;
+    try {
+      file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+      source = image.createImageSource(file.fd);
+      const pm: image.PixelMap = await source.createPixelMap();
+      await this.releasePixelMap(pm);
+      return true;
+    } catch (e) {
+      AppLog.warn('ui', `校验截图可解码失败：code=${(e as BusinessError).code}`, e);
+      return false;
+    } finally {
+      if (source !== undefined) {
+        try {
+          await source.release();
+        } catch (e) {
+          AppLog.warn('ui', '释放校验用 ImageSource 失败', e);
+        }
+      }
+      if (file !== undefined) {
+        try {
+          fileIo.closeSync(file);
+        } catch (e) {
+          AppLog.warn('ui', '关闭校验用文件失败', e);
+        }
+      }
+    }
+  }
+
+  /**
+   * 把选中的截图拷贝进沙箱并加载为画布背景（Picker URI 只有临时权限，退出后台后失效）。
+   * #122A：原子化导入——先拷到临时文件，解码验证通过才 renameSync 覆盖正式文件、再写持久化 key；
+   * 验证失败则删除临时文件、保留旧图与旧 key 不动，并给出明确失败原因。之前「先覆盖旧图再解码」
+   * 的顺序下，一张坏图会直接冲掉仅有的对齐截图且清空 key，无法恢复。
+   */
   private async copyAndLoadBackground(uri: string, dst: string, w: number, h: number): Promise<void> {
+    const tmp: string = dst + '.tmp';
     let srcFile: fileIo.File | undefined = undefined;
     try {
       srcFile = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-      fileIo.copyFileSync(srcFile.fd, dst);
+      fileIo.copyFileSync(srcFile.fd, tmp);
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       this.status = `导入截图失败：code=${err.code} message=${err.message}`;
-      AppLog.warn('ui', `拷贝对齐截图失败：${err.code}`, e);
+      AppLog.warn('ui', `拷贝对齐截图到临时文件失败：${err.code}`, e);
+      try {
+        fileIo.unlinkSync(tmp);
+      } catch (e2) {
+        // 临时文件可能从未生成；清理失败不影响「保留旧图/旧 key」的结果，仍记录原因
+        AppLog.warn('ui', '拷贝失败后清理临时截图失败', e2);
+      }
       return;
     } finally {
       if (srcFile !== undefined) {
@@ -913,6 +1042,31 @@ export struct EditorPage {
           AppLog.warn('ui', '关闭截图来源失败', e);
         }
       }
+    }
+    const decodable: boolean = await this.validateImageDecodable(tmp);
+    if (!decodable) {
+      try {
+        fileIo.unlinkSync(tmp);
+      } catch (e) {
+        AppLog.warn('ui', '删除校验失败的临时截图失败', e);
+      }
+      this.status = '导入截图失败：图片无法解码（可能不是受支持的图片格式），原截图已保留';
+      AppLog.warn('ui', '导入截图校验未通过，已保留原图/原设置不变');
+      return;
+    }
+    try {
+      // renameSync 原子替换：覆盖前旧图仍在磁盘上，失败也不会丢失原文件
+      fileIo.renameSync(tmp, dst);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      try {
+        fileIo.unlinkSync(tmp);
+      } catch (e2) {
+        AppLog.warn('ui', '替换失败后清理临时截图失败', e2);
+      }
+      this.status = `导入截图失败：替换文件失败（code=${err.code}），原截图已保留`;
+      AppLog.warn('ui', `原子替换对齐截图失败：${err.code}`, e);
+      return;
     }
     this.bgPath = dst;
     SettingsStore.setEditorBgUri(dst, this.bgGameKey());
@@ -928,12 +1082,18 @@ export struct EditorPage {
         : '（未读取到尺寸，未做比例校验）';
       this.status = `已导入截图 ${sizePart}：现在可以对着游戏画面拖动映射点了`;
     } else {
+      // 理论上不会走到这里（上面已校验可解码）；仍兜底给出明确提示而非静默
       this.status = '截图已保存，但读取失败（可能不是图片格式）';
     }
     AppLog.info('ui', `编辑器已导入对齐背景 ${w}×${h}`);
   }
 
+  /** #122D：清除当前游戏的对齐截图——清持久化 key + 文件、重置显隐/透明度，回到首次引导态 */
   private async clearBackground(): Promise<void> {
+    // 作废在途的背景加载请求：清除后若旧请求晚到，不得把已清掉的图重新挂回画布
+    this.bgLoadSeq += 1;
+    // 记录当前实际使用的文件路径（旧版本用旧命名规则导入的图也按真实路径删除）
+    const knownPath: string = this.bgPath;
     const old: image.PixelMap | undefined = this.bgPixelMap;
     this.bgPath = '';
     this.bgPixelMap = undefined;
@@ -950,7 +1110,43 @@ export struct EditorPage {
         AppLog.warn('ui', '删除旧截图失败（可能不存在）', e);
       }
     }
+    if (knownPath.length > 0 && knownPath !== p) {
+      try {
+        fileIo.unlinkSync(knownPath);
+      } catch (e) {
+        AppLog.warn('ui', '删除旧命名截图失败（可能不存在）', e);
+      }
+    }
     this.status = '已清除对齐截图';
+  }
+
+  /** #122D：工具栏「清除对齐截图」菜单项二次确认（原图不可恢复，避免误触） */
+  private confirmClearBackground(): void {
+    if (this.bgPixelMap === undefined && this.bgPath.length === 0) {
+      this.status = '当前没有对齐截图可清除';
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '清除对齐截图？',
+        message: '将清除当前游戏的对齐截图，清除后会回到首次引导提示；可以重新导入。',
+        autoCancel: true,
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '清除',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.clearBackground();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '清除对齐截图确认弹窗打开失败', e);
+    }
   }
 
   build() {
@@ -974,6 +1170,7 @@ export struct EditorPage {
             toolbarOffsetY: this.toolbarShiftY,
             currentSavedName: this.loadedSavedName,
             bgSliderWidth: this.bgSliderWidth,
+            hasMouse: this.mapping.mouse !== null,
             callbacks: this.toolbarCb
           })
         }
@@ -1024,6 +1221,7 @@ export struct EditorPage {
             notice: this.macroNotice,
             pendingKeyLabel: this.macroPendingLabel(),
             tick: this.renderTick,
+            actionsRevision: this.macroActionRevision,
             insetLeft: this.insetLeft,
             insetTop: this.insetTop,
             insetRight: this.insetRight,
@@ -1240,16 +1438,34 @@ export struct EditorPage {
       this.moveToolbarTo(this.toolbarShiftX, this.toolbarShiftY);
     };
     cb.onAddKbm = (): void => {
+      if (this.blockedByGuideCard()) {
+        return;
+      }
       this.addSpecialKey('kbm');
     };
     cb.onAddGamepad = (): void => {
+      if (this.blockedByGuideCard()) {
+        return;
+      }
       this.addSpecialKey('gamepad');
     };
     cb.onAddMotion = (): void => {
+      if (this.blockedByGuideCard()) {
+        return;
+      }
       this.addMotion();
     };
     cb.onAddMouse = (): void => {
-      this.toggleMouse();
+      if (this.blockedByGuideCard()) {
+        return;
+      }
+      // #121B：菜单文案按 hasMouse 切换「添加」/「移除（需确认）」；toggleMouse 的裸删除语义
+      // 不再被这个入口触发，避免「添加视角」按钮实际上执行的是删除。
+      if (this.mapping.mouse !== null) {
+        this.confirmRemoveMouse();
+      } else {
+        this.addMouseOnly();
+      }
     };
     cb.onSwitchData = (): void => {
       this.panelTab = 4;
@@ -1286,6 +1502,9 @@ export struct EditorPage {
     };
     cb.onImportBg = (): void => {
       this.importBackground();
+    };
+    cb.onClearBg = (): void => {
+      this.confirmClearBackground();
     };
     cb.onHelp = (): void => {
       this.helpVisible = true;
@@ -1586,8 +1805,8 @@ export struct EditorPage {
           onClose: (): void => {
             this.panelTab = 0;
           },
-          onSave: (name: string, desc: string): void => {
-            this.doSaveDialog(name, desc);
+          onSave: (name: string, desc: string): string => {
+            return this.doSaveDialog(name, desc);
           },
           onDelete: (name: string): void => {
             // #26：删除本地存档先二次确认，防误触直接落盘删除
@@ -1639,7 +1858,7 @@ export struct EditorPage {
           insetBottom: this.insetBottom,
           funcName: this.cfgFuncName(),
           items: this.cfgItems(),
-          selKey: this.cfgItems()[this.cfgSel()].key,
+          selKey: this.cfgSelKey(),
           hasCurrent: this.current() !== null,
           currentType: this.currentType(),
           badgeKeyRaw: this.renderTick >= 0 ? this.currentKeyRaw() : 0,
@@ -1650,10 +1869,13 @@ export struct EditorPage {
           isDirection: this.isDirectionSelected(),
           isMotion: this.isMotionSelected(),
           isMouse: this.isMouseSelected(),
-          // 嵌套对象字段（direction.walkOn）的刷新依赖 renderTick（touch() 递增）
+          unsupportedType: this.cfgUnsupportedType(),
+          // #117：门控已改为 walkKey>0；UI 显示值须与之一致，不能再用裸 walkOn 字段造成假状态
+          // （关掉再开会复活旧 walkKey 的问题正是源于此）。
           walkOn: this.renderTick >= 0 && this.mapping.direction !== null &&
-            this.mapping.direction.walkOn === 1,
+            this.mapping.direction.walkKey > 0,
           walkKeyLabel: this.keyName(this.mapping.direction !== null ? this.mapping.direction.walkKey : 0),
+          walkKeyCapturing: this.dirWalkCapture,
           dirUpName: this.dirUpName(),
           dirDownName: this.dirDownName(),
           dirLeftName: this.dirLeftName(),
@@ -1694,14 +1916,22 @@ export struct EditorPage {
     return base + '(' + (maxN + 1) + ')';
   }
 
-  /** 浮层「保存」（SaveDataPanel 回调）：名称留空用默认名；写入 title/desc 后存本地（原版 type=5 事件的落库语义） */
-  private doSaveDialog(rawName: string, desc: string): void {
+  /**
+   * 浮层「保存」（SaveDataPanel 回调）：名称留空用默认名；写入 title/desc 后存本地（原版 type=5 事件的落库语义）。
+   * #123A：返回空串=成功，非空=错误原因，交给面板内 @State errorText 显示（面板全屏/浮层时 EditorPage
+   * 的状态行不可见，仅靠 this.status 用户看不到）。失败前会把 title/desc 还原，不污染 live mapping、
+   * 也不会让一份干净的映射被错误标记为「未保存修改」。
+   */
+  private doSaveDialog(rawName: string, desc: string): string {
     const trimmed: string = rawName.trim();
     const name: string = trimmed.length > 0 ? trimmed : this.defaultSaveName();
     if (!EditStore.isValidName(name)) {
-      this.status = '这个名字不能用，别包含 / \\ .. 等符号';
-      return;
+      const err: string = '这个名字不能用，别包含 / \\ .. 等符号';
+      this.status = err;
+      return err;
     }
+    const prevTitle: string = this.mapping.title;
+    const prevDesc: string = this.mapping.desc;
     this.mapping.title = name;
     this.mapping.desc = desc;
     const ok: boolean = EditStore.save(name, this.mapping);
@@ -1716,9 +1946,14 @@ export struct EditorPage {
       // iOS 原文提醒：保存到本地 ≠ 写入键盘，还要「保存到键盘」才会生效
       this.status = '已保存到本地：' + name + (desc.length > 0 ? '（' + desc + '）' : '') +
         '。修改完成后，记得应用到键盘哦';
-    } else {
-      this.status = '保存失败';
+      return '';
     }
+    // 保存失败：还原 title/desc（不留下未确认的草稿，也不让干净映射被误标为 dirty）
+    this.mapping.title = prevTitle;
+    this.mapping.desc = prevDesc;
+    const err: string = '保存失败';
+    this.status = err;
+    return err;
   }
 
   /**
@@ -1968,10 +2203,24 @@ export struct EditorPage {
       this.closeCfgPanel();
     };
     h.onWalkOnChange = (on: boolean): void => {
-      if (this.mapping.direction !== null) {
-        this.mapping.direction.walkOn = on ? 1 : 0;
+      if (this.mapping.direction === null) {
+        return;
+      }
+      if (on) {
+        // #117：门控已改为 walkKey>0，开关打开本身不再直接写出脏尾；真正置位靠「设置静步键」捕获，
+        // 这里直接引导用户进入捕获（避免「开关看起来开了但其实没有键」的假状态）。
+        this.startWalkKeyCapture();
+      } else {
+        this.mapping.direction.walkOn = 0;
+        this.mapping.direction.walkKey = 0;
+        this.capturing = false;
+        this.dirWalkCapture = false;
+        this.dirHint = '';
         this.touch();
       }
+    };
+    h.onWalkKeyCapture = (): void => {
+      this.startWalkKeyCapture();
     };
     h.onDirCapture = (slot: number): void => {
       this.startDirKeyCapture(slot);
@@ -1990,6 +2239,7 @@ export struct EditorPage {
       this.repeatCapture = false;
       this.capturing = false;
       this.dirCaptureSlot = -1;
+      this.dirWalkCapture = false;
       this.dirHint = '';
       this.lockCapture = true;
       this.status = '请按设备按键，作为疾跑锁定触发键';
@@ -2018,6 +2268,7 @@ export struct EditorPage {
         this.lockCapture = false;
         this.capturing = false;
         this.dirCaptureSlot = -1;
+        this.dirWalkCapture = false;
         this.dirHint = '';
       }
       this.touch();
@@ -2112,6 +2363,7 @@ export struct EditorPage {
     this.lockCapture = false;
     this.lockUiOn = false;
     this.dirCaptureSlot = -1;
+    this.dirWalkCapture = false;
     this.dirHint = '';
     // #68C：关闭前清掉飞入落位定时器，避免它晚到把 flyLanded 又置 true
     this.clearPanelTimers();
@@ -2157,21 +2409,52 @@ export struct EditorPage {
     return cfgSelIndexByKind(this.cfgKind(), this.currentType());
   }
 
-  /** 当前选中的功能项索引 */
+  /** 当前选中的功能项索引（-1 = 当前 type 未在左栏功能项里映射，见 #120） */
   private cfgSel(): number {
     return this.cfgSelIndex();
   }
 
-  /** 功能名（原版 drag_config_state_func） */
+  /** #120：左栏没有高亮项时（未映射类型）的安全 key；selKey 传空串，面板不会误高亮任何项 */
+  private cfgSelKey(): string {
+    const items: Array<CfgItem> = this.cfgItems();
+    const sel: number = this.cfgSel();
+    return sel >= 0 && sel < items.length ? items[sel].key : '';
+  }
+
+  /**
+   * 功能名（原版 drag_config_state_func）。
+   * #120：type 未被左栏任何功能项映射时（如回读/导入的 type3 MOBA、type20 辅助射击），
+   * 不能再落到 items[0]（会显示成「普通点击」）——用 EditCodec.typeName(type) 显示真实类型名。
+   */
   private cfgFuncName(): string {
     const items: Array<CfgItem> = this.cfgItems();
-    return items[this.cfgSel()].label;
+    const sel: number = this.cfgSel();
+    if (sel < 0 || sel >= items.length) {
+      return this.hasCurrent() ? EditCodec.typeName(this.currentType()) : '';
+    }
+    return items[sel].label;
+  }
+
+  /** #120：当前 type 是否未被左栏任何功能项映射（面板需显示只读提示，点击任何项先确认） */
+  private cfgUnsupportedType(): boolean {
+    return this.hasCurrent() && this.cfgSel() < 0;
+  }
+
+  private hasCurrent(): boolean {
+    return this.current() !== null;
   }
 
   /** 说明文字（原版 drag_config_stv_doc；纯文案表在 editor/EditorConfigTable.ets） */
   private cfgDoc(): string {
     const tick: number = this.renderTick; // 建立 @State 依赖
-    return tick >= 0 ? cfgDocByKindAndSel(this.cfgKind(), this.cfgSel()) : '';
+    if (tick < 0) {
+      return '';
+    }
+    // #120：未映射类型给出明确的只读提示，而不是落到 sel=0 的「普通点击」说明文字
+    if (this.cfgUnsupportedType()) {
+      return `当前类型为「${EditCodec.typeName(this.currentType())}」，该功能面板暂未开放，请勿改类型。`;
+    }
+    return cfgDocByKindAndSel(this.cfgKind(), this.cfgSel());
   }
 
   /** 属性面板摘要用的虚拟画布坐标（设计单位，不是设备写入坐标）。 */
@@ -2198,6 +2481,7 @@ export struct EditorPage {
       this.lockCapture = false;
       this.capturing = false;
       this.dirCaptureSlot = -1;
+      this.dirWalkCapture = false;
       this.dirHint = '';
       this.touch();
     }
@@ -2223,6 +2507,46 @@ export struct EditorPage {
       this.openMacroForControl(c);
       return;
     }
+    // #120：当前 type 未被任何左栏功能项映射（如回读的辅助射击/MOBA）时，点击任意项不能再静默
+    // 覆盖成该项——先弹确认，说清楚会把原类型改掉；确认后才按原逻辑切换，取消则保持原类型不变。
+    if (this.cfgUnsupportedType()) {
+      const fromName: string = EditCodec.typeName(c.type);
+      const items: Array<CfgItem> = this.cfgItems();
+      let toLabel: string = '';
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].key === key) {
+          toLabel = items[i].label;
+        }
+      }
+      try {
+        this.getUIContext().showAlertDialog({
+          title: '更改控件类型？',
+          message: `当前类型「${fromName}」暂未开放专属设置面板。继续会把它改为「${toLabel}」，` +
+            '原有的专属设置（如有）会丢失。确定继续吗？',
+          autoCancel: true,
+          primaryButton: {
+            value: '取消',
+            action: (): void => {
+            }
+          },
+          secondaryButton: {
+            value: '确定更改',
+            fontColor: $r('app.color.danger'),
+            action: (): void => {
+              this.applyCfgItemType(c, key);
+            }
+          }
+        });
+      } catch (e) {
+        AppLog.warn('ui', '更改控件类型确认弹窗打开失败', e);
+      }
+      return;
+    }
+    this.applyCfgItemType(c, key);
+  }
+
+  /** #120：真正把左栏功能项 key 对应的设备 type 写入控件（从 onCfgItem 抽出，供确认后复用） */
+  private applyCfgItemType(c: EditControl, key: string): void {
     const types: Array<number> = CFG_ITEM_TYPES;
     let idx: number = -1;
     const items: Array<CfgItem> = this.cfgItems();
@@ -2318,6 +2642,7 @@ export struct EditorPage {
     this.lockCapture = false;
     this.lockUiOn = false;
     this.dirCaptureSlot = -1;
+    this.dirWalkCapture = false;
     this.dirHint = '';
     this.flyActive = false;
     this.flyLanded = false;
@@ -2399,6 +2724,7 @@ export struct EditorPage {
         }
       }
       this.mapping.macros.splice(idx, 1);
+      this.macroActionRevision++;
       if (this.macroSelId === macroId) {
         this.macroSelId = this.mapping.macros.length > 0
           ? this.mapping.macros[Math.min(idx, this.mapping.macros.length - 1)].macroId : 0;
@@ -2432,6 +2758,7 @@ export struct EditorPage {
       }
       m.actions.push(MacroStore.newAction(type));
       MacroStore.syncBindings(this.mapping);
+      this.macroActionRevision++;
       this.macroNotice = type === MACRO_TYPE_SLIDE
         ? '已添加滑动动作：滑动总时长默认 90 毫秒，可按需修改'
         : '已添加点击动作：持续时间默认 15 毫秒';
@@ -2444,6 +2771,7 @@ export struct EditorPage {
       }
       m.actions.splice(index, 1);
       MacroStore.syncBindings(this.mapping);
+      this.macroActionRevision++;
       this.macroNotice = m.actions.length === 0
         ? (this.snap.developerMode ? '该宏已无动作：按 acv.java:259 不占槽、不下发'
           : '该宏已无动作，暂时不会写入键盘')
@@ -2465,6 +2793,7 @@ export struct EditorPage {
       this.repeatCapture = false;
       this.lockCapture = false;
       this.dirCaptureSlot = -1;
+      this.dirWalkCapture = false;
       this.macroNotice = '请按下要绑定的按键…（只认按下帧；点「绑定按键」可取消）';
       this.touch();
     };
@@ -2777,9 +3106,37 @@ export struct EditorPage {
     // 进入方向键捕获：退出其它等待捕获，避免一次按键被多个分支消费
     this.repeatCapture = false;
     this.lockCapture = false;
+    this.dirWalkCapture = false;
     this.capturing = true;
     this.dirCaptureSlot = slot;
     this.dirHint = '请按下一个键，作为' + this.dirSlotLabel(slot) + '键';
+    this.status = this.dirHint;
+    this.touch();
+  }
+
+  /**
+   * #117：开始/取消捕获「静步触发键」（walkKey）。与 startDirKeyCapture 同模式：
+   * 再点一次取消；协议门控已改为 walkKey>0，这里是唯一真正写 walkKey 的入口。
+   */
+  private startWalkKeyCapture(): void {
+    if (this.mapping.direction === null) {
+      return;
+    }
+    if (this.capturing && this.dirWalkCapture) {
+      // 再点 = 取消捕获（同 startDirKeyCapture 的同义交互）
+      this.capturing = false;
+      this.dirWalkCapture = false;
+      this.dirHint = '';
+      this.status = '已取消静步触发键捕获';
+      this.touch();
+      return;
+    }
+    this.repeatCapture = false;
+    this.lockCapture = false;
+    this.dirCaptureSlot = -1;
+    this.capturing = true;
+    this.dirWalkCapture = true;
+    this.dirHint = '请按下一个键，作为静步触发键';
     this.status = this.dirHint;
     this.touch();
   }
@@ -2895,6 +3252,47 @@ export struct EditorPage {
     this.dirCaptureSlot = -1;
     this.touch();
     this.dirHint = '已设置' + target + '：' + this.keyName(code);
+    this.status = this.dirHint;
+  }
+
+  /**
+   * #117：捕获到的键写入静步触发键（walkKey），并把 walkOn 同步置 1（协议门控已改为 walkKey>0，
+   * walkOn 此后只是随 walkKey 派生的展示/持久化字段，但仍要写成 1 保持与协议侧字段语义一致）。
+   */
+  private applyWalkKey(code: number): void {
+    if (this.mapping.direction === null || !this.dirWalkCapture) {
+      return;
+    }
+    const d: XyDirection = this.mapping.direction;
+    if (code === 0) {
+      return;
+    }
+    // 循环前取一次四个方向键快照，避免在循环体内反复读取 @State（lint 性能提示）。
+    const dirKeys: Array<number> = [d.up, d.left, d.down, d.right];
+    let hitSlot: number = -1;
+    for (let i = 0; i < 4; i++) {
+      if (dirKeys[i] === code) {
+        hitSlot = i;
+        break;
+      }
+    }
+    if (hitSlot >= 0) {
+      const hint: string = '此键已被设为' + this.dirSlotLabel(hitSlot) + '键，不能同时作为静步触发键，请重新设置';
+      this.dirHint = hint;
+      this.status = hint;
+      return;
+    }
+    if (this.isKeyUsedElsewhere(code)) {
+      this.dirHint = '此键已被其它按键或全局功能使用，不能作为静步触发键，请重新设置';
+      this.status = this.dirHint;
+      return;
+    }
+    d.walkKey = code;
+    d.walkOn = EditConst.WALK_ON;
+    this.capturing = false;
+    this.dirWalkCapture = false;
+    this.touch();
+    this.dirHint = '已设置静步触发键：' + this.keyName(code);
     this.status = this.dirHint;
   }
 
@@ -3510,13 +3908,8 @@ export struct EditorPage {
     const cy: number = this.toVpY(this.mapping.mouse.centerY);
     if (this.delW > 0 && cx >= this.delX && cx <= this.delX + this.delW &&
       cy >= this.delY && cy <= this.delY + this.delH) {
-      this.mapping.mouse = null;
-      if (this.selectedUid === EditConst.UID_MOUSE) {
-        this.selectedUid = '';
-        this.panelTab = 0;
-      }
-      this.touch();
-      this.status = '已删除视角';
+      // #121B：拖删同样要置抑制标记，否则随后物理鼠标一动，刚拖走删除的视角会在默认位复活
+      this.removeMouse();
     }
   }
 
@@ -3606,6 +3999,8 @@ export struct EditorPage {
       return;
     }
     this.mapping = loaded;
+    this.mouseRemovedByUser = false;
+    this.macroActionRevision++;
     // #40：暂存预置同样统一 screenMin 口径
     this.mapping.screenMin = this.screenMin();
     if (this.hubSnap.type >= 0) {
@@ -3622,12 +4017,8 @@ export struct EditorPage {
   }
 
   private handleInput(ev: HjInputEvent): void {
-    // 被其它页面覆盖（如「去设备测试」）期间不处理输入：EditorPage 还在栈里、监听器仍在，不能误改映射。
-    // #15：写入/读取键盘期间同样忽略输入，避免「写入期间的新编辑被写完后的基线刷新误标为已保存」。
-    if (this.pageCovered || this.busy) {
-      return;
-    }
-    // 按下态跟踪（DragViewItem.b(boolean)：按下 alpha 0.5 / 抬起恢复）——任何状态下都更新
+    // #123C：按下态跟踪必须先于 pageCovered/busy 早退，否则忙碌（保存/读取）期间松开的抬起帧会被丢弃，
+    // 该键会长期停在 0.5 透明度「按下」态，直到下次再按/松才清（doWrite/readToEditor 的 finally 另有补清）。
     if (ev.kind === HjEventKind.KEY) {
       const i: number = this.pressedCodes.indexOf(ev.code);
       if (ev.action === 1 && i < 0) {
@@ -3642,10 +4033,20 @@ export struct EditorPage {
       // 按下态影响按键节点 opacity（@Observed 字段），同步给视图状态
       this.syncKeyStates();
     }
+    // 被其它页面覆盖（如「去设备测试」）期间不处理输入：EditorPage 还在栈里、监听器仍在，不能误改映射。
+    // #15：写入/读取键盘期间同样忽略输入，避免「写入期间的新编辑被写完后的基线刷新误标为已保存」。
+    if (this.pageCovered || this.busy) {
+      return;
+    }
     // #86：使用帮助是模态浮层，物理键事件不经过 UI 命中测试，必须在这里显式挡住：
     // 否则帮助打开期间按未占用的键会在画布新增控件，捕获中还会改写 keyRaw。
     // 放在按下态跟踪之后：浮层关闭后按键高亮状态仍然正确。
     if (this.helpVisible) {
+      return;
+    }
+    // #118：引导卡显示期间画布 `.enabled(false)` 整体冻结，但物理按键/摇杆/鼠标事件和工具栏「添加」入口
+    // 都绕过 UI 命中测试，不挡住的话会在卡片下方新增不可见/不可拖的控件，退出时还会误报未保存修改。
+    if (this.guideCardShowing()) {
       return;
     }
     // #82：宏面板打开时只处理「等物理按键绑定宏」的捕获（只认按下帧）；其它输入一律隔离
@@ -3674,7 +4075,9 @@ export struct EditorPage {
       return;
     }
     if (ev.kind === HjEventKind.MOUSE_MOVE) {
-      if (this.panelTab === 0 && (ev.x !== 0 || ev.y !== 0) && this.mapping.mouse === null) {
+      // #121B：用户显式删除视角后抑制自动重建，否则下一次物理鼠标移动会在默认位把刚删的视角复活。
+      if (this.panelTab === 0 && (ev.x !== 0 || ev.y !== 0) && this.mapping.mouse === null &&
+        !this.mouseRemovedByUser) {
         this.toggleMouse();
       }
       return;
@@ -3709,6 +4112,12 @@ export struct EditorPage {
     if (this.panelTab === 1 && this.capturing && this.dirCaptureSlot >= 0 &&
       this.isDirectionSelected() && ev.action === 1) {
       this.applyDirKey(ev.code);
+      return;
+    }
+    // #117：静步触发键捕获（与方向四键捕获同组互斥，dirCaptureSlot 会在开始捕获时被清为 -1）
+    if (this.panelTab === 1 && this.capturing && this.dirWalkCapture &&
+      this.isDirectionSelected() && ev.action === 1) {
+      this.applyWalkKey(ev.code);
       return;
     }
     // 摇杆的疾跑锁定键捕获（同样只认按下帧，且仅设置面板打开时生效）
@@ -3793,8 +4202,10 @@ export struct EditorPage {
     d.right = 109;
     d.down = 108;
     d.left = 107;
-    // #8：静步开关默认开（DirectionBean.java:150-154 无参构造器 walk_on = 1；与 XyDirection 默认值一致）
-    d.walkOn = EditConst.WALK_ON;
+    // #117：新基准门控改为 walkKey>0（z1/yz.java:33-41），walkOn 只是展示/持久化字段；
+    // 新建方向盘不再默认 walkOn=1，否则 walkKey=0 时会被编码器写出脏尾 [84 00 82] 且记录数 +1。
+    // 静步触发键需用户在设置面板主动「设置静步键」捕获后才会写入（见 startWalkKeyCapture/applyWalkKey）。
+    d.walkOn = 0;
     d.walkKey = 0;
     return d;
   }
@@ -3822,6 +4233,10 @@ export struct EditorPage {
     this.status = `已添加${m.motionId === 2 ? '右' : '左'}摇杆：拖到游戏里的摇杆位置，点它可改设置`;
   }
 
+  /**
+   * #121B：MOUSE_MOVE 自动新建视角的唯一入口（物理鼠标移动且当前无视角时调用）。
+   * 工具栏菜单不再调用这个方法——它在「有视角」时会被误用为删除（见 addMouseOnly/confirmRemoveMouse）。
+   */
   private toggleMouse(): void {
     if (this.mapping.mouse !== null) {
       this.mapping.mouse = null;
@@ -3846,15 +4261,67 @@ export struct EditorPage {
     this.touch();
   }
 
-  private toggleDirection(): void {
-    if (this.mapping.direction !== null) {
-      this.mapping.direction = null;
-      this.status = '已关闭方向盘';
-    } else {
-      this.mapping.direction = this.buildDirection();
-      this.status = '已添加方向盘（在画面中央，可拖动）';
+  /**
+   * #121B：工具栏「添加视角（备用入口）」的唯一写入口——已有视角时只提示、不删除；
+   * 无视角才新建。用户显式新增后清掉 mouseRemovedByUser，恢复 MOUSE_MOVE 的自动重建能力。
+   */
+  private addMouseOnly(): void {
+    if (this.mapping.mouse !== null) {
+      this.status = '已有视角：如需移动请直接拖动，不会新建';
+      return;
     }
+    const mo: XyMouse = new XyMouse();
+    mo.centerX = 4320;
+    mo.centerY = 2700;
+    mo.moveSpeed = 32;
+    this.mapping.mouse = mo;
+    this.selectedUid = EditConst.UID_MOUSE;
+    this.panelTab = 0;
+    this.mouseRemovedByUser = false;
     this.touch();
+    this.status = '已添加视角：拖到游戏里的小眼睛位置，点它可改设置';
+  }
+
+  /** #121B：工具栏「移除视角（需确认）」二次确认，避免一次误触即删除视角 */
+  private confirmRemoveMouse(): void {
+    if (this.mapping.mouse === null) {
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '移除视角？',
+        message: '将删除当前视角控件；需要时可重新添加，但位置需要重新设置。',
+        autoCancel: true,
+        primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '移除',
+          fontColor: $r('app.color.danger'),
+          action: (): void => {
+            this.removeMouse();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('ui', '移除视角确认弹窗打开失败', e);
+    }
+  }
+
+  /** #121B：真正执行视角删除并置抑制标记——拖到删除区（onMousePanEnd）与菜单确认删除共用 */
+  private removeMouse(): void {
+    this.mapping.mouse = null;
+    if (this.selectedUid === EditConst.UID_MOUSE) {
+      this.selectedUid = '';
+      this.panelTab = 0;
+    }
+    // 抑制 MOUSE_MOVE 自动重建：不设这个标记的话，用户刚删掉的视角会在下一次物理鼠标移动时
+    // 在默认位 (4320,2700) 复活，原拖拽位置/设置全部丢失（#121B 核心问题）。
+    this.mouseRemovedByUser = true;
+    this.touch();
+    this.status = '已移除视角';
   }
 
   private toVpX(designX: number): number {
@@ -3931,6 +4398,8 @@ export struct EditorPage {
         return;
       }
       this.mapping = loaded;
+      this.mouseRemovedByUser = false;
+      this.macroActionRevision++;
       // #40：预置里 screenMin 为默认短边，导入后统一到当前屏幕短边，避免画布/写入半径偏差
       this.mapping.screenMin = this.screenMin();
       if (this.hubSnap.type >= 0) {
@@ -4037,6 +4506,8 @@ export struct EditorPage {
       const prevMacros: Array<MacroDef> = this.mapping.macros;
       this.mapping = EditCodec.fromXy(cfg, this.screenMin());
       this.mapping.macros = prevMacros;
+      this.mouseRemovedByUser = false;
+      this.macroActionRevision++;
       // 设备回读只带数字 gameId（不是目录 id），不能可靠映射到某个游戏；不继承旧归属 → 进「未归类」，
       // 免把另一游戏的设备内容错归到旧游戏（独立复核发现；背景随后按未归类的旧单图 key 走）。
       this.mapping.game = '';
@@ -4066,6 +4537,9 @@ export struct EditorPage {
       AppLog.warn('xy', `读取槽位 ${slot} 失败：${err.code} ${err.message}`, e);
     } finally {
       this.busy = false;
+      // #123C：busy 期间丢弃的抬起帧会让某些键卡在按下态（半透明）；读取结束（无论成败）统一清掉。
+      this.pressedCodes = [];
+      this.syncKeyStates();
     }
   }
 
@@ -4077,6 +4551,8 @@ export struct EditorPage {
       return;
     }
     this.mapping = m;
+    this.mouseRemovedByUser = false;
+    this.macroActionRevision++;
     // #80：保留存档里的来源槽位（A=1 / M=2）；非法值才回退 A，写回目标由保存入口决定
     if (this.mapping.slot !== XyConst.SLOT_A && this.mapping.slot !== XyConst.SLOT_M) {
       this.mapping.slot = XyConst.SLOT_A;
@@ -4187,8 +4663,9 @@ export struct EditorPage {
     if (this.busy) {
       return;
     }
-    // #82：把宏库数组整理成当前槽位顺序（不改字节）；设备回读只有槽位索引，归序后 relinkReadback 才能反查 macroId
-    MacroStore.normalizeLibraryOrder(this.mapping, this.macroKeyLimit());
+    // #123B：曾在这里对 **live** this.mapping 原地调 MacroStore.normalizeLibraryOrder——写入失败时
+    // 不回滚、不刷新基线，干净映射就被就地重排成「未保存修改」。DeviceHub.writeMapping 内部
+    // （profileForWrite 之后）已经在**写入副本**上做过同样的重排，这里不需要也不应该再碰 live 对象。
     const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
     const slotName: string = this.slotLabel(target);
     // #15（独立验收严重项）：记录「本次要写入的内容」指纹；写入期间即使发生编辑，
@@ -4257,6 +4734,9 @@ export struct EditorPage {
       AppLog.warn('xy', `编辑器写入异常：code=${err.code} message=${err.message}`, e);
     } finally {
       this.busy = false;
+      // #123C：busy 期间丢弃的抬起帧会让某些键卡在按下态（半透明）；写入结束（无论成败）统一清掉。
+      this.pressedCodes = [];
+      this.syncKeyStates();
     }
   }
 
@@ -4466,6 +4946,8 @@ export struct EditorPage {
     }
     this.mapping = loaded;
     this.mapping.game = keepGame;
+    this.mouseRemovedByUser = false;
+    this.macroActionRevision++;
     if (this.hubSnap.type >= 0) {
       this.mapping.deviceType = this.hubSnap.type;
     }
@@ -4488,6 +4970,8 @@ export struct EditorPage {
     }
     const apply = (): void => {
       this.mapping = m;
+      this.mouseRemovedByUser = false;
+      this.macroActionRevision++;
       // #80：保留自动存档里的来源槽位；非法值才回退 A
       if (this.mapping.slot !== XyConst.SLOT_A && this.mapping.slot !== XyConst.SLOT_M) {
         this.mapping.slot = XyConst.SLOT_A;
@@ -4525,14 +5009,5 @@ export struct EditorPage {
       AppLog.warn('ui', '读取屏幕比例失败，按默认比例选预置行', e);
       return EditConst.RATIO_DEFAULT;
     }
-  }
-
-  private bytesToHex(bytes: Uint8Array): string {
-    let s: string = '';
-    for (let i = 0; i < bytes.length; i++) {
-      const h: string = bytes[i].toString(16).toUpperCase();
-      s += (h.length < 2 ? '0' + h : h) + (i === bytes.length - 1 ? '' : ' ');
-    }
-    return s;
   }
 }

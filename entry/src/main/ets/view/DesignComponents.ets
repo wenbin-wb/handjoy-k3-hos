@@ -73,7 +73,7 @@ export struct ListRow {
           .maxLines(1)
       }
       SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontSize(16)
+        .fontSize($r('app.float.font_card_title'))
         .fontColor([$r('app.color.text_tertiary')])
     }
     .width('100%')
@@ -117,6 +117,7 @@ export struct SegmentedControl {
           .height($r('app.float.touch_sm'))
           .backgroundColor(this.selected === index ? $r('app.color.segment_thumb') : $r('app.color.editor_transparent'))
           .borderRadius(10)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
             if (this.selected !== index) {
               this.onSelect(index);
@@ -125,6 +126,9 @@ export struct SegmentedControl {
           .accessibilityText(`${label}${this.selected === index ? '，已选中' : ''}`)
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilitySelected(this.selected === index)
+          .accessibilityLevel('yes')
+          .focusable(true)
+          .tabIndex(0)
       }, (label: string, index: number) => `${index}-${label}`)
     }
     .width('100%')
@@ -165,7 +169,7 @@ export struct UiButton {
     Row({ space: 8 }) {
       if (this.showIcon) {
         SymbolGlyph(this.icon)
-          .fontSize(18)
+          .fontSize($r('app.float.font_section'))
           .fontColor([this.foreground()])
       }
       Text(this.label)

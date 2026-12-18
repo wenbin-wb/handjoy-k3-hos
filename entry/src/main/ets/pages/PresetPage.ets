@@ -33,7 +33,9 @@ import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 import { AppLog } from '../common/AppLog';
 import { MacroStore } from '../protocol/MacroStore';
-import { ConfigShare, ShareExtractResult, SHARE_FORMAT_JSON } from '../mapping/ConfigShare';
+import {
+  ConfigShare, ShareExtractResult, SHARE_FORMAT_JSON, MAX_SHARE_TEXT_CHARS
+} from '../mapping/ConfigShare';
 import { UiButton } from '../view/DesignComponents';
 import { ConfigShareSheet } from '../view/ConfigShareSheet';
 import { SafeAreaWatcher, SafeInsets } from '../view/SafeArea';
@@ -41,6 +43,8 @@ import { SafeAreaWatcher, SafeInsets } from '../view/SafeArea';
 /** 一级/二级 IA：未归类我的配置的伪 gameId（不作为持久化游戏 id） */
 const UNGROUPED_GAME_ID: string = '__ungrouped__';
 const UNGROUPED_GAME_NAME: string = '未归类我的配置';
+/** #137：外部导入文件硬上限 1MB（超过直接拒绝，不在 UI 线程整块读入） */
+const MAX_IMPORT_FILE_BYTES: number = 1024 * 1024;
 
 
 /** 「我的配置」详情里的一行：键名 + 功能（本应用本地存档的布局预览）。 */
@@ -99,6 +103,11 @@ export struct PresetPage {
   /** 「我的配置」：本地 EditStore 里保存的映射 */
   @State savedList: Array<EditedMappingMeta> = [];
   @State shareVisible: boolean = false;
+  /** #126：「我的配置」详情分享面板（独立于官方预设的 shareVisible，避免状态互相覆盖） */
+  @State savedShareVisible: boolean = false;
+  @State savedShareTitle: string = '';
+  @State savedShareGame: string = '';
+  private savedSharePreset: MappingPreset = new MappingPreset();
   @State receiveVisible: boolean = false;
   @State detailSheetVisible: boolean = false;
   @State otherCount: number = 0;
@@ -118,6 +127,8 @@ export struct PresetPage {
   @State gamePickerConfigName: string = '';
   @State gamePickerCurrentId: string = '';
   private static readonly DETAIL_KEY_PREVIEW: number = 12;
+  /** #125 B：旧版本给无 game 字段导入写的哨兵值（不是包名；归一为空串） */
+  private static readonly LEGACY_IMPORTED_GAME: string = 'imported';
   private pathStack: NavPathStack | undefined = undefined;
   private hub: DeviceHub = DeviceHub.get();
   private listener: DeviceListener = new DeviceListener();
@@ -250,6 +261,13 @@ export struct PresetPage {
       if (prevKey.length === 0 && this.detailJson.length > 0) {
         return;
       }
+      // #133 ⑥：prevKey 非空代表用户之前确实选中/打开了某个方案（而不是导入态）。
+      // 同步后该方案被移除/改名导致按名字也找不到时，不能静默换成 `metas[0]`
+      // （可能是完全不相关的另一个游戏的方案）——保留当前详情原样，只提示一句。
+      if (prevKey.length > 0) {
+        this.detailWarning = '该方案在最新目录中已被移除或更名，当前显示的是同步前的内容';
+        return;
+      }
       await this.selectMeta(metas[0]);
     }
   }
@@ -265,25 +283,30 @@ export struct PresetPage {
     }
   }
 
-  /** 合并游戏目录：缓存优先（在线更新可能新增游戏），内置里缓存没有的游戏补在后面 */
+  /**
+   * 合并游戏目录：**内置优先**，在线缓存只补充内置还没有的新游戏（#127）。
+   * 旧实现是「缓存优先」——与同一页的 `mergeMetas`（内置优先）方向相反：旧在线缓存会盖住
+   * 新版内置游戏的名称/包名/预置关联，一级卡片计数与二级实际列表就对不上。统一为内置优先，
+   * 在线新增游戏（内置没有的 id）仍会追加在末尾。
+   */
   private static mergeGames(builtin: Array<CatalogGame>, cached: Array<CatalogGame>): Array<CatalogGame> {
     if (cached.length === 0) {
       return builtin;
     }
     const out: Array<CatalogGame> = [];
-    for (let i = 0; i < cached.length; i++) {
-      out.push(cached[i]);
-    }
     for (let i = 0; i < builtin.length; i++) {
+      out.push(builtin[i]);
+    }
+    for (let i = 0; i < cached.length; i++) {
       let found: boolean = false;
-      for (let j = 0; j < cached.length; j++) {
-        if (cached[j].id === builtin[i].id) {
+      for (let j = 0; j < builtin.length; j++) {
+        if (cached[i].id === builtin[j].id) {
           found = true;
           break;
         }
       }
       if (!found) {
-        out.push(builtin[i]);
+        out.push(cached[i]);
       }
     }
     return out;
@@ -383,6 +406,19 @@ export struct PresetPage {
       (this.otherCount > 0 ? `，另有 ${this.otherCount} 个其他机型方案` : '');
   }
 
+  /**
+   * 「官方预设」卡片副标题（#133 ④）：未连接/未知机型时 `isMappingApplicable` 恒为 true，
+   * `gamePresets` 等于全部方案——此时不能再说「N 个适用」，否则与 `deviceFilterHint` 的
+   * 「连接设备后可按型号筛选」自相矛盾。
+   */
+  private officialSubtitle(): string {
+    const total: number = this.gamePresets.length + this.gameOtherPresets.length;
+    if (!this.hubSnap.connected || this.hubSnap.capability.presetFamily < 0) {
+      return `共 ${total} 个（未按当前设备筛选）`;
+    }
+    return `${this.gamePresets.length} 个适用 / 共 ${total} 个`;
+  }
+
   /** 「我的配置」所属游戏：EditMapping.game（包名）→ gameId；空/未知 → ''（未归类）。 */
   private savedGameIdFor(meta: EditedMappingMeta, games: Array<CatalogGame>): string {
     const raw: string = meta.game.trim();
@@ -404,6 +440,22 @@ export struct PresetPage {
     let n: number = 0;
     for (let i = 0; i < saved.length; i++) {
       if (this.savedGameIdFor(saved[i], games) === gameId) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /**
+   * #127：一级游戏卡片的「官方 N」必须和二级列表用同一份 `metas` + 同一 `gameId` 谓词派生，
+   * 不能用 `games.json` 里的 `presetIds`（缓存/内置摘要与实际可解析载荷可能不一致：载荷损坏被
+   * `PresetLibrary`/`CatalogSync` 跳过时 presetIds 仍含它）。
+   */
+  private officialCountForGame(gameId: string): number {
+    const metas: Array<PresetMeta> = this.metas;
+    let n: number = 0;
+    for (let i = 0; i < metas.length; i++) {
+      if (metas[i].gameId === gameId) {
         n++;
       }
     }
@@ -517,6 +569,12 @@ export struct PresetPage {
     if (raw.length === 0) {
       return '';
     }
+    // #125 B：旧版本把无 game 字段的导入写成 'imported' 哨兵；它不是合法包名，统一归一为 ''
+    // （未归类：沿用 `editor_bg_uri` 旧背景，不再生成 `editor_bg_uri_by_game_imported`），
+    // 下次保存即自然迁移掉旧值。
+    if (raw === PresetPage.LEGACY_IMPORTED_GAME) {
+      return '';
+    }
     const byPkg: CatalogGame | null = CatalogModel.findGameByPackage(this.games, raw);
     if (byPkg !== null) {
       return byPkg.androidPackages.length > 0 ? byPkg.androidPackages[0] : byPkg.id;
@@ -525,11 +583,15 @@ export struct PresetPage {
     if (byId !== null) {
       return byId.androidPackages.length > 0 ? byId.androidPackages[0] : byId.id;
     }
-    return raw;
+    // 未知字符串只有长得像合法包名（a.b.c）才保留为归属 key，避免任意展示名污染群组/背景 key。
+    return /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(raw) ? raw : '';
   }
 
   /** 编辑「我的配置」（官方预设没有这个入口；所有可编辑的都是本地副本）。 */
   private editSaved(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
     this.savedDetailVisible = false;
     this.detailSheetVisible = false;
     AppStorage.setOrCreate<string>('editor.pendingSavedName', meta.name);
@@ -542,6 +604,9 @@ export struct PresetPage {
 
   /** 打开「更改所属游戏」面板（只改这个本地配置的 mapping.game，不动官方预设）。 */
   private openGamePicker(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
     this.gamePickerConfigName = meta.name;
     this.gamePickerCurrentId = this.savedGameIdFor(meta, this.games);
     this.gamePickerVisible = true;
@@ -664,6 +729,9 @@ export struct PresetPage {
 
   /** 列表行点击：直接打开方案详情底部面板，不用先滚过全部推荐方案。 */
   private openPresetDetail(meta: PresetMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
     this.detailSheetVisible = true;
     this.selectMeta(meta);
   }
@@ -719,6 +787,9 @@ export struct PresetPage {
   }
 
   private openShare(): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
     if (this.detailKeys.length === 0) {
       showToast(this.getUIContext(), '请先选择一个方案');
       return;
@@ -726,9 +797,100 @@ export struct PresetPage {
     this.shareVisible = true;
   }
 
+  /**
+   * #133 ②：写入进行中禁止会导航/切换详情/复制落盘的入口（返回已在 onBackPressed 拦截）。
+   * 避免确认中的写入被页面上其它操作打断，或用户误以为可以同时改方案。
+   */
+  private blockWhileApplying(): boolean {
+    if (this.applying) {
+      showToast(this.getUIContext(), '正在写入设备，请等待完成后再操作', AppConst.TOAST_DEFAULT_MS);
+      return true;
+    }
+    return false;
+  }
+
   private openReceive(): void {
     this.importResult = '';
     this.receiveVisible = true;
+  }
+
+  /**
+   * #126：「我的配置」详情（含自动本地副本）的「分享方案」入口。重新从 `EditStore` 读取映射
+   * （不复用 `openSavedDetail` 的局部变量，避免为一次分享而扩大 `savedDetailMeta` 相关状态），
+   * 用 `ConfigShare.fromEditMapping` 转成标准 `MappingPreset` 后交给既有分享面板渲染。
+   */
+  private openSavedShare(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
+    let m: EditMapping | null = null;
+    try {
+      m = EditStore.load(meta.name);
+    } catch (e) {
+      AppLog.warn('ui', '读取本地配置失败', e);
+    }
+    if (m === null) {
+      showToast(this.getUIContext(), '读取本地配置失败，可能已被删除', AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    if (m.controls.length === 0 && m.direction === null && m.mouse === null && m.motions.length === 0) {
+      showToast(this.getUIContext(), '这份配置没有可分享的控件', AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    this.savedSharePreset = ConfigShare.fromEditMapping(m);
+    this.savedShareTitle = meta.title.length > 0 ? meta.title : meta.name;
+    this.savedShareGame = this.savedGameName(meta);
+    this.savedShareVisible = true;
+  }
+
+  private savedShareMetaText(): string {
+    const parts: Array<string> = [PresetPage.deviceLabel(this.savedSharePreset.device)];
+    if (this.savedSharePreset.ratio.length > 0) {
+      parts.push(this.savedSharePreset.ratio);
+    }
+    parts.push(`${this.savedSharePreset.keys.length} 个按键`);
+    return parts.join(' · ');
+  }
+
+  private async savedShareViaSystem(): Promise<void> {
+    if (this.savedSharePreset.keys.length === 0) {
+      return;
+    }
+    const message: string = ConfigShare.buildMessage(this.savedSharePreset, this.savedShareGame,
+      PresetPage.deviceLabel(this.savedSharePreset.device));
+    try {
+      const record: systemShare.SharedRecord = {
+        utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+        content: message
+      };
+      const shared: systemShare.SharedData = new systemShare.SharedData(record);
+      const controller: systemShare.ShareController = new systemShare.ShareController(shared);
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await controller.show(ctx, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+        selectionMode: systemShare.SelectionMode.SINGLE
+      });
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      AppLog.warn('ui', `系统分享失败：${err.code} ${err.message}`, e);
+      showToast(this.getUIContext(), '系统分享暂不可用，可以改用「复制分享文本」', AppConst.TOAST_LONG_MS);
+    }
+  }
+
+  private savedShareCopyMessage(): void {
+    if (this.savedSharePreset.keys.length === 0) {
+      return;
+    }
+    const message: string = ConfigShare.buildMessage(this.savedSharePreset, this.savedShareGame,
+      PresetPage.deviceLabel(this.savedSharePreset.device));
+    this.copyText(message);
+  }
+
+  private savedShareCopySource(): void {
+    if (this.savedSharePreset.keys.length === 0) {
+      return;
+    }
+    this.copyText(PresetCodec.serialize(this.savedSharePreset));
   }
 
   private async shareViaSystem(): Promise<void> {
@@ -822,6 +984,33 @@ export struct PresetPage {
             .height('100%')
         }
 
+        if (this.savedShareVisible) {
+          ConfigShareSheet({
+            title: this.savedShareTitle,
+            game: this.savedShareGame,
+            meta: this.savedShareMetaText(),
+            sourceFormat: this.savedSharePreset.hasRatio ? 'default.d · 四段' : 'custom.d · 三段',
+            canExport: this.savedSharePreset.keys.length > 0,
+            onClose: (): void => {
+              this.savedShareVisible = false;
+            },
+            onSystemShare: (): void => {
+              this.savedShareViaSystem();
+            },
+            onCopyMessage: (): void => {
+              this.savedShareCopyMessage();
+            },
+            onCopySource: (): void => {
+              this.savedShareCopySource();
+            },
+            onExportFile: (): void => {
+              this.exportSavedToFile();
+            }
+          })
+            .width('100%')
+            .height('100%')
+        }
+
         if (this.receiveVisible) {
           this.receiveOverlay()
         }
@@ -843,8 +1032,18 @@ export struct PresetPage {
     })
     // 系统返回：按覆盖层级先关浮层，不直接退出预设页（避免丢失正在粘贴/查看的配置）。
     .onBackPressed(() => {
+      // #133 ②：写入进行中拦截返回，避免页面被弹出后 doApply 的后续回调（loadSaved/applyFilter）
+      // 落在已销毁的页面状态上，也避免用户以为返回会中止写入。
+      if (this.applying) {
+        showToast(this.getUIContext(), '正在写入，请稍候…', AppConst.TOAST_DEFAULT_MS);
+        return true;
+      }
       if (this.gamePickerVisible) {
         this.gamePickerVisible = false;
+        return true;
+      }
+      if (this.savedShareVisible) {
+        this.savedShareVisible = false;
         return true;
       }
       if (this.savedDetailVisible) {
@@ -888,7 +1087,7 @@ export struct PresetPage {
         Blank()
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.arrow_down_to_line'))
-            .fontSize(16)
+            .fontSize($r('app.float.font_card_title'))
             .fontColor([$r('app.color.brand_text')])
           Text('导入 / 接收配置')
             .fontSize($r('app.float.font_body'))
@@ -897,6 +1096,9 @@ export struct PresetPage {
         }
         .constraintSize({ minHeight: $r('app.float.touch_sm') })
         .padding({ left: 8, right: 8 })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .focusable(true)
+        .tabIndex(0)
         .onClick(() => {
           this.openReceive();
         })
@@ -919,7 +1121,7 @@ export struct PresetPage {
 
       Row({ space: 8 }) {
         Text('选择游戏')
-          .fontSize(15)
+          .fontSize($r('app.float.font_card_title'))
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
         Blank()
@@ -943,7 +1145,7 @@ export struct PresetPage {
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.Center }) {
                   Text(PresetPage.monogram(g.name))
-                    .fontSize(23)
+                    .fontSize($r('app.float.font_title'))
                     .fontWeight(FontWeight.Bold)
                     .fontColor($r('app.color.brand_text'))
                 }
@@ -954,7 +1156,7 @@ export struct PresetPage {
 
                 Column({ space: 2 }) {
                   Text(PresetPage.gameNameMain(g.name))
-                    .fontSize(14)
+                    .fontSize($r('app.float.font_body'))
                     .fontWeight(FontWeight.Bold)
                     .fontColor($r('app.color.text_primary'))
                     .maxLines(2)
@@ -980,7 +1182,7 @@ export struct PresetPage {
               .alignItems(VerticalAlign.Center)
 
               Row({ space: 6 }) {
-                Text(`官方 ${g.presetIds.length} · 我的 ${this.myCountForGame(g.id)}`)
+                Text(`官方 ${this.officialCountForGame(g.id)} · 我的 ${this.myCountForGame(g.id)}`)
                   .fontSize($r('app.float.font_caption'))
                   .fontColor($r('app.color.text_secondary'))
                   .layoutWeight(1)
@@ -1004,13 +1206,16 @@ export struct PresetPage {
             .backgroundColor($r('app.color.bg_card'))
             .borderRadius($r('app.float.radius_card_sm'))
             .border({ width: 1, color: $r('app.color.card_outline') })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .focusable(true)
+            .tabIndex(0)
             .onClick(() => {
               this.openGame(g);
             })
-            .accessibilityText(`游戏 ${g.name}，官方 ${g.presetIds.length} 个预设，我的 ${this.myCountForGame(g.id)} 个配置，打开该游戏的方案`)
+            .accessibilityText(`游戏 ${g.name}，官方 ${this.officialCountForGame(g.id)} 个预设，我的 ${this.myCountForGame(g.id)} 个配置，打开该游戏的方案`)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-          }, (g: CatalogGame) => `${g.id}-${g.name}-${g.category}-${g.presetIds.length}-` +
-            `${this.myCountForGame(g.id)}-${this.lastGameId === g.id}`)
+          }, (g: CatalogGame) => `${g.id}-${g.name}-${g.category}-${this.officialCountForGame(g.id)}-` +
+            `${this.metas.length}-${this.myCountForGame(g.id)}-${this.lastGameId === g.id}`)
         }
         .width('100%')
       }
@@ -1019,7 +1224,7 @@ export struct PresetPage {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
             Text('未')
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_secondary'))
           }
@@ -1030,7 +1235,7 @@ export struct PresetPage {
 
           Column({ space: 2 }) {
             Text('未归类我的配置')
-              .fontSize(15)
+              .fontSize($r('app.float.font_card_title'))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
             Text(`${this.ungroupedCount} 个 · 还没绑定游戏，点开可改所属游戏`)
@@ -1041,7 +1246,7 @@ export struct PresetPage {
           .layoutWeight(1)
 
           SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(16)
+            .fontSize($r('app.float.font_card_title'))
             .fontColor([$r('app.color.text_tertiary')])
         }
         .width('100%')
@@ -1049,6 +1254,9 @@ export struct PresetPage {
         .backgroundColor($r('app.color.bg_card'))
         .borderRadius($r('app.float.radius_card_sm'))
         .border({ width: 1, color: $r('app.color.card_outline') })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .focusable(true)
+        .tabIndex(0)
         .onClick(() => {
           this.openUngrouped();
         })
@@ -1071,6 +1279,9 @@ export struct PresetPage {
           .fontColor($r('app.color.text_tertiary'))
           .constraintSize({ minHeight: $r('app.float.touch_sm') })
           .padding({ left: 8, right: 2, top: 10, bottom: 10 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+          .focusable(true)
+          .tabIndex(0)
           .onClick(() => {
             this.showOnlineTools = !this.showOnlineTools;
           })
@@ -1085,7 +1296,7 @@ export struct PresetPage {
             Button(this.syncing ? '取消检查' : '检查配置更新')
               .height($r('app.float.touch_min'))
               .layoutWeight(1)
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .borderRadius($r('app.float.radius_button'))
               .backgroundColor($r('app.color.btn_secondary_bg'))
               .fontColor($r('app.color.text_primary'))
@@ -1099,7 +1310,7 @@ export struct PresetPage {
               .accessibilityText(this.syncing ? '取消正在进行的在线配置检查'
                 : '检查在线配置更新；失败时继续使用已缓存或内置配置')
             Text(this.sourceUrl.length > 0 ? '改配置源' : '自定义配置源')
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .fontColor(this.syncing ? $r('app.color.text_tertiary') : $r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 10, bottom: 10 })
               .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 64 })
@@ -1131,7 +1342,7 @@ export struct PresetPage {
               .width('100%')
           }
           if (this.sourceUrl.length > 0 && !this.showSourceEditor) {
-            Text(`自定义配置源：${this.sourceUrl}`)
+            Text(`自定义配置源：${PresetPage.maskSourceUrl(this.sourceUrl)}`)
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
               .width('100%')
@@ -1151,7 +1362,7 @@ export struct PresetPage {
               Button('保存配置源')
                 .height($r('app.float.touch_min'))
                 .layoutWeight(1)
-                .fontSize(13)
+                .fontSize($r('app.float.font_body'))
                 .borderRadius($r('app.float.radius_button'))
                 .backgroundColor($r('app.color.brand'))
                 .fontColor($r('app.color.text_on_brand'))
@@ -1162,7 +1373,7 @@ export struct PresetPage {
               Button('恢复内置源')
                 .height($r('app.float.touch_min'))
                 .layoutWeight(1)
-                .fontSize(13)
+                .fontSize($r('app.float.font_body'))
                 .borderRadius($r('app.float.radius_button'))
                 .backgroundColor($r('app.color.btn_secondary_bg'))
                 .fontColor($r('app.color.text_primary'))
@@ -1172,7 +1383,8 @@ export struct PresetPage {
                 })
             }
             .width('100%')
-            Text('只支持 http/https，例如 https://…/catalog；保存后点「检查配置更新」生效。留空 = 只用内置源。')
+            Text('只支持 https:// 公网目录地址（不支持 localhost / 内网 IP / 账号密码 / ? 查询参数），' +
+              '例如 https://…/catalog；保存后点「检查配置更新」生效。留空 = 只用内置源。')
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
               .width('100%')
@@ -1195,7 +1407,7 @@ export struct PresetPage {
     Column({ space: 10 }) {
       Row({ space: 4 }) {
         Text('‹')
-          .fontSize(24)
+          .fontSize($r('app.float.font_title'))
           .fontColor($r('app.color.brand_text'))
         Text('全部游戏')
           .fontSize($r('app.float.font_body'))
@@ -1205,6 +1417,9 @@ export struct PresetPage {
       .width('100%')
       .constraintSize({ minHeight: $r('app.float.touch_min') })
       .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .focusable(true)
+      .tabIndex(0)
       .onClick(() => {
         this.closeGame();
       })
@@ -1213,7 +1428,7 @@ export struct PresetPage {
 
       Column({ space: 4 }) {
         Text(this.activeGameName)
-          .fontSize(22)
+          .fontSize($r('app.float.font_metric'))
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
           .width('100%')
@@ -1240,7 +1455,7 @@ export struct PresetPage {
   officialSection(): void {
     SectionCard({
       title: '官方预设 · 只读',
-      subtitle: `${this.gamePresets.length} 个适用 / 共 ${this.gamePresets.length + this.gameOtherPresets.length} 个`
+      subtitle: this.officialSubtitle()
     }) {
       Column({ space: 8 }) {
         Text('官方预设不能直接修改。点「复制并微调」会先复制到「我的配置」，之后改的只是你的副本。')
@@ -1285,12 +1500,15 @@ export struct PresetPage {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
                 SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(16)
+                  .fontSize($r('app.float.font_card_title'))
                   .fontColor([$r('app.color.text_tertiary')])
               }
               .layoutWeight(1)
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .focusable(true)
+              .tabIndex(0)
               .onClick(() => {
                 this.openPresetDetail(meta);
               })
@@ -1298,7 +1516,7 @@ export struct PresetPage {
               .accessibilityRole(AccessibilityRoleType.BUTTON)
 
               Text(this.applying ? '写入中' : '写入')
-                .fontSize(13)
+                .fontSize($r('app.float.font_body'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.connected ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
                 .padding({ left: 13, right: 13, top: 11, bottom: 11 })
@@ -1306,6 +1524,9 @@ export struct PresetPage {
                 .borderRadius($r('app.float.radius_button'))
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
                 .enabled(!this.applying)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .focusable(true)
+                .tabIndex(0)
                 .onClick(() => {
                   this.askApplyMeta(meta);
                 })
@@ -1327,7 +1548,7 @@ export struct PresetPage {
             Row() {
               Column({ space: 2 }) {
                 Text(`其他机型方案（${this.otherCount}）`)
-                  .fontSize(14)
+                  .fontSize($r('app.float.font_body'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.text_primary'))
                 Text(`不适用于当前 ${this.hubSnap.modelLabel}，可能键位错位`)
@@ -1337,10 +1558,13 @@ export struct PresetPage {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
               Text(this.otherExpanded ? '收起' : '展开')
-                .fontSize(13)
+                .fontSize($r('app.float.font_body'))
                 .fontColor($r('app.color.brand_text'))
                 .padding({ left: 12, right: 4, top: 12, bottom: 12 })
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .focusable(true)
+                .tabIndex(0)
                 .onClick(() => {
                   this.otherExpanded = !this.otherExpanded;
                 })
@@ -1368,7 +1592,7 @@ export struct PresetPage {
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
-                    .fontSize(16)
+                    .fontSize($r('app.float.font_card_title'))
                     .fontColor([$r('app.color.text_tertiary')])
                 }
                 .width('100%')
@@ -1376,6 +1600,9 @@ export struct PresetPage {
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
                 .backgroundColor($r('app.color.bg_card_alt'))
                 .borderRadius($r('app.float.radius_card_sm'))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .focusable(true)
+                .tabIndex(0)
                 .onClick(() => {
                   this.openPresetDetail(meta);
                 })
@@ -1446,12 +1673,15 @@ export struct PresetPage {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
                 SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(16)
+                  .fontSize($r('app.float.font_card_title'))
                   .fontColor([$r('app.color.text_tertiary')])
               }
               .layoutWeight(1)
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .focusable(true)
+              .tabIndex(0)
               .onClick(() => {
                 this.openSavedDetail(meta);
               })
@@ -1459,11 +1689,15 @@ export struct PresetPage {
               .accessibilityRole(AccessibilityRoleType.BUTTON)
 
               Text('编辑')
-                .fontSize(13)
+                .fontSize($r('app.float.font_body'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.brand_text'))
                 .padding({ left: 8, right: 8, top: 11, bottom: 11 })
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
+                .enabled(!this.applying)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .focusable(true)
+                .tabIndex(0)
                 .onClick(() => {
                   this.editSaved(meta);
                 })
@@ -1471,7 +1705,7 @@ export struct PresetPage {
                 .accessibilityRole(AccessibilityRoleType.BUTTON)
 
               Text(this.applying ? '写入中' : (this.savedApplicable(meta) ? '写入' : '不适用'))
-                .fontSize(13)
+                .fontSize($r('app.float.font_body'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.connected && this.savedApplicable(meta)
                   ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
@@ -1481,6 +1715,9 @@ export struct PresetPage {
                 .borderRadius($r('app.float.radius_button'))
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
                 .enabled(!this.applying && this.savedApplicable(meta))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .focusable(true)
+                .tabIndex(0)
                 .onClick(() => {
                   this.askApplySaved(meta);
                 })
@@ -1524,11 +1761,14 @@ export struct PresetPage {
             Blank()
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(18)
+                .fontSize($r('app.float.font_section'))
                 .fontColor([$r('app.color.text_secondary')])
             }
             .width($r('app.float.touch_min'))
             .height($r('app.float.touch_min'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .focusable(true)
+            .tabIndex(0)
             .onClick(() => {
               this.gamePickerVisible = false;
             })
@@ -1562,7 +1802,7 @@ export struct PresetPage {
                   .layoutWeight(1)
                 if (this.gamePickerCurrentId === g.id) {
                   SymbolGlyph($r('sys.symbol.checkmark'))
-                    .fontSize(16)
+                    .fontSize($r('app.float.font_card_title'))
                     .fontColor([$r('app.color.brand_text')])
                 }
               }
@@ -1572,6 +1812,9 @@ export struct PresetPage {
               .backgroundColor(this.gamePickerCurrentId === g.id
                 ? $r('app.color.brand_soft') : $r('app.color.bg_card_alt'))
               .borderRadius($r('app.float.radius_card_sm'))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .focusable(true)
+              .tabIndex(0)
               .onClick(() => {
                 this.pickGame(g);
               })
@@ -1586,7 +1829,7 @@ export struct PresetPage {
                 .layoutWeight(1)
               if (this.gamePickerCurrentId.length === 0) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
-                  .fontSize(16)
+                  .fontSize($r('app.float.font_card_title'))
                   .fontColor([$r('app.color.brand_text')])
               }
             }
@@ -1596,6 +1839,9 @@ export struct PresetPage {
             .backgroundColor(this.gamePickerCurrentId.length === 0
               ? $r('app.color.brand_soft') : $r('app.color.bg_card_alt'))
             .borderRadius($r('app.float.radius_card_sm'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .focusable(true)
+            .tabIndex(0)
             .onClick(() => {
               this.pickGame(null);
             })
@@ -1642,6 +1888,9 @@ export struct PresetPage {
 
   /** 打开本地配置详情：从 EditStore 读出控件，按「键名 + 功能」列出——「我的配置」也能看键位布局。 */
   private openSavedDetail(meta: EditedMappingMeta): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
     let m: EditMapping | null = null;
     try {
       m = EditStore.load(meta.name);
@@ -1702,11 +1951,14 @@ export struct PresetPage {
             Blank()
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(18)
+                .fontSize($r('app.float.font_section'))
                 .fontColor([$r('app.color.text_secondary')])
             }
             .width($r('app.float.touch_min'))
             .height($r('app.float.touch_min'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .focusable(true)
+            .tabIndex(0)
             .onClick(() => {
               this.savedDetailVisible = false;
             })
@@ -1726,7 +1978,7 @@ export struct PresetPage {
               .fontColor($r('app.color.text_primary'))
               .width('100%')
             Text(this.savedDetailMeta.title.length > 0 ? this.savedDetailMeta.title : this.savedDetailMeta.name)
-              .fontSize(20)
+              .fontSize($r('app.float.font_metric'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
               .width('100%')
@@ -1746,6 +1998,9 @@ export struct PresetPage {
                 .fontColor($r('app.color.brand_text'))
                 .padding({ left: 8, right: 4, top: 10, bottom: 10 })
                 .constraintSize({ minHeight: $r('app.float.touch_min') })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .focusable(true)
+                .tabIndex(0)
                 .onClick(() => {
                   this.openGamePicker(this.savedDetailMeta);
                 })
@@ -1770,6 +2025,7 @@ export struct PresetPage {
                 kind: 1,
                 showIcon: true,
                 icon: $r('sys.symbol.slider_horizontal_2'),
+                isEnabled: !this.applying,
                 onTap: (): void => {
                   this.editSaved(this.savedDetailMeta);
                 }
@@ -1792,23 +2048,35 @@ export struct PresetPage {
             }
             .width('100%')
 
+            UiButton({
+              label: '分享方案',
+              kind: 1,
+              showIcon: true,
+              icon: $r('sys.symbol.share'),
+              isEnabled: !this.applying,
+              onTap: (): void => {
+                this.openSavedShare(this.savedDetailMeta);
+              }
+            })
+              .width('100%')
+
             if (this.savedDetailRows.length === 0) {
               EmptyTip('这个本地配置里没有控件')
             } else {
               ForEach(this.savedDetailRows, (r: SavedKeyPreview, idx: number) => {
                 Row({ space: 8 }) {
                   Text(r.keyName)
-                    .fontSize(13)
+                    .fontSize($r('app.float.font_body'))
                     .fontColor($r('app.color.text_primary'))
                     .layoutWeight(1)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                   Text(r.typeName)
-                    .fontSize(12)
+                    .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_secondary'))
                   if (r.detail.length > 0) {
                     Text(r.detail)
-                      .fontSize(10)
+                      .fontSize($r('app.float.font_caption'))
                       .fontColor($r('app.color.text_tertiary'))
                       .width(88)
                       .textAlign(TextAlign.End)
@@ -1865,7 +2133,7 @@ export struct PresetPage {
           if (this.detailKeys.length > 0) {
             Row({ space: 5 }) {
               SymbolGlyph($r('sys.symbol.share'))
-                .fontSize(17)
+                .fontSize($r('app.float.font_section'))
                 .fontColor([$r('app.color.brand_text')])
               Text('分享')
                 .fontSize($r('app.float.font_body'))
@@ -1875,6 +2143,9 @@ export struct PresetPage {
             .constraintSize({ minHeight: $r('app.float.touch_min') })
             .padding({ left: 8, right: 4 })
             .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .focusable(true)
+            .tabIndex(0)
             .onClick(() => {
               this.openShare();
             })
@@ -1898,7 +2169,7 @@ export struct PresetPage {
           if (this.detailWarning.length > 0) {
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-                .fontSize(16)
+                .fontSize($r('app.float.font_card_title'))
                 .fontColor([$r('app.color.warning')])
               Text('导入提示：' + this.detailWarning)
                 .fontSize($r('app.float.font_caption'))
@@ -1934,6 +2205,7 @@ export struct PresetPage {
               kind: 1,
               showIcon: true,
               icon: $r('sys.symbol.slider_horizontal_2'),
+              isEnabled: !this.applying,
               onTap: (): void => {
                 this.addToMyConfigs(true);
               }
@@ -1944,6 +2216,7 @@ export struct PresetPage {
               kind: 1,
               showIcon: true,
               icon: $r('sys.symbol.share'),
+              isEnabled: !this.applying,
               onTap: (): void => {
                 this.openShare();
               }
@@ -1998,21 +2271,21 @@ export struct PresetPage {
                 // #id / type N / x,y 是技术细节，只在专业模式显示；默认只留「键名」
                 if (this.developerMode) {
                   Text(`#${k.id}`)
-                    .fontSize(10)
+                    .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_tertiary'))
                     .width(36)
                 }
                 Text(PresetCodec.keyDisplayName(k.keyRaw))
-                  .fontSize(13)
+                  .fontSize($r('app.float.font_body'))
                   .fontColor($r('app.color.text_primary'))
                   .layoutWeight(1)
                 if (this.developerMode) {
                   Text(`type ${k.type}`)
-                    .fontSize(10)
+                    .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_tertiary'))
                     .width(52)
                   Text(`${k.x},${k.y}`)
-                    .fontSize(10)
+                    .fontSize($r('app.float.font_caption'))
                     .fontColor($r('app.color.text_secondary'))
                     .width(88)
                     .textAlign(TextAlign.End)
@@ -2025,11 +2298,14 @@ export struct PresetPage {
           .width('100%')
           if (this.detailKeys.length > PresetPage.DETAIL_KEY_PREVIEW) {
             Text(this.detailExpanded ? '收起按键列表' : `展开全部 ${this.detailKeys.length} 个按键`)
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.brand_text'))
               .constraintSize({ minHeight: $r('app.float.touch_sm') })
               .padding({ top: 10, bottom: 10 })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .focusable(true)
+              .tabIndex(0)
               .onClick(() => {
                 this.detailExpanded = !this.detailExpanded;
               })
@@ -2064,11 +2340,14 @@ export struct PresetPage {
             Blank()
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(18)
+                .fontSize($r('app.float.font_section'))
                 .fontColor([$r('app.color.text_secondary')])
             }
             .width($r('app.float.touch_min'))
             .height($r('app.float.touch_min'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .focusable(true)
+            .tabIndex(0)
             .onClick(() => {
               this.detailSheetVisible = false;
             })
@@ -2131,11 +2410,11 @@ export struct PresetPage {
         Row({ space: 12 }) {
           Column({ space: 4 }) {
             Text('导入 / 接收配置')
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
             Text('粘贴文本、选择文件，或导入好友发来的方案')
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_secondary'))
               .lineHeight(18)
           }
@@ -2143,11 +2422,14 @@ export struct PresetPage {
           .layoutWeight(1)
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(18)
+              .fontSize($r('app.float.font_section'))
               .fontColor([$r('app.color.text_secondary')])
           }
           .width($r('app.float.touch_min'))
           .height($r('app.float.touch_min'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+          .focusable(true)
+          .tabIndex(0)
           .onClick(() => {
             this.receiveVisible = false;
           })
@@ -2164,7 +2446,7 @@ export struct PresetPage {
             })
               .width('100%')
               .height(112)
-              .fontSize(13)
+              .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
               .placeholderColor($r('app.color.text_tertiary'))
               .backgroundColor($r('app.color.bg_card_alt'))
@@ -2215,7 +2497,7 @@ export struct PresetPage {
             if (this.importResult.length > 0) {
               Row({ space: 8 }) {
                 SymbolGlyph($r('sys.symbol.info_circle'))
-                  .fontSize(16)
+                  .fontSize($r('app.float.font_card_title'))
                   .fontColor([$r('app.color.text_secondary')])
                 Text(this.importResult)
                   .fontSize($r('app.float.font_caption'))
@@ -2299,13 +2581,21 @@ export struct PresetPage {
     m.screenMin = this.screenMin();
   }
 
-  /** 连接前预检：未连接明确提示先连接，不打开确认框 */
+  /**
+   * 连接/写前预检：未连接明确提示先连接；已连接但不可写（USB 固件未读到 / BLE 未就绪 / K5 等能力门禁）
+   * 时也在弹确认框前拦住（#133 ③，对齐 `EditorPage.ets:3994-3999` 已用的 `hub.writeBlockedReason()`）。
+   */
   private canApplyNow(): boolean {
     if (this.applying) {
       return false;
     }
     if (!this.hubSnap.connected) {
       showToast(this.getUIContext(), '请先连接键盘，再应用到外设', AppConst.TOAST_DEFAULT_MS);
+      return false;
+    }
+    const blocked: string = this.hub.writeBlockedReason();
+    if (blocked.length > 0) {
+      showToast(this.getUIContext(), `无法应用：${blocked}`, AppConst.TOAST_LONG_MS);
       return false;
     }
     return true;
@@ -2334,13 +2624,46 @@ export struct PresetPage {
   private static metaLabel(meta: PresetMeta): string {
     const title: string = meta.title.length > 0 ? meta.title : meta.name;
     const gameName: string = meta.gameName.length > 0 ? meta.gameName : meta.game;
+    return PresetPage.applyLabel(title, gameName, meta.ratio);
+  }
+
+  /**
+   * 统一的「应用/写入」记录标签格式（#133 ⑤）：`游戏 · 标题（比例）`。
+   * 行内写入（官方预设列表）、详情页写入、我的配置写入此前各用一套拼法，
+   * 首页「当前生效方案」直接原样展示 → 同一份方案从不同入口写入显示不同标签。统一走这里。
+   */
+  private static applyLabel(title: string, gameName: string, ratio: string): string {
     const base: string = gameName.length > 0 ? `${gameName} · ${title}` : title;
-    return meta.ratio.length > 0 ? `${base}（${meta.ratio}）` : base;
+    return ratio.length > 0 ? `${base}（${ratio}）` : base;
   }
 
   /** 预置里的 device 是安卓型号号段（3=King 系 / 6=K3 系），转成玩家看得懂的型号名 */
   private static deviceLabel(device: number): string {
     return DeviceCompat.typeLabel(device);
+  }
+
+  /**
+   * 展示用配置源地址：query/fragment 里可能带 token（如 `?token=xxx`），不能在页面明文展示
+   * （#133 ①）。只保留 `scheme://host/path`，查询串/片段一律替换为 `?***`。
+   */
+  private static maskSourceUrl(url: string): string {
+    if (url.length === 0) {
+      return url;
+    }
+    const qAt: number = url.indexOf('?');
+    const hAt: number = url.indexOf('#');
+    let cut: number = -1;
+    if (qAt >= 0 && hAt >= 0) {
+      cut = Math.min(qAt, hAt);
+    } else if (qAt >= 0) {
+      cut = qAt;
+    } else if (hAt >= 0) {
+      cut = hAt;
+    }
+    if (cut < 0) {
+      return url;
+    }
+    return `${url.substring(0, cut)}?***`;
   }
 
   private askApplyMeta(meta: PresetMeta): void {
@@ -2350,6 +2673,13 @@ export struct PresetPage {
     this.loadMetaPreset(meta).then((r: PresetParseResult): void => {
       if (!r.ok) {
         showToast(this.getUIContext(), `预置读取失败：${r.error}`, AppConst.TOAST_LONG_MS);
+        return;
+      }
+      // #133 ⑦：行内「写入」只靠渲染层分组/禁用筛选过，事件层再复核一次 applicability（对齐 askApplyDetail）。
+      if (!DeviceCompat.isMappingApplicable(r.preset.device, this.hubSnap)) {
+        showToast(this.getUIContext(),
+          DeviceCompat.mismatchText(r.preset.device, this.hubSnap) + '；请先切换设备或先「复制并微调」再保存',
+          AppConst.TOAST_LONG_MS);
         return;
       }
       const mapping: EditMapping | null = this.presetToMapping(r.preset);
@@ -2378,7 +2708,10 @@ export struct PresetPage {
     const preset: MappingPreset = this.currentPreset();
     const mapping: EditMapping | null = this.presetToMapping(preset);
     if (mapping !== null) {
-      this.confirmApply(mapping, this.detailTitle.length > 0 ? this.detailTitle : '当前方案', this.detailRatio,
+      const label: string = PresetPage.applyLabel(
+        this.detailTitle.length > 0 ? this.detailTitle : '当前方案',
+        this.detailGameName.length > 0 ? this.detailGameName : this.detailGame, this.detailRatio);
+      this.confirmApply(mapping, label, this.detailRatio,
         this.detailDevice);
     }
   }
@@ -2393,8 +2726,17 @@ export struct PresetPage {
       return;
     }
     const sourceDevice: number = meta.deviceType;
+    // #133 ⑦：我的配置行内写入同样补事件层 applicability 复核。
+    if (!DeviceCompat.isMappingApplicable(sourceDevice, this.hubSnap)) {
+      showToast(this.getUIContext(),
+        DeviceCompat.mismatchText(sourceDevice, this.hubSnap) + '；请先切换设备或先「复制并微调」再保存',
+        AppConst.TOAST_LONG_MS);
+      return;
+    }
     this.syncDeviceProfile(mapping);
-    this.confirmApply(mapping, meta.title.length > 0 ? meta.title : meta.name, mapping.ratio, sourceDevice);
+    const label: string = PresetPage.applyLabel(
+      meta.title.length > 0 ? meta.title : meta.name, this.savedGameName(meta), mapping.ratio);
+    this.confirmApply(mapping, label, mapping.ratio, sourceDevice);
   }
 
   /** 官方/导入方案只读：复制为「我的配置」副本（不改设备、不改官方；副本才可编辑）。 */
@@ -2403,6 +2745,9 @@ export struct PresetPage {
    * openEditor=true：复制后直接进编辑器改副本（官方预设唯一编辑入口）。
    */
   private addToMyConfigs(openEditor: boolean = false): void {
+    if (this.blockWhileApplying()) {
+      return;
+    }
     if (this.detailKeys.length === 0) {
       showToast(this.getUIContext(), '当前没有可保存的方案', AppConst.TOAST_DEFAULT_MS);
       return;
@@ -2594,10 +2939,13 @@ export struct PresetPage {
         SettingsStore.setCatalogSyncedAt(at);
         SettingsStore.setCatalogSyncedVersion(r.updatedAt);
         this.lastSyncText = `上次同步：${at}`;
-        this.syncStatus = r.message.length > 0 ? r.message : `更新成功 ${r.presetCount} 项`;
+        // #133 ⑨：透出本次实际命中的源（自定义源失败回退内置源时不再「静默」；含 token 的源先掩码）。
+        const from: string = r.source.length > 0 ? ` · 来源 ${PresetPage.maskSourceUrl(r.source)}` : '';
+        this.syncStatus = (r.message.length > 0 ? r.message : `更新成功 ${r.presetCount} 项`) + from;
         await this.loadList();
       } else if (r.ok) {
-        this.syncStatus = r.message.length > 0 ? r.message : '已是最新';
+        const from: string = r.source.length > 0 ? ` · 来源 ${PresetPage.maskSourceUrl(r.source)}` : '';
+        this.syncStatus = (r.message.length > 0 ? r.message : '已是最新') + from;
       } else {
         // 失败时页面仍合并着在线缓存（可能来自以前成功的同步），不能说成「离线用内置库」。
         // CatalogSyncResult.message 现在带具体原因（离线/域名/HTTP/校验失败/超时不同），透出给用户。
@@ -2639,7 +2987,7 @@ export struct PresetPage {
   }
 
   /** 保存自定义配置源（空串 = 清空，只用内置源） */
-  private saveSource(): void {
+  private async saveSource(): Promise<void> {
     if (this.syncing) {
       showToast(this.getUIContext(), '正在检查在线配置，请稍候再修改配置源', AppConst.TOAST_DEFAULT_MS);
       return;
@@ -2650,18 +2998,41 @@ export struct PresetPage {
       return;
     }
     if (!CatalogSync.isValidSourceUrl(raw)) {
-      showToast(this.getUIContext(), '配置源需以 http:// 或 https:// 开头', AppConst.TOAST_LONG_MS);
+      showToast(this.getUIContext(),
+        '配置源需为 https:// 公网地址（不支持 http、localhost、内网 IP 或含账号密码）', AppConst.TOAST_LONG_MS);
+      return;
+    }
+    // #133 ①：查询串/片段（常见于 ?token=）会被直接拼上 `/index.json` 而必然失败，
+    // 且 token 易在界面泄露；这里直接拒绝并说明（同步层只接受纯目录地址）。
+    if (raw.indexOf('?') >= 0 || raw.indexOf('#') >= 0) {
+      showToast(this.getUIContext(),
+        '配置源地址不能带 ? 查询参数或 # 片段，只填到 catalog 目录路径即可', AppConst.TOAST_LONG_MS);
       return;
     }
     const normalized: string = CatalogSync.normalizeSourceUrl(raw);
+    // #133 ①：`https:///` 之类的畸形输入能通过 isValidSourceUrl 的宽松正则，但归一化后会被判空
+    // （CatalogSync.normalizeSourceUrl 内部口径，ENG 作用域不改）；此时不能提示「已保存」，否则等于
+    // 无声清空了配置源。
+    if (normalized.length === 0) {
+      showToast(this.getUIContext(), '配置源地址无效，请检查后重试', AppConst.TOAST_LONG_MS);
+      return;
+    }
+    const changed: boolean = normalized !== this.sourceUrl;
     SettingsStore.setCatalogUrl(normalized);
     this.sourceUrl = normalized;
     this.sourceDraft = normalized;
     this.showSourceEditor = false;
+    if (changed) {
+      // #133 ⑨：换源后旧源的在线缓存仍会被合并展示 → 清掉旧缓存，让下一轮同步只反映新源。
+      const cleared: boolean = await this.clearCacheForSourceChange();
+      this.syncStatus = cleared ? '配置源已变更，旧在线缓存已清空；点「检查配置更新」获取新源配置'
+        : '配置源已变更，但旧在线缓存未能完全清空；点「检查配置更新」重试';
+      await this.loadList();
+    }
     showToast(this.getUIContext(), '已保存自定义配置源；点「检查在线配置更新」生效', AppConst.TOAST_LONG_MS);
   }
 
-  private clearSource(): void {
+  private async clearSource(): Promise<void> {
     if (this.syncing) {
       showToast(this.getUIContext(), '正在检查在线配置，请稍候再修改配置源', AppConst.TOAST_DEFAULT_MS);
       return;
@@ -2670,7 +3041,25 @@ export struct PresetPage {
     this.sourceUrl = '';
     this.sourceDraft = '';
     this.showSourceEditor = false;
+    // #133 ⑨：恢复内置源同样清掉旧自定义源的在线缓存，避免旧源内容继续混入列表。
+    const cleared: boolean = await this.clearCacheForSourceChange();
+    if (!cleared) {
+      this.syncStatus = '已恢复内置配置源，但旧在线缓存未能完全清空；点「检查配置更新」重试';
+    } else {
+      this.syncStatus = '已恢复内置配置源，旧在线缓存已清空';
+    }
+    await this.loadList();
     showToast(this.getUIContext(), '已恢复内置配置源', AppConst.TOAST_DEFAULT_MS);
+  }
+
+  /** #133 ⑨：切换/恢复配置源后清空旧源的在线目录缓存（含 sync_meta.json）；失败返回 false 由调用方提示 */
+  private async clearCacheForSourceChange(): Promise<boolean> {
+    try {
+      return await CatalogSync.clearCache(this.filesDir());
+    } catch (e) {
+      AppLog.warn('ui', '切换配置源后清空旧缓存失败', e);
+      return false;
+    }
   }
 
   private static pad2(n: number): string {
@@ -2691,14 +3080,23 @@ export struct PresetPage {
       this.importResult = '请输入要解析的内容';
       return false;
     }
+    if (text.length > MAX_SHARE_TEXT_CHARS) {
+      this.importResult = '内容过大（超过 256K 字符），已拒绝解析';
+      return false;
+    }
     const extracted: ShareExtractResult = ConfigShare.extract(text);
     if (!extracted.ok) {
       this.importResult = `无法识别：${extracted.error}`;
       return false;
     }
+    // #125 A：`.d` 走多行选行（当前设备 family + 屏幕比例），不再只取首行。
+    // #125 B：纯 JSON 无 game 字段时兜底传 ''（未归类），禁止写 'imported' 哨兵污染存档/背景 key。
+    // 选行用「按机型族」的 presetFamily（D4 USB 259 → 3、K3 BLE 6 → 6；未连接时退回实测 type/不筛）。
+    const curDevice: number = this.hubSnap.connected && this.hubSnap.capability.presetFamily > 0
+      ? this.hubSnap.capability.presetFamily : (this.hubSnap.type > 0 ? this.hubSnap.type : 0);
     const result: PresetParseResult = extracted.format === SHARE_FORMAT_JSON
-      ? PresetCodec.parseJsonString('imported', extracted.payload)
-      : PresetCodec.parseFileText(extracted.payload);
+      ? PresetCodec.parseJsonString('', extracted.payload)
+      : PresetCodec.parseFileTextAt(extracted.payload, curDevice, this.currentRatio());
     if (!result.ok) {
       this.importResult = `解析失败：${result.error}`;
       return false;
@@ -2758,6 +3156,10 @@ export struct PresetPage {
       const file: fileIo.File = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
       try {
         const stat: fileIo.Stat = fileIo.statSync(file.fd);
+        if (stat.size > MAX_IMPORT_FILE_BYTES) {
+          showToast(this.getUIContext(), '文件过大（超过 1MB），已拒绝导入', AppConst.TOAST_LONG_MS);
+          return;
+        }
         const buf: ArrayBuffer = new ArrayBuffer(stat.size);
         const n: number = fileIo.readSync(file.fd, buf);
         text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, n));
@@ -2785,13 +3187,26 @@ export struct PresetPage {
       showToast(this.getUIContext(), '当前没有可导出的方案');
       return;
     }
+    await this.exportPresetToFile(this.currentPreset(), this.detailTitle);
+  }
+
+  /** #126：把「我的配置」详情（`savedSharePreset`）导出为 .d 文本文件 */
+  private async exportSavedToFile(): Promise<void> {
+    if (this.savedSharePreset.keys.length === 0) {
+      showToast(this.getUIContext(), '当前没有可导出的方案');
+      return;
+    }
+    await this.exportPresetToFile(this.savedSharePreset, this.savedShareTitle);
+  }
+
+  /** #29/#126 共用：序列化任意 `MappingPreset` 并通过系统文件选择器落盘为 `.d` 文本 */
+  private async exportPresetToFile(preset: MappingPreset, titleForFileName: string): Promise<void> {
     try {
-      const preset: MappingPreset = this.currentPreset();
       const text: string = PresetCodec.serialize(preset);
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
       const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
-      options.newFileNames = [`${PresetPage.safeFileName(this.detailTitle)}.d`];
+      options.newFileNames = [`${PresetPage.safeFileName(titleForFileName)}.d`];
       const uris: Array<string> = await documentPicker.save(options);
       if (uris.length === 0) {
         return;

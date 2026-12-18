@@ -31,7 +31,9 @@ export struct SaveDataPanel {
   @Prop insetRight: number = 0;
   @Prop insetBottom: number = 0;
   onClose: () => void = (): void => {};
-  onSave: (name: string, desc: string) => void = (name: string, desc: string): void => {};
+  /** #123A：返回空串=保存成功；非空=错误原因（面板内 errorText 显示，面板全屏/浮层时 EditorPage 的
+   * 状态行不可见，错误必须能在面板内看到，否则用户会以为按钮无效）。 */
+  onSave: (name: string, desc: string) => string = (name: string, desc: string): string => '';
   onDelete: (name: string) => void = (name: string): void => {};
   onSelect: (name: string) => void = (name: string): void => {};
 
@@ -39,6 +41,8 @@ export struct SaveDataPanel {
   @State fileName: string = '';
   /** 描述（原 EditorPage.saveDialogDesc；初始取 initialDesc） */
   @State fileDesc: string = '';
+  /** #123A：上一次「保存」失败的原因；非空时在面板内显示，改动输入后清空 */
+  @State errorText: string = '';
 
   aboutToAppear(): void {
     this.fileDesc = this.initialDesc;
@@ -57,7 +61,7 @@ export struct SaveDataPanel {
             .draggable(false)
           TextInput({ text: this.fileName, placeholder: this.defaultName })
             .layoutWeight(1)
-            .height(40)
+            .height($r('app.float.touch_min'))
             .fontSize(13)
             .accessibilityText('存档文件名')
             .backgroundColor($r('app.color.editor_input_bg'))
@@ -65,6 +69,7 @@ export struct SaveDataPanel {
             .placeholderColor($r('app.color.editor_placeholder'))
             .onChange((v: string) => {
               this.fileName = v;
+              this.errorText = '';
             })
         }
         .width('100%')
@@ -74,6 +79,14 @@ export struct SaveDataPanel {
             .fontSize(10)
             .fontColor($r('app.color.editor_text_hint'))
             .width('100%')
+        }
+
+        if (this.errorText.length > 0) {
+          Text(this.errorText)
+            .fontSize(11)
+            .fontColor($r('app.color.editor_text_danger'))
+            .width('100%')
+            .maxLines(2)
         }
 
         List({ space: 4 }) {
@@ -157,7 +170,7 @@ export struct SaveDataPanel {
             .fontColor(Color.White)
             .accessibilityText('保存到本地')
             .onClick(() => {
-              this.onSave(this.fileName, this.fileDesc);
+              this.errorText = this.onSave(this.fileName, this.fileDesc);
             })
           Button('返回')
             .width(90)
