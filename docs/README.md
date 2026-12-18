@@ -6,6 +6,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [38-round4-high-fixes.md](38-round4-high-fixes.md) | 第四轮审核高优先项接手：#98 鼠标键分支表、#107 写入目标 token、#124 K3 内置预置适用族 |
 | [37-round10-issue-fixes.md](37-round10-issue-fixes.md) | 第十轮 issue #93–#97 修复记录：协议容量/循环宏/鼠标键宏、生命周期令牌、本地副本按游戏隔离、安全区与编辑器细节 |
 | [36-game-first-preset-ia.md](36-game-first-preset-ia.md) | 游戏优先的两级方案库：一级游戏卡片 → 二级官方预设 / 该游戏的我的配置；官方预设只读与复制闭环；我的配置按游戏归属；对齐背景截图跟游戏走 |
 | [35-unified-device-refactor.md](35-unified-device-refactor.md) | 统一设备模型：BLE / USB 共用一套「当前设备」状态、能力矩阵与写入入口；D4 无回读本地副本闭环 |

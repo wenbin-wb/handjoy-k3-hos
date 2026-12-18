@@ -554,18 +554,17 @@ export class XiaoyaoCodec {
     return v === undefined ? 0 : v;
   }
 
-  /** 是否鼠标键（`k.java#b(int)`；注意 27 也返回 true，但 acd 的按键分支对 27 返回 0） */
+  /** 是否鼠标键（新基准 `n.java:44-53` / `zc.c(int)`：25/26/27/28/29/34..38，#98 已含 28/29） */
   static isMouseKey(internalCode: number): boolean {
     return internalCode === 25 || internalCode === 26 || internalCode === 27 ||
+      internalCode === 28 || internalCode === 29 ||
       internalCode === 34 || internalCode === 35 || internalCode === 36 ||
       internalCode === 37 || internalCode === 38;
   }
 
   /**
-   * 是否走 `acd.java:69` 的**鼠标键分支**：等价于 `acd.b(int) != 0`（25/26/34..38）。
-   * 与 `isMouseKey` 的区别：27 在 `k.b(int)` 里是鼠标键，但 `acd.b(int)` 对 27 返回 0，
-   * 所以 27 实际走**键盘分支**（`acd.java:155-224`，`k.a(27)=3`）。
-   * 校验层用它判定一个控件到底进哪个分支（#51）。
+   * 是否走**鼠标键分支**：新基准 `zc.a()` 的返回值 != 0，即 25/26/27/28/29/34..38（#98）。
+   * 旧 `acd.b(int)` 对 27 返回 0 的旧表已过期（27→3、28→240、29→241）。
    */
   static isMouseBranchKey(internalCode: number): boolean {
     return XiaoyaoCodec.mouseButtonIndex(internalCode) !== 0;
@@ -946,7 +945,9 @@ export class XiaoyaoCodec {
             const idx: number = XiaoyaoCodec.macroSlot(k, macroMap);
             if (idx >= 0) {
               w.u8(K.KMC_RIGHT_WIN);
-              w.u8(XiaoyaoCodec.macroMouseDeviceCode(k.keyCode));
+              // 25/26/28/29/34..38 用专用码；27 的 a2 走普通鼠标表 = 3（zc.a 的默认分支）。
+              const special: number = XiaoyaoCodec.macroMouseDeviceCode(k.keyCode);
+              w.u8(special !== 0 ? special : b);
               w.u8(idx);
             }
           }
@@ -1162,11 +1163,14 @@ export class XiaoyaoCodec {
     }
   }
 
-  /** `acd.java:27-49` 的私有 `b(int)`：鼠标键 → 1/2/4..8，其余 0（注意 27 不在表内） */
+  /** 新基准 `zc.c(int)` / `yv.d(int)`：鼠标键 → 1/2/3/240/241/4..8，其余 0（#98） */
   private static mouseButtonIndex(internalCode: number): number {
     switch (internalCode) {
       case 25: return 1;
       case 26: return 2;
+      case 27: return 3;
+      case 28: return 240;
+      case 29: return 241;
       case 34: return 4;
       case 35: return 5;
       case 36: return 6;
@@ -1181,6 +1185,9 @@ export class XiaoyaoCodec {
     switch (b) {
       case 1: return 25;
       case 2: return 26;
+      case 3: return 27;
+      case 240: return 28;
+      case 241: return 29;
       case 4: return 34;
       case 5: return 35;
       case 6: return 36;

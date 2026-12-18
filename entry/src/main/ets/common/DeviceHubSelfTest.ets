@@ -99,11 +99,14 @@ export function runDeviceHubSelfTest(): Array<DeviceHubTestItem> {
   k3active.modelLabel = 'K3';
   k3active.capability = k3cap;
   equal(items, '兼容: 映射 deviceType 259 → 族 3', '3', `${DeviceCompat.mappingFamily(259)}`);
-  equal(items, '兼容: 非 D4 的 K3 存档 device6 不映射成 3', '6', `${DeviceCompat.mappingFamily(6)}`);
-  equal(items, '兼容: D4 适用 device3 族配置 / 不适用 K3(6) 存档', 'true/false',
+  equal(items, '兼容 #124: K3 device6 与内置 device3 同族（catalog/README.md：两行 JSON 逐字节相同）', '3',
+    `${DeviceCompat.mappingFamily(6)}`);
+  equal(items, '兼容 #124: D4 适用 device3 族配置 / device6(K3) 存档也适用', 'true/true',
     `${DeviceCompat.isMappingApplicable(3, d4active)}/${DeviceCompat.isMappingApplicable(6, d4active)}`);
-  equal(items, '兼容: K3 适用 device6 存档 / 不适用 device3 推荐', 'true/false',
+  equal(items, '兼容 #124: K3 适用 device6 存档 / device3 内置官方预置也适用', 'true/true',
     `${DeviceCompat.isMappingApplicable(6, k3active)}/${DeviceCompat.isMappingApplicable(3, k3active)}`);
+  equal(items, '兼容 #124: K3 对非 3 族（如 device4）仍不适用', 'false',
+    `${DeviceCompat.isMappingApplicable(4, k3active)}`);
 
   // 5) 本地副本名合法（EditStore 拒绝半角冒号，时间必须用 - 分隔）
   equal(items, '副本名: D4 · 当前配置 · 12-18 13-02 合法', '',

@@ -2496,6 +2496,8 @@ export struct PresetPage {
         '发送成功后会自动在「我的配置」保存一份本地副本，方便下次微调。' + ratioNote + mismatchNote + '\n是否继续？'
       : `将把「${label}」（${mapping.controls.length} 个按键）写入键盘` +
         `${PresetPage.APPLY_SPACE_LABEL}，覆盖当前映射。` + ratioNote + mismatchNote + '是否继续？';
+    // #107：固化确认框目标；确认后若设备切换/掉线，writeMapping 会中止而不是写到另一台设备。
+    const targetToken: string = this.hub.currentTargetToken();
     try {
       this.getUIContext().showAlertDialog({
         title: usb ? '发送到 USB 幽眼' : '写入键盘',
@@ -2504,7 +2506,7 @@ export struct PresetPage {
           value: usb ? '覆盖并发送' : '覆盖并写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
-            this.doApply(mapping, label);
+            this.doApply(mapping, label, targetToken);
           }
         },
         secondaryButton: {
@@ -2518,7 +2520,7 @@ export struct PresetPage {
     }
   }
 
-  private async doApply(mapping: EditMapping, label: string): Promise<void> {
+  private async doApply(mapping: EditMapping, label: string, expectedTarget: string = ''): Promise<void> {
     if (this.applying) {
       return;
     }
@@ -2540,6 +2542,7 @@ export struct PresetPage {
       const opts: DeviceWriteOptions = new DeviceWriteOptions();
       opts.slot = XyConst.SLOT_A;
       opts.screenMin = this.screenMin();
+      opts.targetToken = expectedTarget;
       const result: DeviceWriteResult = await this.hub.writeMapping(mapping, opts);
       if (!result.ok) {
         if (result.message.length > 0) {
