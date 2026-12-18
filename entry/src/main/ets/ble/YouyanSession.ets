@@ -288,6 +288,10 @@ export class YouyanSession {
   }
 
   private onLost(code: number): void {
+    // #94：异常断线与 disconnect() 同口径：作废在途会话序 + 清 flash 分块等待标记
+    // （否则重连前若旧 flash 读的续体回来，会被 flashPending 挡住下一轮读取）。
+    this.sessionSeq += 1;
+    this.flashPending = false;
     this.usb.close();
     this.state.connected = false;
     this.state.connecting = false;

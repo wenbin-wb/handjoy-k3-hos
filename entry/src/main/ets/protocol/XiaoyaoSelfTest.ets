@@ -18,7 +18,7 @@
  */
 import { K } from './HjKeyEvent';
 import { XyConfig, XyDeviceProfile, XyDirection, XyKey, XyMotion, XyMouse, XyPoint } from './XiaoyaoModel';
-import { XiaoyaoCodec, XyOp } from './XiaoyaoCodec';
+import { XiaoyaoCodec, XyEncodeLimits, XyOp } from './XiaoyaoCodec';
 
 /** 单条自检结果（契约类型） */
 export class XyTestItem {
@@ -683,6 +683,105 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   checkNum(items, '#37 设备 usage 9 反解优先键盘 F（110，不落到手柄 START 14）',
     K.KMC_F, fBack.keys.length > 0 ? fBack.keys[0].keyCode : -1);
 
+  // ══════════════ #96 USB 500B / 10 槽 / 鼠标键 type23（1.30.3.3326 z1/yv/zn/zc）══════════════
+  // USB 上限：10 个同型 type23 应拿到槽位 0..9（旧 5 槽上限会在 5 之后全写 5）。
+  const lim10: XyEncodeLimits = new XyEncodeLimits();
+  lim10.packetCap = 500;
+  lim10.macroSlotLimit = 10;
+  const tenCfg: XyConfig = baseCfg();
+  for (let i = 0; i < 10; i++) {
+    const tk: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 110, 1000, 2000);
+    tk.macroId = 100 + i;
+    tk.macroValid = true;
+    tenCfg.keys.push(tk);
+  }
+  const tenDec: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(tenCfg, SCREEN_MIN, lim10));
+  let tenSlots: string = '';
+  for (let i = 0; i < tenDec.keys.length; i++) {
+    tenSlots += (i > 0 ? ',' : '') + `${tenDec.keys[i].macroIndex}`;
+  }
+  check(items, '#96 USB 10 槽：10 个有效 type23 的槽位为 0..9（yn.java:21 g()=10）',
+    '0,1,2,3,4,5,6,7,8,9', tenSlots);
+
+  // USB 500B：70 个普通键 = 6*70=420B 指令流 + 41 固定前缀 = 461B；默认 300 会抛，500 可编码。
+  const wide: XyConfig = baseCfg();
+  for (let i = 0; i < 70; i++) {
+    wide.keys.push(mkKey(XyOp.TYPE_NORMAL, 110, 1000, 2000));
+  }
+  let wideDefaultThrew: boolean = false;
+  try {
+    XiaoyaoCodec.encode(wide, SCREEN_MIN);
+  } catch (e) {
+    wideDefaultThrew = true;
+  }
+  check(items, '#96 500B 上限：70 键 461B 在默认 300B 缓冲会抛（旧上限误拦 USB 大包）',
+    'true', `${wideDefaultThrew}`);
+  const lim500: XyEncodeLimits = new XyEncodeLimits();
+  lim500.packetCap = 500;
+  lim500.macroSlotLimit = 10;
+  const wideBytes: Uint8Array = XiaoyaoCodec.encode(wide, SCREEN_MIN, lim500);
+  check(items, '#96 500B 上限：70 键 461B 用 USB packetCap=500 可编码',
+    '461/false', `${wideBytes.length}/${XiaoyaoCodec.lastEncodeTruncated}`);
+
+  // USB 鼠标键 type23（zc.java:197-208）：仅 USB 且固件 ≥8.11 写 [136][a2][slot]，
+  // a2 是专用设备码（25→242），不是普通鼠标分支的 1。
+  const usb11: XyConfig = baseCfg();
+  usb11.device.deviceType = 259;
+  usb11.device.versionMajor = 8;
+  usb11.device.versionMinor = 11;
+  usb11.device.versionGit = 0;
+  usb11.device.strategyCode = 3;
+  const umk: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 25, 1000, 2000);
+  umk.macroId = 7;
+  umk.macroValid = true;
+  usb11.keys = [umk];
+  check(items, '#96 USB 8.11 鼠标键 type23：写 [88][F2][00]，不是普通鼠标键码 1',
+    '88 F2 00 F0 00', hex(sub(XiaoyaoCodec.encode(usb11, SCREEN_MIN), XiaoyaoCodec.FIXED_LEN)));
+  usb11.device.versionMinor = 9;
+  usb11.device.versionGit = 256;
+  check(items, '#96 USB 8.9.256 鼠标键 type23：版本不足不写任何字节（原版 zc.java 条件）',
+    'F0 00', hex(sub(XiaoyaoCodec.encode(usb11, SCREEN_MIN), XiaoyaoCodec.FIXED_LEN)));
+  check(items, '#96 鼠标键 type23 专用设备码表（zc.java:584-606）',
+    '242,243,240,241,245,246,247,248,249', [
+      XiaoyaoCodec.macroMouseDeviceCode(25), XiaoyaoCodec.macroMouseDeviceCode(26),
+      XiaoyaoCodec.macroMouseDeviceCode(28), XiaoyaoCodec.macroMouseDeviceCode(29),
+      XiaoyaoCodec.macroMouseDeviceCode(34), XiaoyaoCodec.macroMouseDeviceCode(35),
+      XiaoyaoCodec.macroMouseDeviceCode(36), XiaoyaoCodec.macroMouseDeviceCode(37),
+      XiaoyaoCodec.macroMouseDeviceCode(38)
+    ].join(','));
+  // 28/29：旧 isMouseBranchKey 把它们判成键盘分支（keyToDevice=0 → 写 88 00 00），新基准 → 240/241。
+  usb11.device.versionMinor = 11;
+  usb11.device.versionGit = 0;
+  const umk28: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 28, 1000, 2000);
+  umk28.macroId = 7;
+  umk28.macroValid = true;
+  usb11.keys = [umk28];
+  check(items, '#96 鼠标键 type23 keyCode=28 → 专用码 240（不是键盘分支的 0）',
+    '88 F0 00 F0 00', hex(sub(XiaoyaoCodec.encode(usb11, SCREEN_MIN), XiaoyaoCodec.FIXED_LEN)));
+  const umk29: XyKey = mkKey(XyOp.TYPE_MACRO_UTMAN, 29, 1000, 2000);
+  umk29.macroId = 7;
+  umk29.macroValid = true;
+  usb11.keys = [umk29];
+  check(items, '#96 鼠标键 type23 keyCode=29 → 专用码 241',
+    '88 F1 00 F0 00', hex(sub(XiaoyaoCodec.encode(usb11, SCREEN_MIN), XiaoyaoCodec.FIXED_LEN)));
+  // B1 回归：鼠标键 type23 的 242–249 必须能反解回原键码，decode→encode 逐字节一致。
+  usb11.keys = [umk];
+  const umEncoded: Uint8Array = XiaoyaoCodec.encode(usb11, SCREEN_MIN);
+  const umDecoded: XyConfig = XiaoyaoCodec.decode(umEncoded);
+  check(items, '#96 鼠标键 type23 decode 回读原键码 25（不是 0）', '25/23/0',
+    `${umDecoded.keys.length > 0 ? umDecoded.keys[0].keyCode : -1}/` +
+      `${umDecoded.keys.length > 0 ? umDecoded.keys[0].type : -1}/` +
+      `${umDecoded.keys.length > 0 ? umDecoded.keys[0].macroIndex : -1}`);
+  umDecoded.device = usb11.device;
+  check(items, '#96 鼠标键 type23 decode→encode 逐字节一致（含专用设备码反解）',
+    hex(umEncoded), hex(XiaoyaoCodec.encode(umDecoded, SCREEN_MIN)));
+  check(items, '#96 专用设备码 242–249 反查表', '25,26,28,29,34,35,36,37,38', [
+    XiaoyaoCodec.macroMouseKeyFromDeviceCode(242), XiaoyaoCodec.macroMouseKeyFromDeviceCode(243),
+    XiaoyaoCodec.macroMouseKeyFromDeviceCode(240), XiaoyaoCodec.macroMouseKeyFromDeviceCode(241),
+    XiaoyaoCodec.macroMouseKeyFromDeviceCode(245), XiaoyaoCodec.macroMouseKeyFromDeviceCode(246),
+    XiaoyaoCodec.macroMouseKeyFromDeviceCode(247), XiaoyaoCodec.macroMouseKeyFromDeviceCode(248),
+    XiaoyaoCodec.macroMouseKeyFromDeviceCode(249)
+  ].join(','));
+
   return items;
 }
-

@@ -85,6 +85,8 @@ export struct InputPage {
 
   private hub: DeviceHub = DeviceHub.get();
   private listener: DeviceListener = new DeviceListener();
+  /** #94：配置模式持有令牌（与 Editor 的令牌一起引用计数） */
+  private configModeOwner: string = '';
   private pending: Array<InputRow> = [];
   private flushTimer: number = -1;
   private pressedCodes: Set<number> = new Set<number>();
@@ -148,6 +150,7 @@ export struct InputPage {
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.hub.init();
+    this.configModeOwner = this.hub.newConfigModeOwner('input');
     this.hubSnap = this.hub.snapshot();
     this.snap = this.hubSnap.ble;
     this.youyan = this.hubSnap.usb;
@@ -173,7 +176,7 @@ export struct InputPage {
     // 设备测试要切配置模式：BLE → connectType=1；USB → ReportMode(1)。
     // #74：先注册监听再 await 返回值，避免等待回调期间漏收事件；失败给出可见提示而不打成功日志。
     if (this.hubSnap.connected) {
-      const ok: boolean = await this.hub.enterConfigMode();
+      const ok: boolean = await this.hub.acquireConfigMode(this.configModeOwner);
       if (ok) {
         AppLog.info('xy', '进入设备测试：当前设备切换为配置模式（临时，不覆盖偏好）');
       } else {
@@ -190,13 +193,18 @@ export struct InputPage {
       clearTimeout(this.flushTimer);
       this.flushTimer = -1;
     }
-    // #14：清除配置模式标记并恢复 HID / ReportMode(0)（HjDevTestActivity.onStop）
+    // #14/#94：释放本页的配置模式令牌（引用计数归零才恢复 HID / ReportMode(0)）。
+    // EditorPage 在栈里仍持有令牌时，这里不会下发 HID(0) 把编辑器里的外设切回普通模式。
     const wasConnected: boolean = this.hubSnap.connected;
     // #44：临时恢复，persist=false，不覆盖用户持久化偏好
-    const ok: boolean = await this.hub.leaveConfigMode();
+    const ok: boolean = await this.hub.releaseConfigMode(this.configModeOwner);
     if (wasConnected) {
       if (ok) {
-        AppLog.info('xy', '退出设备测试：设备恢复普通模式（临时，不覆盖偏好）');
+        if (this.hub.configModeStillRequired()) {
+          AppLog.info('xy', '退出设备测试：上层页面仍持有配置模式令牌，保持配置模式（不下发 HID）');
+        } else {
+          AppLog.info('xy', '退出设备测试：设备恢复普通模式（临时，不覆盖偏好）');
+        }
       } else {
         AppLog.warn('xy', '退出设备测试：设备恢复普通模式失败');
         try {
@@ -490,12 +498,14 @@ export struct InputPage {
     .title($r('app.string.nav_input'))
     .backgroundColor($r('app.color.bg_page'))
     .onShown(() => {
+      // #94（复核 P4）：首页轮询在子页面暂停 → 每次显示补一次 USB 配件检测
+      this.hub.refreshUsbAccessory();
       this.hubSnap = this.hub.snapshot();
       this.snap = this.hubSnap.ble;
       this.youyan = this.hubSnap.usb;
       this.applyDeveloperMode(this.snap);
-      // #14：每次显示都置配置模式标记（返回本页/回前台时由 HjSession 按标记恢复 CONFIG）
-      this.hub.setConfigModeRequired(true);
+      // #14/#94：每次显示幂等 acquire 令牌（返回本页/回前台时由 HjSession 按标记恢复 CONFIG）
+      this.hub.acquireConfigMode(this.configModeOwner);
     })
   }
 

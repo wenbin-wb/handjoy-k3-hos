@@ -29,6 +29,7 @@ export struct HelpPage {
           .padding({ left: 2, right: 2, bottom: 2 })
         this.switchCard()
         this.k3PairCard()
+        this.usbCard()
         this.playCard()
         this.interopCard()
         this.shortcutCard()
@@ -92,10 +93,38 @@ export struct HelpPage {
   }
 
   @Builder
-  playCard(): void {
-    SectionCard({ title: '3. 配置写入后怎么用' }) {
+  usbCard(): void {
+    SectionCard({ title: '3. USB 幽眼（D4 / K5 / K6）' }) {
       Column({ space: 10 }) {
-        Text('在「预设」里选好方案后点「写入键盘」，或在编辑器里点「保存 / 更多 → 保存到键盘」。写完后切回桌面，打开游戏。')
+        Text('用数据线把幽眼接到手机（或 OTG 线）；首次连接会弹系统 USB 授权框，请选择「允许」。' +
+          '连接成功后首页会把它显示为「当前设备」，不需要蓝牙。')
+          .fontSize($r('app.float.font_body'))
+          .fontColor($r('app.color.text_primary'))
+          .lineHeight(22)
+          .width('100%')
+        Text('USB 幽眼没有回读（无 ACK）：发送成功只代表已发送，请到游戏里验证。' +
+          '每次写入成功都会自动保存一份本地副本；回到首页点「微调当前键位」可以接着改，' +
+          '这份副本也会出现在「选择方案 → 对应游戏 → 我的配置」里。')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_secondary'))
+          .lineHeight(19)
+          .width('100%')
+        Text('K5 / K6 / New K5 的 USB 映射新编码（240 / 241）尚未移植，目前会提示不能写入映射。')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .lineHeight(19)
+          .width('100%')
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  playCard(): void {
+    SectionCard({ title: '4. 配置写入后怎么用' }) {
+      Column({ space: 10 }) {
+        Text('在「选择方案」里先选游戏、再点方案详情的「写入键盘（推荐）」（USB 幽眼为「发送到 USB 幽眼」），' +
+          '或在编辑器里点「保存 / 更多 → 保存到键盘」。写完后切回桌面，打开游戏。')
           .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_primary'))
           .width('100%')
@@ -120,7 +149,8 @@ export struct HelpPage {
   interopCard(): void {
     SectionCard({ title: '配置分享与互通' }) {
       Column({ space: 10 }) {
-        Text('在「预设」选中方案后点「分享」，可以通过系统分享发给好友，或导出 .d 文件。对方在「预设 → 导入 / 接收配置」里粘贴文本或选择文件即可识别。')
+        Text('在「选择方案」进入某个游戏后选中方案并点「分享」，可以通过系统分享发给好友，或导出 .d 文件。' +
+          '对方在首页「选择方案 → 导入 / 接收配置」里粘贴文本或选择文件即可识别。')
           .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_primary'))
           .lineHeight(22)
@@ -142,7 +172,7 @@ export struct HelpPage {
 
   @Builder
   shortcutCard(): void {
-    SectionCard({ title: '4. 游戏内快捷键' }) {
+    SectionCard({ title: '5. 游戏内快捷键' }) {
       Column({ space: 12 }) {
         this.shortcutRow('Win + Alt + 1', '配置 1（常用 / 自动）')
         this.shortcutRow('Win + Alt + 2', '配置 2（备用 / 手动）')
@@ -180,7 +210,7 @@ export struct HelpPage {
 
   @Builder
   troubleshootCard(): void {
-    SectionCard({ title: '5. 连不上或按键没反应' }) {
+    SectionCard({ title: '6. 连不上或按键没反应' }) {
       Column({ space: 12 }) {
         this.stepRow('1', '检查 K3 物理开关是否在安卓 / 通用端。')
         this.stepRow('2', '打开「按键测试」，按一下键盘或动一下鼠标，确认硬件有反应。')

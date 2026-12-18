@@ -24,6 +24,9 @@ import { CfgItem } from '../editor/EditorConfigTable';
 import { editorKeyImage, editorKeyName } from './EditorKeyNode';
 import { SegBtn, DirKeyCell } from './EditorWidgets';
 
+/** #95：右侧属性面板（靠右停靠）左侧固定内边距；左侧挖孔不在面板范围内，不再扣 insetLeft */
+export const EDITOR_CONFIG_PANEL_LEFT_PAD: number = 12;
+
 /** 面板徽标（方向盘/摇杆/视角）的图标类别；EditorPage 按当前选中控件判定后传入 */
 export class EditorBadgeIcon {
   /** 方向盘（icon_shangxiazuoyou_gao） */
@@ -728,7 +731,9 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
     .borderRadius({ topLeft: 20, bottomLeft: 20, topRight: 0, bottomRight: 0 })
     .clip(true)
     .padding({
-      left: params.insetLeft + 5,
+      // #95：面板靠右停靠（width 76%、Alignment.End），左侧 24% 不在面板内，
+      // 不应再扣 insetLeft（左挖孔）的宽度；左侧固定用常量，仅右/顶/底避让。
+      left: EDITOR_CONFIG_PANEL_LEFT_PAD,
       top: params.insetTop + 5,
       right: params.insetRight + 5,
       bottom: params.insetBottom + 5

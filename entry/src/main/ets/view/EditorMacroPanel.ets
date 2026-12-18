@@ -38,6 +38,11 @@ export class EditorMacroPanelCallbacks {
   onUnbind: (uid: string) => void = (uid: string): void => {};
 }
 
+/**
+ * 必须是 @Component + @Prop：宏库/绑定/选中态由父页每次 build 现算快照传入，
+ * @Builder 参数按值传递嵌套字段变化不会刷新（与 Widgets.ets 的 SegBtn 同因）；
+ * lint 的 @performance/avoid-overusing-custom-component-check 提示在本场景需保留此组件。
+ */
 @Component
 export struct EditorMacroPanel {
   /** 宏库快照（父页每次 build 传入深拷贝） */
@@ -61,6 +66,10 @@ export struct EditorMacroPanel {
   @Prop insetBottom: number = 0;
   /** 专业模式：技术词（0x2100 / acv / aby / 按下帧）只在专业模式显示 */
   @Prop developerMode: boolean = false;
+  /** #96：按设备能力传入的宏上限（BLE 250B/5 槽/300B 缓冲，USB 500B/10 槽/500B 缓冲） */
+  @Prop macroByteLimit: number = 250;
+  @Prop macroBufferCap: number = 300;
+  @Prop macroSlotLimit: number = 5;
   callbacks: EditorMacroPanelCallbacks = new EditorMacroPanelCallbacks();
 
   private selMacro(): MacroDef | null {
@@ -84,7 +93,7 @@ export struct EditorMacroPanel {
   }
 
   private errsOf(m: MacroDef): Array<string> {
-    return MacroCodec.validate(m);
+    return MacroCodec.validate(m, this.macroByteLimit, this.macroBufferCap);
   }
 
   private actionTypeName(t: number): string {
@@ -101,7 +110,7 @@ export struct EditorMacroPanel {
     if (m.actions.length === 0) {
       return '无动作·不下发';
     }
-    return MacroCodec.validate(m).length === 0 ? '可下发' : '有错误';
+    return MacroCodec.validate(m, this.macroByteLimit, this.macroBufferCap).length === 0 ? '可下发' : '有错误';
   }
 
   /** 小标题 */
@@ -272,8 +281,8 @@ export struct EditorMacroPanel {
           .width('100%')
 
           Text(this.developerMode
-            ? '按键宏最多支持 5 个（acv.java:262）；只有绑定到按键且动作数 > 0 的宏才会下发。'
-            : '按键宏最多支持 5 个；只有绑定到按键且添加了动作的宏才会写入键盘。')
+            ? `按键宏最多支持 ${this.macroSlotLimit} 个（acv.java:262 / zn.java:21）；只有绑定到按键且动作数 > 0 的宏才会下发。`
+            : `按键宏最多支持 ${this.macroSlotLimit} 个；只有绑定到按键且添加了动作的宏才会写入键盘。`)
             .fontSize(10)
             .fontColor($r('app.color.editor_text_hint'))
             .width('100%')
@@ -430,8 +439,8 @@ export struct EditorMacroPanel {
                     }
                   })
                   Text(this.developerMode
-                    ? '仅存本地元数据；aby 编码不读 runMode，不进 0x2100'
-                    : '仅在手机上保存，不作为宏动作写入键盘')
+                    ? '循环执行 → yx.java:45-51 追加第二遍 + [34][d]（0x22）；单次只写一遍'
+                    : '单次执行只执行一遍；循环执行会反复执行这些动作')
                     .fontSize(10)
                     .fontColor($r('app.color.editor_text_hint'))
                     .layoutWeight(1)
@@ -539,14 +548,14 @@ export struct EditorMacroPanel {
                     '· 与上一动作时间间隔(毫秒)=动作前延时（MacroClickView/MacroSlideView「与上一动作时间间隔」）。\n' +
                     '· 时间写入按 15ms 一档量化：ms/15 向 0 截断（<15ms 写 0，≥3840ms 会回绕并被校验拦下）。\n' +
                     '· 坐标是 5760×3240 设计坐标（aby 原样用 getOriginStartX/Y，不按屏幕换算）。\n' +
-                    '· 最多 5 个宏槽（acv.java:262）；同一宏被两个按键引用会占两个槽、按键指向最后一个槽（原版行为）。\n' +
+                    `· 最多 ${this.macroSlotLimit} 个宏槽（acv.java:262 / zn.java:21）；同一宏被两个按键引用会占两个槽、按键指向最后一个槽（原版行为）。\n` +
                     '· iOS「终止键」：Android KeyBean.MacroAttribute.stopKeyCode 只有字段、全仓无读取/编码路径，' +
                     '本版不实现、不入字节。'
                   : '· 点击：按下后多久抬起（默认 15 毫秒）。\n' +
                     '· 滑动：按下 → 移动 → 抬起，可分别设置停顿与时长。\n' +
                     '· 与上一动作时间间隔：执行这个动作前先等待多久。\n' +
                     '· 时间按 15 毫秒一档；坐标用 5760×3240 设计坐标。\n' +
-                    '· 最多 5 个按键宏；同一宏被两个按键引用会各占一个位置。')
+                    `· 最多 ${this.macroSlotLimit} 个按键宏；同一宏被两个按键引用会各占一个位置。`)
                   .fontSize(10)
                   .fontColor($r('app.color.editor_text_hint'))
                   .width('100%')

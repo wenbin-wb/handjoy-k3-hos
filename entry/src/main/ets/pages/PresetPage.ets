@@ -5,6 +5,7 @@
  */
 import { common } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { systemShare } from '@kit.ShareKit';
 import { AppConst, RouteName } from '../common/AppConst';
@@ -35,9 +36,8 @@ import { MacroStore } from '../protocol/MacroStore';
 import { ConfigShare, ShareExtractResult, SHARE_FORMAT_JSON } from '../mapping/ConfigShare';
 import { UiButton } from '../view/DesignComponents';
 import { ConfigShareSheet } from '../view/ConfigShareSheet';
+import { SafeAreaWatcher, SafeInsets } from '../view/SafeArea';
 
-/** AppStorage 键：须与 Index/SettingsPage 的同名键一致（@StorageLink 处保留字面量） */
-const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
 /** 一级/二级 IA：未归类我的配置的伪 gameId（不作为持久化游戏 id） */
 const UNGROUPED_GAME_ID: string = '__ungrouped__';
 const UNGROUPED_GAME_NAME: string = '未归类我的配置';
@@ -121,6 +121,11 @@ export struct PresetPage {
   private pathStack: NavPathStack | undefined = undefined;
   private hub: DeviceHub = DeviceHub.get();
   private listener: DeviceListener = new DeviceListener();
+  /** #95：底部弹层不在 PageContainer 里 → 自己监听窗口避让区（左右挖孔 + 底部导航条） */
+  @State sheetInsetLeft: number = 0;
+  @State sheetInsetRight: number = 0;
+  @State sheetInsetBottom: number = 0;
+  private sheetSafeWatcher: SafeAreaWatcher = new SafeAreaWatcher();
   /** selectMeta 的请求序号：快速连点预置时只接受最新选择的结果（防高亮/详情错配） */
   private selectSeq: number = 0;
   /** 正在进行的在线检查的取消令牌（用户点「取消检查」或页面销毁时 cancel()） */
@@ -147,11 +152,22 @@ export struct PresetPage {
     this.sourceDraft = this.sourceUrl;
     const syncedAt: string = SettingsStore.getCatalogSyncedAt();
     this.lastSyncText = syncedAt.length > 0 ? `上次同步：${syncedAt}` : '';
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.sheetSafeWatcher.start(ctx, (insets: SafeInsets): void => {
+        this.sheetInsetLeft = insets.left;
+        this.sheetInsetRight = insets.right;
+        this.sheetInsetBottom = insets.bottom;
+      }, (px: number): number => this.getUIContext().px2vp(px));
+    } catch (e) {
+      AppLog.warn('ui', '底部弹层安全区初始化失败（保持原边距）', e);
+    }
     this.loadSaved();
     this.loadList();
   }
 
   aboutToDisappear(): void {
+    this.sheetSafeWatcher.stop();
     this.hub.removeListener(this.listener);
     // 页面销毁：取消在途的在线检查，避免 await 回来后继续改已销毁页面的状态、白等网络
     if (this.syncCancel !== null) {
@@ -211,6 +227,11 @@ export struct PresetPage {
         hasSelected = true;
         break;
       }
+    }
+    // #93：一级游戏主页 / 二级列表（详情未打开）不需要预选任何方案。
+    // 旧平铺页的「自动选中第一项」会触发无意义解析，并在加载完把 loading 又置回 true。
+    if (!this.detailSheetVisible) {
+      return;
     }
     if (!hasSelected && prevKey.length > 0) {
       const sep: number = prevKey.indexOf(':');
@@ -812,6 +833,8 @@ export struct PresetPage {
     })
     .onShown(() => {
       // 从编辑器保存/删除本地配置后返回本页：刷新「我的配置」与连接态
+      // #94（复核 P4）：首页轮询在子页面暂停 → 每次显示补一次 USB 配件检测
+      this.hub.refreshUsbAccessory();
       this.hubSnap = this.hub.snapshot();
       this.connected = this.hubSnap.connected;
       this.developerMode = this.hubSnap.developerMode;
@@ -1587,7 +1610,11 @@ export struct PresetPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: 720, maxHeight: '90%' })
-      .padding({ left: 16, right: 16, bottom: 16 })
+      .padding({
+        left: 16 + this.sheetInsetLeft,
+        right: 16 + this.sheetInsetRight,
+        bottom: 16 + this.sheetInsetBottom
+      })
       .backgroundColor($r('app.color.bg_page'))
       .borderRadius({ topLeft: 20, topRight: 20 })
       .onClick(() => {
@@ -1801,6 +1828,11 @@ export struct PresetPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: 720, maxHeight: '90%' })
+      .padding({
+        left: this.sheetInsetLeft,
+        right: this.sheetInsetRight,
+        bottom: this.sheetInsetBottom
+      })
       .backgroundColor($r('app.color.bg_page'))
       .borderRadius({ topLeft: 20, topRight: 20 })
       .onClick(() => {
@@ -2058,6 +2090,11 @@ export struct PresetPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: 720, maxHeight: '90%' })
+      .padding({
+        left: this.sheetInsetLeft,
+        right: this.sheetInsetRight,
+        bottom: this.sheetInsetBottom
+      })
       .backgroundColor($r('app.color.bg_page'))
       .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 })
       .onClick(() => {
@@ -2209,7 +2246,11 @@ export struct PresetPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: 720, maxHeight: '88%' })
-      .padding({ left: 16, right: 16, bottom: 16 })
+      .padding({
+        left: 16 + this.sheetInsetLeft,
+        right: 16 + this.sheetInsetRight,
+        bottom: 16 + this.sheetInsetBottom
+      })
       .backgroundColor($r('app.color.bg_card'))
       .borderRadius({ topLeft: 20, topRight: 20, bottomLeft: 0, bottomRight: 0 })
       .onClick(() => {
@@ -2495,7 +2536,7 @@ export struct PresetPage {
         return;
       }
       // 与 EditorPage.doWrite 同口径：写前把宏库顺序整理成槽位顺序（不改任何字节）
-      MacroStore.normalizeLibraryOrder(mapping);
+      MacroStore.normalizeLibraryOrder(mapping, this.hubSnap.capability.macroSlotLimit);
       const opts: DeviceWriteOptions = new DeviceWriteOptions();
       opts.slot = XyConst.SLOT_A;
       opts.screenMin = this.screenMin();
@@ -2508,8 +2549,10 @@ export struct PresetPage {
       }
       showToast(this.getUIContext(), result.message, AppConst.TOAST_LONG_MS);
       this.rememberApplied(label);
-      // USB D4 写成功会生成/更新本地副本 → 刷新「我的配置」
+      // USB D4 写成功会生成/更新本地副本 → 刷新「我的配置」。
+      // #93：二级页渲染的是 gameSaved / ungroupedCount（applyFilter 派生），只 loadSaved 不刷新。
       this.loadSaved();
+      this.applyFilter();
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       AppLog.warn('xy', `预置页写入异常：code=${err.code} message=${err.message}`, e);
@@ -2524,12 +2567,8 @@ export struct PresetPage {
    * `PersistentStorage.persistProp('last_applied_preset', '')` 会接住），SettingsStore 供重启兜底。
    */
   private rememberApplied(label: string): void {
-    try {
-      SettingsStore.setLastAppliedPresetName(label);
-      AppStorage.setOrCreate<string>(LAST_APPLIED_PRESET_KEY, label);
-    } catch (e) {
-      AppLog.warn('ui', '记录上次应用预置失败', e);
-    }
+    // #94：按设备维度（BLE deviceId / USB type_serial）记录，避免 K3 与 D4 互相串显。
+    this.hub.rememberAppliedPlan(label);
   }
 
   // ------------------------------------------------------------ #84 在线目录
@@ -2710,7 +2749,18 @@ export struct PresetPage {
       if (uris.length === 0) {
         return;
       }
-      const text: string = fileIo.readTextSync(uris[0]);
+      // #93：DocumentViewPicker 返回的可能是 content/file URI，部分系统版本 readTextSync(uri) 会
+      // 报 13900002 / 路径错误；与 exportToFile / 截图导入一致，统一 openSync + fd 读取。
+      let text: string = '';
+      const file: fileIo.File = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
+      try {
+        const stat: fileIo.Stat = fileIo.statSync(file.fd);
+        const buf: ArrayBuffer = new ArrayBuffer(stat.size);
+        const n: number = fileIo.readSync(file.fd, buf);
+        text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, n));
+      } finally {
+        fileIo.closeSync(file);
+      }
       this.importText = text;
       const ok: boolean = this.doImport();
       if (ok) {

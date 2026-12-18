@@ -432,7 +432,7 @@ export class EditCodec {
    *       `acd.java:73-154` 鼠标分支各 type、`acd.java:155-224` 键盘分支各 type、
    *       `k.java#a(int)`（未收录返回 SparseIntArray 默认 0）。
    */
-  static validate(m: EditMapping): Array<string> {
+  static validate(m: EditMapping, allowMacroOnMouseKey: boolean = false): Array<string> {
     const issues: Array<string> = [];
     const w: number = XY_WIDTH_PRECISION;
     const h: number = XY_HEIGHT_PRECISION;
@@ -517,10 +517,17 @@ export class EditCodec {
       //    会把设备 usage 0 写进包（例如手柄 L3=10：`type1+key10` → `80 00 C0 08 E8 03`）。
       // 不满足时编码器会在「记录数 +1」后静默不写字节（或写 usage 0），故必须阻塞。
       if (EditConst.SERIALIZED_TYPES.indexOf(c.type) >= 0) {
-        if (XiaoyaoCodec.isMouseBranchKey(c.keyRaw)) {
+        // #96：type23 的 28/29 在 zc.a(type23) 映射为 240/241 → 走鼠标键分支（旧 isMouseBranchKey 不含）。
+        const macroMouseBranch: boolean = c.type === XyOp.TYPE_MACRO_UTMAN &&
+          XiaoyaoCodec.macroMouseDeviceCode(c.keyRaw) !== 0;
+        if (XiaoyaoCodec.isMouseBranchKey(c.keyRaw) || macroMouseBranch) {
           if (EditConst.MOUSE_BRANCH_TYPES.indexOf(c.type) < 0) {
-            issues.push(`${who}：鼠标键 keyRaw=${c.keyRaw} 走 acd 鼠标键分支，` +
-              `type=${c.type}（${EditCodec.typeName(c.type)}）在该分支不写任何字节（记录数仍 +1）`);
+            // #96：1.30.3.3326 z1/zc.java:197-208 的鼠标键 type23 仅在 USB 固件 ≥8.11 可编码；
+            // 由 DeviceHub 按当前设备传入 allowMacroOnMouseKey（否则按原版不写任何字节拦下）。
+            if (!(allowMacroOnMouseKey && c.type === XyOp.TYPE_MACRO_UTMAN)) {
+              issues.push(`${who}：鼠标键 keyRaw=${c.keyRaw} 走 acd 鼠标键分支，` +
+                `type=${c.type}（${EditCodec.typeName(c.type)}）在该分支不写任何字节（记录数仍 +1）`);
+            }
           }
         } else {
           if (EditConst.KEYBOARD_BRANCH_TYPES.indexOf(c.type) < 0) {

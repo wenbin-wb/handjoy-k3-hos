@@ -57,13 +57,19 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
             .fontColor($r('app.color.editor_text_primary'))
             .width('100%')
 
-          Text('② 保存后怎么玩')
+          Text('② 保存后怎么玩 · USB 幽眼')
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.editor_text_strong'))
             .width('100%')
           Text('点「保存 / 更多 → 保存到键盘」把配置写入 K3 后，直接切到桌面打开游戏即可开玩。' +
             '不需要悬浮窗，也不需要让这个 App 保持在前台。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+          Text('USB 幽眼（D4 / K5 / K6）：用数据线直连，首次会弹系统 USB 授权（请允许）；' +
+            'USB 无回读（无 ACK），发送成功只代表已发送，请到游戏里验证。写入成功会自动保存本地副本，' +
+            '回首页点「微调当前键位」可接着改。')
             .fontSize(12)
             .fontColor($r('app.color.editor_text_primary'))
             .width('100%')

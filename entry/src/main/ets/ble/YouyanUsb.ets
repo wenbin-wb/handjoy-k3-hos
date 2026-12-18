@@ -149,7 +149,6 @@ export class YouyanUsb {
   private link: number = YouyanLink.NONE;
   private generation: number = 0;
   private stopRequested: boolean = false;
-  private reading: boolean = false;
   private writing: boolean = false;
 
   /** 枚举当前 USB 幽眼（AOA 配件优先，其次 USB Host；无设备返回 null；不弹窗、不打开） */
@@ -470,14 +469,10 @@ export class YouyanUsb {
   }
 
   private startAccessoryReadLoop(fd: number, gen: number): void {
-    if (this.reading) {
-      return;
-    }
-    this.reading = true;
+    // #94：不再用共享 reading 哨兵早退。旧循环可能在 await fileIo.read() 里阻塞；
+    // 此时 close()+open() 已把 generation 递增，新循环必须无条件启动（由 gen === generation 自退出）。
     this.accessoryReadLoop(fd, gen).then((): void => {
-      this.reading = false;
     }, (e: Error): void => {
-      this.reading = false;
       AppLog.warn(YouyanUsb.TAG, 'USB 读循环异常退出', e);
     });
   }
@@ -525,14 +520,9 @@ export class YouyanUsb {
   }
 
   private startHostReadLoop(gen: number): void {
-    if (this.reading) {
-      return;
-    }
-    this.reading = true;
+    // #94：同 startAccessoryReadLoop——去掉共享 reading 早退锁，靠 generation 边界退出旧循环。
     this.hostReadLoop(gen).then((): void => {
-      this.reading = false;
     }, (e: Error): void => {
-      this.reading = false;
       AppLog.warn(YouyanUsb.TAG, 'USB Host 读循环异常退出', e);
     });
   }

@@ -6,6 +6,9 @@
 import { IconBadge, UiButton } from './DesignComponents';
 import { StatusChip } from './Widgets';
 import { rssiLabel } from './DeviceArt';
+import { common } from '@kit.AbilityKit';
+import { SafeAreaWatcher, SafeInsets } from './SafeArea';
+import { AppLog } from '../common/AppLog';
 
 @Component
 export struct DeviceSwitcherSheet {
@@ -29,6 +32,28 @@ export struct DeviceSwitcherSheet {
   };
   onOpenUsb: () => void = (): void => {
   };
+  /** #95：底部弹层不在 PageContainer 内 → 自监听窗口避让区（左右挖孔 + 底部导航条） */
+  @State insetLeft: number = 0;
+  @State insetRight: number = 0;
+  @State insetBottom: number = 0;
+  private safeWatcher: SafeAreaWatcher = new SafeAreaWatcher();
+
+  aboutToAppear(): void {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.safeWatcher.start(ctx, (insets: SafeInsets): void => {
+        this.insetLeft = insets.left;
+        this.insetRight = insets.right;
+        this.insetBottom = insets.bottom;
+      }, (px: number): number => this.getUIContext().px2vp(px));
+    } catch (e) {
+      AppLog.warn('ui', '切换设备面板安全区初始化失败（保持原边距）', e);
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.safeWatcher.stop();
+  }
 
   private bleTitle(): string {
     if (this.bleConnected) {
@@ -253,7 +278,12 @@ export struct DeviceSwitcherSheet {
       }
       .width('100%')
       .constraintSize({ maxWidth: 720, maxHeight: '90%' })
-      .padding({ left: 20, right: 20, top: 4, bottom: 20 })
+      .padding({
+        left: 20 + this.insetLeft,
+        right: 20 + this.insetRight,
+        top: 4,
+        bottom: 20 + this.insetBottom
+      })
       .backgroundColor($r('app.color.bg_page'))
       .borderRadius({ topLeft: 20, topRight: 20 })
       .onClick(() => {

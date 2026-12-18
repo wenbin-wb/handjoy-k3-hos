@@ -115,5 +115,27 @@ export function runDeviceHubSelfTest(): Array<DeviceHubTestItem> {
   equal(items, 'USB 上限: payload=500 / macro=500', '500/500',
     `${YouyanConst.USB_PAYLOAD_MAX}/${YouyanConst.USB_MACRO_BYTES_MAX}`);
 
+  // 7) #96 容量按设备能力：BLE 5 槽/300B / D4 10 槽/500B / K6 1000B；鼠标键宏仅 USB ≥8.11
+  equal(items, '#96 容量: BLE 5 槽 / 300 缓冲 / 250 宏 / 300 宏缓冲', '5/300/250/300',
+    `${k3cap.macroSlotLimit}/${k3cap.packetCap}/${k3cap.macroByteLimit}/${k3cap.macroBufferCap}`);
+  equal(items, '#96 容量: USB D4 10 槽 / 500 缓冲 / 500 宏 / 500 宏缓冲', '10/500/500/500',
+    `${dcap.macroSlotLimit}/${dcap.packetCap}/${dcap.macroByteLimit}/${dcap.macroBufferCap}`);
+  const k6cap = DeviceHub.capabilityFor(LinkKind.USB, new ConnSnapshot(), usbSnap('K6', 388));
+  equal(items, '#96 容量: USB K6 整包 1000B（yv.java:104 isK6K7）', '1000',
+    `${k6cap.packetCap}`);
+  const mouseSnap: ActiveDeviceSnapshot = new ActiveDeviceSnapshot();
+  mouseSnap.kind = LinkKind.USB;
+  mouseSnap.connected = true;
+  mouseSnap.type = 259;
+  mouseSnap.firmwareMajor = 8;
+  mouseSnap.firmwareMinor = 9;
+  mouseSnap.firmwareGit = 256;
+  equal(items, '#96 鼠标键宏: USB D4 8.9.256 < 8.11 不允许（zc.java:197-208）', 'false',
+    `${DeviceHub.usbMacroMouseAllowed(mouseSnap)}`);
+  mouseSnap.firmwareMinor = 11;
+  mouseSnap.firmwareGit = 0;
+  equal(items, '#96 鼠标键宏: USB 8.11.0 允许', 'true', `${DeviceHub.usbMacroMouseAllowed(mouseSnap)}`);
+  equal(items, '#96 鼠标键宏: BLE K3 仍不允许', 'false', `${DeviceHub.usbMacroMouseAllowed(k3active)}`);
+
   return items;
 }

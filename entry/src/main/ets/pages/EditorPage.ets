@@ -11,7 +11,8 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { ConnSnapshot } from '../ble/HjSession';
 import {
-  ActiveDeviceSnapshot, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult, LinkKind
+  ActiveDeviceSnapshot, DeviceCompat, DeviceHub, DeviceListener, DeviceWriteOptions, DeviceWriteResult,
+  LinkKind
 } from '../common/DeviceHub';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
 import { XyConfig, XyMotion, XyDirection, XyMouse, XyPoint, XY_WIDTH_PRECISION, XY_HEIGHT_PRECISION } from '../protocol/XiaoyaoModel';
@@ -35,6 +36,7 @@ import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
 import { EditorToolbar, EditorToolbarCallbacks } from '../view/EditorToolbar';
 import {
+  EDITOR_CONFIG_PANEL_LEFT_PAD,
   EditorBadgeIcon,
   EditorConfigPanel,
   EditorConfigPanelHost
@@ -198,6 +200,12 @@ export struct EditorPage {
    * （DragViewLoadContainer 用 ParamsFileBean 列表 + 选中项高亮）。
    */
   @State loadedFrom: string = '';
+  /**
+   * #93：当前 mapping 来自的本地存档名（空 = 不是从本地存档进入）。
+   * 与 loadedFrom（展示用文本，写入成功后变成「已发送到…」）分开：
+   * 用于「保存 / 更多 → 保存当前存档（覆盖 …）」与 SaveDataPanel 文件名预填。
+   */
+  @State loadedSavedName: string = '';
   /** 「设置游戏名称」弹窗的草稿名（gameId → 名字，对应原版 A/M 配置名）；须声明在 controller 之前 */
   @State gameNameDraft: string = '';
   /** 「设置游戏名称」弹窗（gameId → 名字）。
@@ -249,6 +257,10 @@ export struct EditorPage {
   /** 工具栏拖动偏移（vp）；轻点把手复位。工具栏走 position 移动，onAreaChange 会刷新删除区。 */
   @State toolbarShiftX: number = 0;
   @State toolbarShiftY: number = 0;
+  /** #95：工具栏实测宽度（onWidthChange 回调）；边界按它 + 安全区计算，不再用写死的 470 */
+  @State toolbarWidth: number = 0;
+  /** #95：背景透明度滑杆宽度；窄横屏不够放下整条工具栏时自适应缩窄 */
+  @State bgSliderWidth: number = 64;
   /** 画布在窗口中的全局原点（Issue #39：删除区是工具栏全局坐标，控件位置是画布局部坐标，需换算） */
   private canvasOriginX: number = 0;
   private canvasOriginY: number = 0;
@@ -274,7 +286,11 @@ export struct EditorPage {
 
   /** 按画布范围夹紧工具栏偏移；位置变化会触发 NavDestination 子节点 onAreaChange，删除区随徽标自动更新。 */
   private moveToolbarTo(x: number, y: number): void {
-    const maxX: number = Math.max(0, this.canvasW / 2 - EditorPage.TOOLBAR_DRAG_GUARD_VP / 2);
+    // #95：可用宽度 = 画布宽 - 左右安全区；工具栏实际宽度优先用 onWidthChange 实测值。
+    // 工具栏在 padding 后的内区居中 → 允许的左右位移上限 = (可用宽 - 工具栏宽) / 2。
+    const usableW: number = Math.max(0, this.canvasW - this.insetLeft - this.insetRight);
+    const tw: number = this.toolbarWidth > 0 ? this.toolbarWidth : EditorPage.TOOLBAR_DRAG_GUARD_VP;
+    const maxX: number = Math.max(0, (usableW - Math.min(tw, usableW)) / 2);
     const maxY: number = Math.max(0, this.canvasH - this.toolbarBaseTop() - EditorPage.TOOLBAR_BOTTOM_GUARD_VP);
     this.toolbarShiftX = this.clamp(x, -maxX, maxX);
     this.toolbarShiftY = this.clamp(y, 0, maxY);
@@ -289,8 +305,8 @@ export struct EditorPage {
   @State lockCapture: boolean = false;
   /** 摇杆「疾跑锁定开关」的界面状态（安卓打开时不写数据，只在关闭时清 lock_run） */
   @State lockUiOn: boolean = false;
-  /** onShown 是否已执行过：首次显示的 CONFIG 由 aboutToAppear 下发，之后每次重新显示在 onShown 补发 */
-  private shownOnce: boolean = false;
+  /** #94：配置模式持有令牌（每个 EditorPage 实例一枚；Editor 与 Input 可同时在栈里） */
+  private configModeOwner: string = '';
   /**
    * 编辑器是否被其它页面覆盖（例如保存引导「去设备测试」推入 InputPage）。
    * 覆盖期间 EditorPage 仍在栈里、监听器仍会收到输入事件，必须忽略，否则测试按键会误添/误改映射。
@@ -337,6 +353,7 @@ export struct EditorPage {
   private static readonly MACRO_MIN_FIRMWARE_MAJOR: number = 8;
   private static readonly MACRO_MIN_FIRMWARE_MINOR: number = 2;
   private static readonly MACRO_MIN_FIRMWARE_GIT: number = 846;
+  /** 未连接/能力未知时的宏按键数量兜底上限（BLE 5 槽；USB 按 hubSnap.capability.macroSlotLimit=10） */
   private static readonly MACRO_KEY_LIMIT: number = 5;
   /**
    * 写入策略码（#5）：0=Utman 主策略、3=兼容 Utman；`acj.k()` 在这两个值下走 Utman 面板/写入路径。
@@ -368,8 +385,12 @@ export struct EditorPage {
   /** #86：工具栏顶部最小间距（原 topMargin=33）与安全区追加间距 */
   private static readonly TOOLBAR_MIN_TOP: number = 33;
   private static readonly TOOLBAR_SAFE_GAP: number = 28;
-  /** 工具栏横向拖动防出屏预留（含截图透明度滑杆时的最大宽度约 470vp）。 */
+  /** 还没实测到工具栏宽度时的兜底估值（含截图透明度滑杆时的最大宽度约 470vp）。 */
   private static readonly TOOLBAR_DRAG_GUARD_VP: number = 470;
+  /** #95：透明度滑杆的最小可用宽度 */
+  private static readonly TOOLBAR_SLIDER_MIN_VP: number = 24;
+  /** #95：透明度滑杆默认宽度（与 EditorToolbar 的 bgSliderWidth 默认值一致） */
+  private static readonly TOOLBAR_SLIDER_DEFAULT_VP: number = 64;
   /** 工具栏纵向拖动时底部至少留出的高度（vp）。 */
   private static readonly TOOLBAR_BOTTOM_GUARD_VP: number = 72;
 
@@ -475,6 +496,7 @@ export struct EditorPage {
     this.hub.init();
     this.hubSnap = this.hub.snapshot();
     this.snap = this.hubSnap.ble;
+    this.configModeOwner = this.hub.newConfigModeOwner('editor');
     this.mapping = EditCodec.blank();
     // #40：新建映射的画布半径口径必须与写入编码一致（原实现按默认短边，真机屏幕会差 ~15%）
     this.mapping.screenMin = this.screenMin();
@@ -513,16 +535,22 @@ export struct EditorPage {
   /** 进入键位编辑：设备切到配置模式（connectType=1），否则键盘停在 HID 模式、App 收不到按键。
    * #44：进入页面属于临时切换（persist=false），不覆盖用户持久化偏好（偏好只由设备页显式操作设置）。 */
   private async enterConfigMode(): Promise<void> {
-    if (this.hubSnap.connected) {
-      const ok: boolean = await this.hub.enterConfigMode();
-      if (ok) {
-        AppLog.info('xy', '进入编辑：设备已切换为配置模式（临时，不覆盖偏好）');
-      } else {
-        // #74：失败时不能写「成功」日志，且必须让用户看到原因（否则会以为按键失灵）
-        this.status = '切换配置模式失败：设备可能仍处于普通模式，按键可能无法在编辑器内上报；请回首页检查连接后重试';
-        AppLog.warn('xy', '进入编辑：设备切换为配置模式失败，未切换成功');
-        showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
-      }
+    // #94：令牌引用计数幂等。未连接时也要持有令牌，连接恢复后的 reconcile 才会补 CONFIG。
+    if (this.configModeOwner.length === 0) {
+      return;
+    }
+    const connected: boolean = this.hubSnap.connected;
+    const ok: boolean = await this.hub.acquireConfigMode(this.configModeOwner);
+    if (!connected) {
+      return;
+    }
+    if (ok) {
+      AppLog.info('xy', '进入编辑：设备已切换为配置模式（临时，不覆盖偏好）');
+    } else {
+      // #74：失败时不能写「成功」日志，且必须让用户看到原因（否则会以为按键失灵）
+      this.status = '切换配置模式失败：设备可能仍处于普通模式，按键可能无法在编辑器内上报；请回首页检查连接后重试';
+      AppLog.warn('xy', '进入编辑：设备切换为配置模式失败，未切换成功');
+      showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
     }
   }
 
@@ -530,19 +558,24 @@ export struct EditorPage {
    * 依据 drag/DragViewActivity.java:173-179（onStop）与 app/a.java:84-89（退后台写 0）
    * #44：临时恢复 HID，persist=false，不覆盖用户偏好（否则偏好被改成 HID，重连初始化发 HID）。 */
   private async leaveConfigMode(): Promise<void> {
-    if (this.hubSnap.connected) {
-      const ok: boolean = await this.hub.leaveConfigMode();
-      if (ok) {
-        AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
-      } else {
-        this.status = '恢复 HID 模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应';
-        AppLog.warn('xy', '退出编辑：设备恢复 HID(connectType=0) 失败');
-        try {
-          // 离页后上下文可能已失效；toast 失败不应再抛出未处理异常
-          showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
-        } catch (e) {
-          AppLog.warn('ui', '退出编辑：HID 恢复失败提示无法显示', e);
-        }
+    if (this.configModeOwner.length === 0) {
+      return;
+    }
+    const connected: boolean = this.hubSnap.connected;
+    const ok: boolean = await this.hub.releaseConfigMode(this.configModeOwner);
+    if (!connected) {
+      return;
+    }
+    if (ok) {
+      AppLog.info('xy', '退出编辑：设备恢复 HID(connectType=0)（临时，不覆盖偏好）');
+    } else {
+      this.status = '恢复 HID 模式失败：请回首页重新连接键盘，避免游戏里键鼠无响应';
+      AppLog.warn('xy', '退出编辑：设备恢复 HID(connectType=0) 失败');
+      try {
+        // 离页后上下文可能已失效；toast 失败不应再抛出未处理异常
+        showToast(this.getUIContext(), this.status, AppConst.TOAST_LONG_MS);
+      } catch (e) {
+        AppLog.warn('ui', '退出编辑：HID 恢复失败提示无法显示', e);
       }
     }
   }
@@ -590,8 +623,7 @@ export struct EditorPage {
     this.hub.removeListener(this.listener);
     // 离开编辑器恢复默认方向，避免其它页面被锁成横屏
     this.applyOrientation(false);
-    // #14：清除配置模式标记并恢复 HID，避免玩家切回游戏时键鼠无响应
-    this.hub.setConfigModeRequired(false);
+    // #14/#94：释放本页的配置模式令牌（引用计数归零才恢复 HID，避免覆盖上层 Editor 的持有）
     this.leaveConfigMode();
     // 清掉未完成的交互状态（飞行动画、按键捕获、删除图标态）
     this.flyActive = false;
@@ -908,6 +940,7 @@ export struct EditorPage {
     await this.releasePixelMap(old);
     this.bgOpacity = 1;
     this.bgVisible = true;
+    this.bgSliderWidth = EditorPage.TOOLBAR_SLIDER_DEFAULT_VP;
     SettingsStore.setEditorBgUri('', this.bgGameKey());
     const p: string = this.bgFilePath();
     if (p.length > 0) {
@@ -939,6 +972,8 @@ export struct EditorPage {
             usbMode: this.hubSnap.isUsb(),
             toolbarOffsetX: this.toolbarShiftX,
             toolbarOffsetY: this.toolbarShiftY,
+            currentSavedName: this.loadedSavedName,
+            bgSliderWidth: this.bgSliderWidth,
             callbacks: this.toolbarCb
           })
         }
@@ -994,6 +1029,9 @@ export struct EditorPage {
             insetRight: this.insetRight,
             insetBottom: this.insetBottom,
             developerMode: this.snap.developerMode,
+            macroByteLimit: this.hubSnap.capability.macroByteLimit,
+            macroBufferCap: this.hubSnap.capability.macroBufferCap,
+            macroSlotLimit: this.macroKeyLimit(),
             callbacks: this.macroCb
           })
             .width('100%')
@@ -1093,6 +1131,8 @@ export struct EditorPage {
     .onShown(() => {
       // 重新显示：恢复处理输入事件（覆盖期间暂停，见 pageCovered）
       this.pageCovered = false;
+      // #94（复核 P4）：首页轮询在子页面暂停 → 每次显示补一次 USB 配件检测
+      this.hub.refreshUsbAccessory();
       this.hubSnap = this.hub.snapshot();
       this.snap = this.hubSnap.ble;
       this.loadSavedList();
@@ -1108,13 +1148,9 @@ export struct EditorPage {
       if (this.avoidWin !== undefined) {
         this.refreshAvoidAreas(this.avoidWin);
       }
-      // #14：从设备测试页返回时 InputPage.aboutToDisappear 已把设备置回 HID 并清标记；
-      // 这里重新置标记，并在「非首次显示」时补发 CONFIG（首次显示的 CONFIG 由 aboutToAppear 下发）。
-      this.hub.setConfigModeRequired(true);
-      if (this.shownOnce) {
-        this.enterConfigMode();
-      }
-      this.shownOnce = true;
+      // #94：引用计数令牌。每次重新显示幂等 acquire（已在 aboutToAppear 持有时不会重复加）。
+      // 从 InputPage 返回时 Editor 的令牌一直未释放，Input 的 release 归零不了计数 → 不会发 HID(0)。
+      this.enterConfigMode();
     })
     // 系统返回键：有未保存修改时二次确认「放弃修改？」。
     // 依据本机 SDK：NavDestination.onBackPressed(callback: () => boolean)，返回 true 拦截默认返回、false 走默认 pop。
@@ -1184,6 +1220,25 @@ export struct EditorPage {
     cb.onToolbarReset = (): void => {
       this.moveToolbarTo(0, 0);
     };
+    cb.onWidthChange = (w: number): void => {
+      if (!(w > 0)) {
+        return;
+      }
+      this.toolbarWidth = w;
+      const usableW: number = Math.max(0, this.canvasW - this.insetLeft - this.insetRight);
+      if (w > usableW + 0.5 && this.bgSliderWidth > EditorPage.TOOLBAR_SLIDER_MIN_VP) {
+        // #95：窄横屏导入截图后多出眼睛+滑杆可能超过可用安全宽度 → 自适应缩窄滑杆
+        const next: number = Math.max(EditorPage.TOOLBAR_SLIDER_MIN_VP,
+          this.bgSliderWidth - Math.ceil(w - usableW));
+        if (next !== this.bgSliderWidth) {
+          AppLog.info('ui', `工具栏宽 ${w} 超出可用宽 ${usableW}：透明度滑杆缩窄到 ${next}vp`);
+          this.bgSliderWidth = next;
+          return;
+        }
+      }
+      // 工具栏宽度变化后旧偏移可能越界 → 按新宽度 + 安全区立即夹紧
+      this.moveToolbarTo(this.toolbarShiftX, this.toolbarShiftY);
+    };
     cb.onAddKbm = (): void => {
       this.addSpecialKey('kbm');
     };
@@ -1213,6 +1268,9 @@ export struct EditorPage {
     cb.onSaveLocal = (): void => {
       this.panelTab = 5;
       this.touch();
+    };
+    cb.onSaveCurrentArchive = (): void => {
+      this.quickSaveLoadedArchive();
     };
     cb.onRestoreAuto = (): void => {
       this.restoreAutoSave();
@@ -1277,9 +1335,12 @@ export struct EditorPage {
     if (st === null) {
       return;
     }
-    this.selectedUid = st.ctrlUid;
-    this.panelTab = 1;
-    this.touch();
+    const c: EditControl | null = this.subPointCtrlOf(st);
+    if (c === null) {
+      return;
+    }
+    // #97：与主按键点击走同一入口（清面板定时器 + 飞入徽标位 + 隐藏画布按键的动画状态机）
+    this.openKeyConfig(c);
   }
 
   private onSubPointPanStart(uid: string): void {
@@ -1517,6 +1578,7 @@ export struct EditorPage {
           savedList: this.savedList,
           initialDesc: this.mapping.desc,
           defaultName: this.defaultSaveName(),
+          initialName: this.loadedSavedName,
           insetLeft: this.insetLeft,
           insetTop: this.insetTop,
           insetRight: this.insetRight,
@@ -1648,6 +1710,7 @@ export struct EditorPage {
       this.panelTab = 0;
       // 保存到本地成功 = 当前内容已落盘，刷新未保存基线（#15）；「当前」来源随之变为该存档（独立验收低-6）
       this.loadedFrom = name;
+      this.loadedSavedName = name;
       this.markClean();
       EditStore.clearAuto();
       // iOS 原文提醒：保存到本地 ≠ 写入键盘，还要「保存到键盘」才会生效
@@ -1656,6 +1719,24 @@ export struct EditorPage {
     } else {
       this.status = '保存失败';
     }
+  }
+
+  /**
+   * #93：菜单「保存当前存档（覆盖 xxx）」→ 把当前修改写回进入编辑器时的本地存档。
+   * 与「保存到本地」不同：不弹面板、不要求重新输入名字，避免改完副本后只能另存成新的「默认数据(N)」。
+   */
+  private quickSaveLoadedArchive(): void {
+    const name: string = this.loadedSavedName;
+    if (name.length === 0) {
+      this.status = '当前不是从本地存档进入的，没有可覆盖的存档';
+      return;
+    }
+    if (EditStore.load(name) === null) {
+      this.loadedSavedName = '';
+      this.status = `原存档「${name}」已不存在，请用「保存到本地」另存一份`;
+      return;
+    }
+    this.doSaveDialog(name, this.mapping.desc);
   }
 
   // ---------------- 画布 ----------------
@@ -1845,6 +1926,8 @@ export struct EditorPage {
         // 窗口尺寸变化后旧偏移可能落到屏外，复位到顶部居中。
         this.toolbarShiftX = 0;
         this.toolbarShiftY = 0;
+        // 新画布尺寸重新给滑杆默认宽度，onWidthChange 再按需缩窄。
+        this.bgSliderWidth = EditorPage.TOOLBAR_SLIDER_DEFAULT_VP;
       }
       // #39：记录画布全局原点，删除区（工具栏全局坐标）与控件（画布局部坐标）统一换算
       this.recordCanvasOrigin(newArea);
@@ -1974,7 +2057,7 @@ export struct EditorPage {
    * 面板宽 min(76%, 860vp)、左栏 25%、内边距 5+安全区、徽标 40vp 在左栏头部右侧。
    */
   private cfgBadgeFallbackX(): number {
-    const padL: number = this.insetLeft + 5;
+    const padL: number = EDITOR_CONFIG_PANEL_LEFT_PAD;
     const padR: number = this.insetRight + 5;
     const panelW: number = Math.min(this.canvasW * 0.76, 860);
     const innerW: number = Math.max(0, panelW - padL - padR);
@@ -2149,7 +2232,23 @@ export struct EditorPage {
       }
     }
     if (idx >= 0 && idx < types.length) {
+      const oldType: number = c.type;
       c.type = types[idx];
+      // #97：切换控件类型时清掉「旧类型专属」脏字段（此前残留会随映射一起落盘 JSON）。
+      if (oldType !== c.type) {
+        if (c.type !== XyOp.TYPE_MACRO_UTMAN) {
+          c.macroId = 0;
+          c.macroValid = false;
+          c.macroIndex = -1;
+        }
+        if (c.type !== XyOp.TYPE_MUTIPOINT) {
+          c.points = [];
+        }
+        if (c.type !== XyOp.TYPE_DOUBLE_POINT) {
+          c.endX = 0;
+          c.endY = 0;
+        }
+      }
       // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.d(int):176 就是
       // points.add(new PointBeanPercent(getX(), getY()))，所以多个分身初始完全重叠，
       // 原版也如此、靠用户拖动分开）。下面给出提示，避免用户以为只生成了一个。
@@ -2186,8 +2285,8 @@ export struct EditorPage {
     if (utman && this.isFirmwareBelowMacroMin()) {
       return '该功能需要升级固件到 8.2.846 或以上的版本，请先升级固件。';
     }
-    if (c.type !== XyOp.TYPE_MACRO_UTMAN && this.countMacroControls() >= EditorPage.MACRO_KEY_LIMIT) {
-      return '当前宏按键数量已达上限（最多 5 个），无法设置更多宏按键，请删除一些宏按键再设置';
+    if (c.type !== XyOp.TYPE_MACRO_UTMAN && this.countMacroControls() >= this.macroKeyLimit()) {
+      return `当前宏按键数量已达上限（最多 ${this.macroKeyLimit()} 个），无法设置更多宏按键，请删除一些宏按键再设置`;
     }
     return '';
   }
@@ -2248,7 +2347,13 @@ export struct EditorPage {
   /** 父页 build 现算：type23 按键绑定展示列表 */
   private macroBindingSnapshot(): Array<MacroBindingInfo> {
     const tick: number = this.renderTick;
-    return tick >= 0 ? MacroStore.bindingInfos(this.mapping) : [];
+    return tick >= 0 ? MacroStore.bindingInfos(this.mapping, this.macroKeyLimit()) : [];
+  }
+
+  /** #96：按键宏数量上限按设备能力（BLE 5 槽 / USB 10 槽），未连接回落 BLE 上限。 */
+  private macroKeyLimit(): number {
+    const lim: number = this.hubSnap.capability.macroSlotLimit;
+    return lim > 0 ? lim : EditorPage.MACRO_KEY_LIMIT;
   }
 
   /** 「绑定到当前按键」按钮文案：当前选中的画布按键名（空 = 不显示按钮） */
@@ -2416,18 +2521,23 @@ export struct EditorPage {
       this.touch();
       return;
     }
-    if (XiaoyaoCodec.isMouseKey(code)) {
-      // iOS HJKeyMacroView：「除幽眼以外的外设，按键宏不支持设置成鼠标按键」
-      this.macroNotice = '绑定失败：普通外设不支持将鼠标键绑定为按键宏';
-      this.touch();
-      return;
+    if (XiaoyaoCodec.isMouseKey(code) || XiaoyaoCodec.macroMouseDeviceCode(code) !== 0) {
+      // iOS HJKeyMacroView：「除幽眼以外的外设，按键宏不支持设置成鼠标按键」。
+      // #96：新基准 zc.java:197-208 仅 USB 且固件 ≥8.11 才写鼠标键 type23；其余仍应拦住。
+      if (!DeviceHub.usbMacroMouseAllowed(this.hubSnap)) {
+        this.macroNotice = this.hubSnap.isUsb()
+          ? '绑定失败：当前 USB 固件低于 8.11，鼠标键绑定按键宏不会写入设备（需 USB 固件 ≥ 8.11）'
+          : '绑定失败：普通外设不支持将鼠标键绑定为按键宏';
+        this.touch();
+        return;
+      }
     }
     const existing: EditControl | null = this.findByKey(code);
     if ((existing === null || existing.type !== XyOp.TYPE_MACRO_UTMAN) &&
-      this.countMacroControls() >= EditorPage.MACRO_KEY_LIMIT) {
+      this.countMacroControls() >= this.macroKeyLimit()) {
       this.macroNotice = this.snap.developerMode
-        ? '绑定失败：宏按键数量已达上限（最多 5 个，acv.java:262）'
-        : '绑定失败：按键宏数量已达上限（最多 5 个）';
+        ? `绑定失败：宏按键数量已达上限（最多 ${this.macroKeyLimit()} 个，acv.java:262）`
+        : `绑定失败：按键宏数量已达上限（最多 ${this.macroKeyLimit()} 个）`;
       this.touch();
       return;
     }
@@ -2439,13 +2549,20 @@ export struct EditorPage {
       target.keyRaw = code;
       target.label = this.keyName(code);
     }
+    const oldType: number = target.type;
     target.type = XyOp.TYPE_MACRO_UTMAN;
     target.macroId = macroId;
     target.macroValid = true;
     target.macroIndex = -1;
+    // #97：从其它类型（分身 / 一键两击等）改绑按键宏时，也清掉旧类型专属字段
+    if (oldType !== XyOp.TYPE_MACRO_UTMAN) {
+      target.points = [];
+      target.endX = 0;
+      target.endY = 0;
+    }
     this.selectedUid = target.uid;
     MacroStore.syncBindings(this.mapping);
-    const slot: number = MacroStore.slotOfMacro(this.mapping, macroId);
+    const slot: number = MacroStore.slotOfMacro(this.mapping, macroId, this.macroKeyLimit());
     this.macroNotice = slot >= 0
       ? `已把「${m.name}」绑定到按键「${this.keyName(code)}」（保存到键盘后占槽位 ${slot}）`
       : `已把「${m.name}」绑定到按键「${this.keyName(code)}」，但该宏没有动作：不占槽、不会下发`;
@@ -3497,6 +3614,7 @@ export struct EditorPage {
     this.selectedUid = '';
     // 来源是预置页的暂存文本（列表里没有对应文件名），不保留旧来源标记（独立验收低-6）
     this.loadedFrom = '';
+    this.loadedSavedName = '';
     this.markClean();
     this.touch();
     this.reloadGameBackground();
@@ -3819,6 +3937,7 @@ export struct EditorPage {
         this.mapping.deviceType = this.hubSnap.type;
       }
       this.loadedFrom = '预置:' + name;
+      this.loadedSavedName = '';
       this.selectedUid = '';
       // 载入替换后刷新未保存基线（#15）
       this.markClean();
@@ -3921,7 +4040,7 @@ export struct EditorPage {
       // 设备回读只带数字 gameId（不是目录 id），不能可靠映射到某个游戏；不继承旧归属 → 进「未归类」，
       // 免把另一游戏的设备内容错归到旧游戏（独立复核发现；背景随后按未归类的旧单图 key 走）。
       this.mapping.game = '';
-      const relinked: number = MacroStore.relinkReadback(this.mapping);
+      const relinked: number = MacroStore.relinkReadback(this.mapping, this.macroKeyLimit());
       // #80：保留 A/M 来源槽位（A=1 / M=2）；写回目标槽由「保存到外设」入口决定，
       // 不再在读取时强制归一 A（否则读 M 再保存会悄悄写到 A）。
       this.mapping.slot = slot;
@@ -3932,6 +4051,7 @@ export struct EditorPage {
       this.touch();
       this.reloadGameBackground();
       this.loadedFrom = slot === XyConst.SLOT_A ? 'A空间' : 'M空间';
+      this.loadedSavedName = '';
       // A/M「配置名」等效（原版 DeviceInfoActivity.onReadDeviceInfoReady：
       // 设备只存 gameId，原版用本地游戏库反查名字，查不到显示 game_other「其他」）
       const gName: string = SettingsStore.getGameName(cfg.gameId);
@@ -3964,6 +4084,7 @@ export struct EditorPage {
     // #40：本地存档可能来自别的屏幕短边，载入后统一到当前屏幕
     this.mapping.screenMin = this.screenMin();
     this.loadedFrom = name;
+    this.loadedSavedName = name;
     this.selectedUid = '';
     // 载入替换后刷新未保存基线（#15）
     this.markClean();
@@ -4004,6 +4125,14 @@ export struct EditorPage {
       this.status = `无法写入：${issues[0]}`;
       return;
     }
+    // #93：从「其他机型方案」复制并微调后，mapping.deviceType 仍是来源机型；
+    // PresetPage.confirmApply 会拦/提醒，编辑器不能绕过这句提示直接写。
+    const mismatch: string = DeviceCompat.mismatchText(this.mapping.deviceType, this.hubSnap);
+    const mismatchNote: string = mismatch.length > 0 ? `\n\n注意：${mismatch}。仍要按当前设备写入吗？` : '';
+    const archiveNote: string = this.loadedSavedName.length > 0
+      ? `\n提示：写入后可点「保存 / 更多 → 保存当前存档」把改动同步到本地存档「${this.loadedSavedName}」` +
+        '（USB 的自动本地副本按设备 / 游戏另行更新）。'
+      : '';
     try {
       if (this.hubSnap.isUsb()) {
         const model: string = this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB 幽眼';
@@ -4011,7 +4140,8 @@ export struct EditorPage {
           title: `发送到 ${model}（USB）`,
           message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）发送到 ${model}。\n\n` +
             'USB 写入没有回读校验（无 ACK），发送成功只代表已发送到设备，是否生效请到游戏里验证；' +
-            '发送成功后会自动在「我的配置」保存一份本地副本，方便下次微调。继续吗？',
+            '发送成功后会自动在「我的配置」保存一份本地副本，方便下次微调。继续吗？' +
+            mismatchNote + archiveNote,
           primaryButton: {
             value: '发送',
             fontColor: $r('app.color.danger'),
@@ -4031,7 +4161,7 @@ export struct EditorPage {
         title: `保存到键盘 · ${slotName}`,
         message: `把「${this.mapping.title}」（${this.mapping.controls.length} 个按键）保存到键盘的` +
           `「${slotName}」，会覆盖这一套原来的内容（「${otherName}」不受影响）。` +
-          `游戏内按 ${this.slotShortcut(target)} 切换到这套键位，继续吗？`,
+          `游戏内按 ${this.slotShortcut(target)} 切换到这套键位，继续吗？` + mismatchNote + archiveNote,
         primaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
@@ -4055,7 +4185,7 @@ export struct EditorPage {
       return;
     }
     // #82：把宏库数组整理成当前槽位顺序（不改字节）；设备回读只有槽位索引，归序后 relinkReadback 才能反查 macroId
-    MacroStore.normalizeLibraryOrder(this.mapping);
+    MacroStore.normalizeLibraryOrder(this.mapping, this.macroKeyLimit());
     const target: number = slot === XyConst.SLOT_M ? XyConst.SLOT_M : XyConst.SLOT_A;
     const slotName: string = this.slotLabel(target);
     // #15（独立验收严重项）：记录「本次要写入的内容」指纹；写入期间即使发生编辑，
@@ -4082,6 +4212,12 @@ export struct EditorPage {
       }
       if (!result.ok) {
         return;
+      }
+      // #93：USB 自动本地副本按游戏隔离并会带新时间戳改名；原镜像名已不存在时把当前存档名跟到新副本，
+      // 这样「保存 / 更多 → 保存当前存档」仍能直接覆盖它。
+      if (result.localCopySaved && result.localCopyName.length > 0 &&
+        (this.loadedSavedName.length === 0 || EditStore.load(this.loadedSavedName) === null)) {
+        this.loadedSavedName = result.localCopyName;
       }
       // #86：成功写入后同步首页「当前生效方案」
       this.rememberAppliedPlan(target);
@@ -4130,12 +4266,8 @@ export struct EditorPage {
     const label: string = this.hubSnap.isUsb()
       ? `${title} · ${this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB'}`
       : `${title} · ${this.slotLabel(slot)}`;
-    try {
-      SettingsStore.setLastAppliedPresetName(label);
-      AppStorage.setOrCreate<string>('last_applied_preset', label);
-    } catch (e) {
-      AppLog.warn('ui', '记录当前生效方案失败', e);
-    }
+    // #94：按设备维度记录「当前生效方案」（hub 内同时写 AppStorage 刷新信号）。
+    this.hub.rememberAppliedPlan(label);
   }
 
   /**
@@ -4234,14 +4366,17 @@ export struct EditorPage {
       this.doPop();
       return;
     }
+    // #93-4：关闭入口的「保存并关闭 / 发送并关闭」也要显示机型不匹配的警告（不能绕过 confirmWrite）。
+    const mismatch: string = DeviceCompat.mismatchText(this.mapping.deviceType, this.hubSnap);
+    const mismatchNote: string = mismatch.length > 0 ? `\n\n注意：${mismatch}。` : '';
     try {
       this.getUIContext().showAlertDialog({
         title: '未保存的修改',
         message: this.hubSnap.isUsb()
           ? '可以把当前键位发送到 USB 幽眼后再关闭（USB 无回读，发送后请到游戏里验证）；' +
-            '发送失败会留在本页。也可以直接放弃修改。'
+            '发送失败会留在本页。也可以直接放弃修改。' + mismatchNote
           : '可以把当前键位写进键盘「配置 1（常用 / 自动）」后再关闭（游戏内按 Win+Alt+1 使用）；' +
-            '写入失败会留在本页。也可以直接放弃修改。',
+            '写入失败会留在本页。也可以直接放弃修改。' + mismatchNote,
         autoCancel: true,
         primaryButton: {
           value: this.hubSnap.isUsb() ? '发送并关闭' : '保存并关闭',
@@ -4331,6 +4466,7 @@ export struct EditorPage {
     this.selectedUid = '';
     this.panelTab = 0;
     this.loadedFrom = '';
+    this.loadedSavedName = '';
     this.markClean();
     this.touch();
     this.reloadGameBackground();
@@ -4354,6 +4490,7 @@ export struct EditorPage {
       this.selectedUid = '';
       this.panelTab = 0;
       this.loadedFrom = '';
+      this.loadedSavedName = '';
       this.markClean();
       this.touch();
       this.reloadGameBackground();
