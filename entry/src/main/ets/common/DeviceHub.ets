@@ -171,6 +171,11 @@ export class DeviceWriteOptions {
   /** BLE 目标槽位：A=1 / M=2；USB 恒为 A（无槽位概念） */
   slot: number = XyConst.SLOT_A;
   screenMin: number = 1080;
+  /**
+   * #107：确认框打开时固化的目标 token（`currentTargetToken()`）。
+   * 非空时 writeMapping 会在发第一帧前校验当前 active 仍是该目标，设备切换/掉线则中止。
+   */
+  targetToken: string = '';
 }
 
 /** 统一写映射结果：页面据此决定状态/是否刷新 clean 基线，不再自己判断“蓝牙/ USB” */
@@ -202,9 +207,14 @@ export class DeviceCompat {
    */
   static readonly PRESET_FAMILY_D4: number = 3;
 
-  /** 映射里记录的 deviceType → 机型段（D4 USB 259 归 3；其余原样） */
+  /** 映射里记录的 deviceType → 机型段（D4 USB 259 归 3；K3 6 也归 3，#124；其余原样） */
   static mappingFamily(deviceType: number): number {
     if (deviceType === YouyanConst.DEVICE_TYPE_USB) {
+      return DeviceCompat.PRESET_FAMILY_D4;
+    }
+    // #124：catalog/README.md 记载每份内置 .d 的 device=3 与 device=6 两行 {json} 逐字节相同，
+    // 16 份内置只留下了 device=3。K3(BLE type=6) 若严格比较会「0 个适用」→ 把 6 并回 3 族。
+    if (deviceType === 6) {
       return DeviceCompat.PRESET_FAMILY_D4;
     }
     return deviceType;
@@ -253,7 +263,8 @@ export class DeviceCompat {
     if (mappingDeviceType <= 0) {
       return true;
     }
-    return DeviceCompat.mappingFamily(mappingDeviceType) === snap.capability.presetFamily;
+    return DeviceCompat.mappingFamily(mappingDeviceType) ===
+      DeviceCompat.mappingFamily(snap.capability.presetFamily);
   }
 
   /**
@@ -362,6 +373,28 @@ export class DeviceHub {
   /** 最新统一快照（每次整体替换） */
   snapshot(): ActiveDeviceSnapshot {
     return this.current;
+  }
+
+  /**
+   * #107：当前 active 目标的一次性身份（确认框固化；切换/掉线/重连换设备都会变）。
+   * BLE 用 deviceId（无则 name），USB 用 type_serial；未连接为 ''。
+   */
+  currentTargetToken(): string {
+    return this.targetTokenFor(this.current);
+  }
+
+  private targetTokenFor(snap: ActiveDeviceSnapshot): string {
+    if (!snap.connected) {
+      return '';
+    }
+    if (snap.kind === LinkKind.BLE) {
+      const id: string = snap.ble.deviceId.length > 0 ? snap.ble.deviceId : snap.name;
+      return id.length > 0 ? `ble:${id}` : '';
+    }
+    if (snap.kind === LinkKind.USB) {
+      return `usb:${this.mirrorKeyFor(snap)}`;
+    }
+    return '';
   }
 
   // ──────────────────────────────────────── 会话状态汇聚
@@ -1075,6 +1108,13 @@ export class DeviceHub {
     if (blocked.length > 0) {
       const r: DeviceWriteResult = new DeviceWriteResult();
       r.message = '无法写入：' + blocked;
+      return r;
+    }
+    // #107：确认框打开期间 active 切换/掉线 → 绝不能把用户确认的写入落到另一台设备。
+    if (opts.targetToken.length > 0 && this.targetTokenFor(snap) !== opts.targetToken) {
+      const r: DeviceWriteResult = new DeviceWriteResult();
+      r.message = '确认后当前设备已切换或断开，已取消写入；请重新确认目标设备后重试。';
+      AppLog.warn('hub', `写入目标已变化：确认时 ${opts.targetToken} → 当前 ${this.targetTokenFor(snap)}`);
       return r;
     }
     this.writing = true;

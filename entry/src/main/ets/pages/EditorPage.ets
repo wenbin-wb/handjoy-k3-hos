@@ -4133,6 +4133,8 @@ export struct EditorPage {
       ? `\n提示：写入后可点「保存 / 更多 → 保存当前存档」把改动同步到本地存档「${this.loadedSavedName}」` +
         '（USB 的自动本地副本按设备 / 游戏另行更新）。'
       : '';
+    // #107：把确认框对应的目标固化为 token；确认后若 active 切换/断开，writeMapping 会中止而不是写另一台。
+    const targetToken: string = this.hub.currentTargetToken();
     try {
       if (this.hubSnap.isUsb()) {
         const model: string = this.hubSnap.modelLabel.length > 0 ? this.hubSnap.modelLabel : 'USB 幽眼';
@@ -4146,7 +4148,7 @@ export struct EditorPage {
             value: '发送',
             fontColor: $r('app.color.danger'),
             action: (): void => {
-              this.doWrite(false, XyConst.SLOT_A);
+              this.doWrite(false, XyConst.SLOT_A, targetToken);
             }
           },
           secondaryButton: {
@@ -4166,7 +4168,7 @@ export struct EditorPage {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
-            this.doWrite(false, target);
+            this.doWrite(false, target, targetToken);
           }
         },
         secondaryButton: {
@@ -4180,7 +4182,8 @@ export struct EditorPage {
     }
   }
 
-  private async doWrite(closeAfter: boolean = false, slot: number = XyConst.SLOT_A): Promise<void> {
+  private async doWrite(closeAfter: boolean = false, slot: number = XyConst.SLOT_A,
+    expectedTarget: string = ''): Promise<void> {
     if (this.busy) {
       return;
     }
@@ -4205,6 +4208,7 @@ export struct EditorPage {
       const opts: DeviceWriteOptions = new DeviceWriteOptions();
       opts.slot = target;
       opts.screenMin = this.screenMin();
+      opts.targetToken = expectedTarget;
       // 统一写入：BLE 保留「写前备份 + 回读比对 + 宏」；USB D4 先宏后参数、无回读、写后自动存本地副本。
       const result: DeviceWriteResult = await this.hub.writeMapping(this.mapping, opts);
       if (result.message.length > 0) {
@@ -4369,6 +4373,8 @@ export struct EditorPage {
     // #93-4：关闭入口的「保存并关闭 / 发送并关闭」也要显示机型不匹配的警告（不能绕过 confirmWrite）。
     const mismatch: string = DeviceCompat.mismatchText(this.mapping.deviceType, this.hubSnap);
     const mismatchNote: string = mismatch.length > 0 ? `\n\n注意：${mismatch}。` : '';
+    // #107：关闭确认的目标 token 也固化，确认后设备切换则中止写入
+    const closeToken: string = this.hub.currentTargetToken();
     try {
       this.getUIContext().showAlertDialog({
         title: '未保存的修改',
@@ -4381,7 +4387,7 @@ export struct EditorPage {
         primaryButton: {
           value: this.hubSnap.isUsb() ? '发送并关闭' : '保存并关闭',
           action: (): void => {
-            this.doWrite(true);
+            this.doWrite(true, XyConst.SLOT_A, closeToken);
           }
         },
         secondaryButton: {

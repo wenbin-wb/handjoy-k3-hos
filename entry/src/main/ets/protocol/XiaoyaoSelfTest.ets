@@ -312,6 +312,29 @@ export function runXiaoyaoSelfTest(): Array<XyTestItem> {
   t17m.keys = [mkKey(XyOp.TYPE_CLICK, 26, 1000, 2000)];
   check(items, 'type17 鼠标键分支', '81 01 02 02 D8 04 E8 03', streamOf(t17m));
 
+  // #98：新基准 zc.c(int)：27→3、28→240、29→241，27/28/29 走鼠标键分支（旧表把它们判键盘）
+  const t1m27: XyConfig = baseCfg();
+  t1m27.keys = [mkKey(XyOp.TYPE_NORMAL, 27, 1000, 2000)];
+  check(items, '#98 type1 + 鼠标中键 27 → 鼠标键分支 81 01 03 00', '81 01 03 00 D8 04 E8 03',
+    streamOf(t1m27));
+  const t1m28: XyConfig = baseCfg();
+  t1m28.keys = [mkKey(XyOp.TYPE_NORMAL, 28, 1000, 2000)];
+  check(items, '#98 type1 + 滚轮 28 → 鼠标键分支，d=240（不是 usage 0）', '81 01 F0 00 D8 04 E8 03',
+    streamOf(t1m28));
+  const t1m29: XyConfig = baseCfg();
+  t1m29.keys = [mkKey(XyOp.TYPE_NORMAL, 29, 1000, 2000)];
+  check(items, '#98 type1 + 滚轮 29 → 鼠标键分支，d=241', '81 01 F1 00 D8 04 E8 03', streamOf(t1m29));
+  check(items, '#98 isMouseBranchKey 27/28/29、isMouseKey 28/29 均为 true',
+    'true,true,true,true,true', [
+      XiaoyaoCodec.isMouseBranchKey(27), XiaoyaoCodec.isMouseBranchKey(28),
+      XiaoyaoCodec.isMouseBranchKey(29), XiaoyaoCodec.isMouseKey(28), XiaoyaoCodec.isMouseKey(29)
+    ].join(','));
+  const t1m27Dec: XyConfig = XiaoyaoCodec.decode(XiaoyaoCodec.encode(t1m27, SCREEN_MIN));
+  check(items, '#98 鼠标中键 27 decode→encode 逐字节一致、回读 keyCode=27',
+    `27|${hex(XiaoyaoCodec.encode(t1m27, SCREEN_MIN))}`,
+    `${t1m27Dec.keys.length > 0 ? t1m27Dec.keys[0].keyCode : -1}|` +
+      `${hex(XiaoyaoCodec.encode(t1m27Dec, SCREEN_MIN))}`);
+
   // 14. acd type20（辅助射击）：repeatSupport 两套输出 + switchKey 两种前缀
   const t20: XyConfig = baseCfg();
   t20.keys = [mkKey(XyOp.TYPE_FIREKEY_SUPPORT, 25, 1000, 2000)];

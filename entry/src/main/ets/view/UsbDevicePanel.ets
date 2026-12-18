@@ -350,6 +350,8 @@ export struct UsbDevicePanel {
       return;
     }
     const displayName: string = meta.title.length > 0 ? meta.title : meta.name;
+    // #107：固化确认框目标 token；确认后切换了 active 设备则 writeMapping 中止（不写到 BLE）
+    const targetToken: string = this.hub.currentTargetToken();
     try {
       this.getUIContext().showAlertDialog({
         title: '覆盖幽眼里的映射？',
@@ -359,7 +361,7 @@ export struct UsbDevicePanel {
         primaryButton: {
           value: '确认写入',
           action: (): void => {
-            this.doWriteMapping(meta);
+            this.doWriteMapping(meta, targetToken);
           }
         },
         secondaryButton: {
@@ -374,7 +376,7 @@ export struct UsbDevicePanel {
     }
   }
 
-  private async doWriteMapping(meta: EditedMappingMeta): Promise<void> {
+  private async doWriteMapping(meta: EditedMappingMeta, expectedTarget: string = ''): Promise<void> {
     if (this.applying || !this.hubSnap.connected) {
       return;
     }
@@ -393,6 +395,7 @@ export struct UsbDevicePanel {
       const opts: DeviceWriteOptions = new DeviceWriteOptions();
       opts.slot = XyConst.SLOT_A;
       opts.screenMin = this.screenMin();
+      opts.targetToken = expectedTarget;
       const result: DeviceWriteResult = await this.hub.writeMapping(m, opts);
       if (result.message.length > 0) {
         this.toastLong(result.message);
