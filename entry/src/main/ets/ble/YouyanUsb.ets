@@ -16,7 +16,7 @@
 import { BusinessError, usbManager } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AppLog } from '../common/AppLog';
-import { YouyanFrame, YouyanFrameReader } from '../protocol/YouyanProtocol';
+import { YouyanBytes, YouyanFrame, YouyanFrameReader } from '../protocol/YouyanProtocol';
 
 /** USB 相关错误码（SDK d.ts；集中常量避免魔法值） */
 export class YouyanUsbCode {
@@ -516,6 +516,7 @@ export class YouyanUsb {
         return;
       }
       if (length > 0) {
+        AppLog.debug(YouyanUsb.TAG, `AOA 收到 ${length} 字节`);
         this.onChunk(new Uint8Array(buffer, 0, length));
       } else {
         await this.sleep(YouyanUsb.EMPTY_READ_BACKOFF_MS);
@@ -619,6 +620,9 @@ export class YouyanUsb {
     while (written < bytes.byteLength) {
       try {
         const n: number = await fileIo.write(fd, bytes.slice(written));
+        if (n > 0 && written === 0) {
+          AppLog.debug(YouyanUsb.TAG, `AOA 发送 ${bytes.byteLength} 字节`);
+        }
         if (n <= 0) {
           AppLog.warn(YouyanUsb.TAG, `USB 写返回 ${n}（已写 ${written}/${bytes.byteLength}）`);
           return false;

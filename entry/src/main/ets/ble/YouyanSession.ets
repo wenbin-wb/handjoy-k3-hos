@@ -4,10 +4,12 @@
  * 与 K3 的 HjSession 完全独立（BLE 与 USB 两条线；K3 流程不受影响）。协议负载见
  * `protocol/YouyanProtocol.ets`（新基准 Android v1.30.3.3326，docs/31）。
  */
-import { YouyanAccessoryInfo, YouyanLink, YouyanModels, YouyanUsb } from './YouyanUsb';
+import { YouyanAccessoryInfo, YouyanModels, YouyanUsb } from './YouyanUsb';
 import {
-  K5GunConfig, RandomState, YouyanBytes, YouyanCmd, YouyanConst, YouyanFrame, YouyanProtocol, YouyanVersion
+  K5GunConfig, RandomState, YouyanBytes, YouyanCmd, YouyanConst, YouyanFrame, YouyanInputParser, YouyanProtocol,
+  YouyanVersion
 } from '../protocol/YouyanProtocol';
+import { HjInputEvent } from '../protocol/HjProtocol';
 import { SettingsStore } from '../common/SettingsStore';
 import { AppLog } from '../common/AppLog';
 
@@ -75,6 +77,9 @@ export class YouyanSnapshot {
 export class YouyanListener {
   onState: (s: YouyanSnapshot) => void = (s: YouyanSnapshot): void => {
   };
+  /** USB 幽眼输入事件（1,1 KEY_MOUSE）：与 BLE 的 HjInputEvent 同构，供「按键测试」页使用 */
+  onInput: (ev: HjInputEvent) => void = (ev: HjInputEvent): void => {
+  };
 }
 
 export class YouyanSession {
@@ -92,6 +97,9 @@ export class YouyanSession {
   private listeners: Array<YouyanListener> = [];
   private initialized: boolean = false;
   private sessionSeq: number = 0;
+  private inputParser: YouyanInputParser = new YouyanInputParser();
+  /** flash log 分块：已发出上一块、等回包；收到回包才发下一块（Android FlashLogActivity） */
+  private flashPending: boolean = false;
 
   /** 把 USB 回调接到本会话（幂等） */
   init(): void {
@@ -173,6 +181,7 @@ export class YouyanSession {
   refreshAccessory(): void {
     const info: YouyanAccessoryInfo | null = this.usb.enumerate();
     const has: boolean = info !== null;
+    const hadAccessory: boolean = this.state.hasAccessory;
     let changed: boolean = has !== this.state.hasAccessory;
     if (has && info !== null) {
       if (info.model !== this.state.model || info.serialNumber !== this.state.accessory?.serialNumber) {
@@ -181,9 +190,20 @@ export class YouyanSession {
     }
     this.state.hasAccessory = has;
     this.state.accessory = info;
+    // 重新插线是一次新的会话起点：清掉上一次连接失败遗留的错误，避免新设备一出现就带着旧红字。
+    if (!hadAccessory && has && this.state.errorText.length > 0) {
+      this.state.errorText = '';
+      changed = true;
+    }
     if (!this.state.connected && info !== null) {
       this.state.model = info.model;
       this.state.deviceType = info.deviceType;
+    }
+    // 拔出后不保留旧型号：否则切换设备面板/首页会同时显示旧型号与「未检测到」。
+    if (!has && !this.state.connected && (this.state.model.length > 0 || this.state.deviceType !== -1)) {
+      this.state.model = '';
+      this.state.deviceType = -1;
+      changed = true;
     }
     if (this.state.connected && !has) {
       this.disconnect();
@@ -240,6 +260,13 @@ export class YouyanSession {
     this.state.audioReverse = -1;
     this.state.micVolume = -1;
     this.state.ori = -1;
+    // 重连不保留上次会话的日志/随机测试/未知帧提示。
+    this.state.randomTesting = false;
+    this.state.flashLogLen = -1;
+    this.state.flashLogHex = '';
+    this.state.lastFrameText = '';
+    this.flashPending = false;
+    this.inputParser.reset();
     this.emitState();
     AppLog.info('usb', `幽眼 USB 已连接（${this.state.model}，deviceType=${this.state.deviceType}）`);
     await this.readInitial();
@@ -253,6 +280,7 @@ export class YouyanSession {
     this.state.connected = false;
     this.state.connecting = false;
     this.state.statusText = '未连接';
+    this.state.errorText = '';
     if (was) {
       AppLog.info('usb', '幽眼 USB 已断开');
     }
@@ -302,7 +330,7 @@ export class YouyanSession {
     for (let i = 0; i < YouyanConst.GUN_GROUPS; i++) {
       await this.send(YouyanProtocol.readK5GunConfig(i));
     }
-    if (this.state.model === YouyanModels.K6) {
+    if (this.state.model === YouyanModels.K6 || this.state.model === YouyanModels.NEW_K5) {
       await this.send(YouyanProtocol.readAudioReverse());
       await this.send(YouyanProtocol.readMicVolume());
     }
@@ -322,7 +350,7 @@ export class YouyanSession {
       for (let i = 0; i < YouyanConst.GUN_GROUPS; i++) {
         await this.send(YouyanProtocol.readK5GunConfig(i));
       }
-      if (this.state.model === YouyanModels.K6) {
+      if (this.state.model === YouyanModels.K6 || this.state.model === YouyanModels.NEW_K5) {
         await this.send(YouyanProtocol.readAudioReverse());
         await this.send(YouyanProtocol.readMicVolume());
       }
@@ -409,11 +437,33 @@ export class YouyanSession {
 
   // ──────────────────────────────────────── 收包
 
+  private emitInput(ev: HjInputEvent): void {
+    for (let i = 0; i < this.listeners.length; i++) {
+      try {
+        this.listeners[i].onInput(ev);
+      } catch (e) {
+        AppLog.warn('usb', '幽眼输入事件回调异常', e);
+      }
+    }
+  }
+
   private onFrame(frame: YouyanFrame): void {
+    AppLog.debug('usb', `幽眼回包 cmd=${frame.cmd1},${frame.cmd2} len=${frame.data.length}`);
     const cmd: number = frame.cmd();
     const d: Uint8Array = frame.data;
     let known: boolean = true;
     switch (cmd) {
+      case YouyanCmd.KEY_MOUSE: {
+        // Android air：USB 输入帧；fw>=8.11 才处理滚轮（8.9.256 的 D4 不处理）
+        const evs: Array<HjInputEvent> = [];
+        const fw: YouyanVersion = this.state.fw;
+        const wheelOk: boolean = fw.major > 8 || (fw.major === 8 && fw.minor >= 11);
+        this.inputParser.parse(d, evs, wheelOk);
+        for (let i = 0; i < evs.length; i++) {
+          this.emitInput(evs[i]);
+        }
+        break;
+      }
       case YouyanCmd.MAIN_VERSION: {
         this.state.fw = YouyanProtocol.parseMainVersion(d);
         break;
@@ -471,13 +521,17 @@ export class YouyanSession {
       }
       case YouyanCmd.FLASH_LOG_LEN: {
         this.state.flashLogLen = YouyanProtocol.parseFlashLogLen(d);
+        this.state.flashLogHex = '';
+        this.flashPending = false;
         if (this.state.flashLogLen > 0) {
-          awaitClip(this, 0, this.state.flashLogLen);
+          this.requestFlashChunk();
         }
         break;
       }
       case YouyanCmd.FLASH_LOG: {
         this.state.flashLogHex += YouyanBytes.hex(d);
+        this.flashPending = false;
+        this.requestFlashChunk();
         break;
       }
       default: {
@@ -492,23 +546,27 @@ export class YouyanSession {
     this.emitState();
   }
 
-  /** 读 flash 日志的下一块（供 onFrame 里的 FLASH_LOG_LEN 回调；外部不用调） */
-  async readFlashLogChunk(addr: number, len: number): Promise<void> {
-    await this.send(YouyanProtocol.readFlashLog(addr, len));
-  }
-}
-
-/** 读 flash 日志分块（≤256B 一次；`ago` 只有 addr/len 两个 u32） */
-function awaitClip(session: YouyanSession, addr: number, total: number): void {
-  if (total <= 0) {
-    return;
-  }
-  const chunk: number = total > 256 ? 256 : total;
-  session.readFlashLogChunk(addr, chunk).then((): void => {
-    if (addr + chunk < total) {
-      awaitClip(session, addr + chunk, total);
+  /**
+   * 请求 flash log 的下一块：按 Android FlashLogActivity，一块 194 字节、ago(addr, 总长度)，
+   * 收到 2,82 回包后才发下一块（旧实现写 256 块并立刻连发，未对 Android）。
+   */
+  private requestFlashChunk(): void {
+    if (this.flashPending) {
+      return;
     }
-  }, (e: Error): void => {
-    AppLog.warn('usb', '读取 flash 日志失败', e);
-  });
+    const total: number = this.state.flashLogLen;
+    const got: number = Math.floor(this.state.flashLogHex.length / 2);
+    if (total <= 0 || got >= total) {
+      return;
+    }
+    this.flashPending = true;
+    this.send(YouyanProtocol.readFlashLog(got, total)).then((ok: boolean): void => {
+      if (!ok) {
+        this.flashPending = false;
+      }
+    }, (e: Error): void => {
+      this.flashPending = false;
+      AppLog.warn('usb', '读取 flash 日志失败', e);
+    });
+  }
 }

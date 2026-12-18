@@ -15,6 +15,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, StatusChip, ActionTile } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
+import { compactDeviceName, deviceModelImage, rssiImage, rssiLabel } from '../view/DeviceArt';
 import { showToast } from '../view/Toast';
 import { RecoilEditDialog } from '../view/Dialogs';
 
@@ -233,15 +234,46 @@ export struct DevicePage {
   basicCard(): void {
     SectionCard({ title: '连接' }) {
       Column({ space: 6 }) {
-        Row() {
-          Text(this.snap.deviceName.length > 0 ? this.snap.deviceName : '未连接')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-          Blank()
-          StatusChip({ text: this.snap.connected ? '在线' : '离线', kind: this.snap.connected ? 1 : 0 })
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(deviceModelImage(this.snap.capability.type,
+              this.snap.capability.label.length > 0 ? this.snap.capability.label : this.snap.deviceName))
+              .width(78)
+              .height(52)
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+          }
+          .width(98)
+          .height(64)
+          .backgroundColor($r('app.color.device_plate'))
+          .borderRadius(12)
+          .clip(true)
+
+          Column({ space: 6 }) {
+            Text(this.snap.deviceName.length > 0 ? compactDeviceName(this.snap.deviceName) : '未连接')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Row({ space: 8 }) {
+              StatusChip({ text: this.snap.connected ? '已连接' : '未连接', kind: this.snap.connected ? 1 : 0 })
+              if (this.snap.rssi !== 0 && this.snap.connected) {
+                Image(rssiImage(this.snap.rssi))
+                  .width(20)
+                  .height(20)
+                  .objectFit(ImageFit.Contain)
+                  .draggable(false)
+                  .accessibilityText(rssiLabel(this.snap.rssi))
+              }
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
         // #86：设备地址（MAC）/ 协议代际 / 信号 = 技术信息，仅专业模式显示
         if (this.snap.developerMode) {
           InfoRow({ label: '设备地址', value: this.snap.deviceId.length > 0 ? this.snap.deviceId : '-' })
@@ -253,7 +285,7 @@ export struct DevicePage {
         InfoRow({ label: '设备型号', value: this.modelText() })
         if (this.snap.statusText.length > 0) {
           Text(this.snap.statusText)
-            .fontSize(10)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
         }
@@ -293,20 +325,20 @@ export struct DevicePage {
         Row() {
           Column({ space: 3 }) {
             Text(this.slotTitle(1))
-              .fontSize(12)
+              .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
             Text('Win+Alt+1 切换')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Column({ space: 3 }) {
             Text(this.slotTitle(2))
-              .fontSize(12)
+              .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
             Text('Win+Alt+2 切换')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
@@ -325,7 +357,7 @@ export struct DevicePage {
         }
         .width('100%')
         Text('游戏中按 Win+Alt+1 / 2 切换两套键位；配置写入键盘后可脱离 App 使用。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
@@ -347,7 +379,7 @@ export struct DevicePage {
       '键盘里可以保存两套键位：配置 1（常用 / 自动）和配置 2（备用 / 手动），' +
       '游戏中按 Win+Alt+1 / 2 随时切换。\n\n' +
       '* 怎么把方案写进键盘？\n' +
-      '首页 → 选游戏 / 换方案 → 直接写入键盘（推荐）；或在编辑器「更多」菜单里选' +
+      '首页 → 选择方案 / 换游戏 → 写入键盘；或在编辑器「保存 / 更多」菜单里选' +
       '「保存到键盘 · 配置 1（常用 / 自动）」或「配置 2（备用 / 手动）」。\n' +
       '写入后可以脱离 App 使用，无需保持 App 在前台。\n\n' +
       '* 会互相覆盖吗？\n' +
@@ -472,7 +504,7 @@ export struct DevicePage {
         if (this.snap.connected && !this.canSetRecoil()) {
           // 门禁（#11）：非 V2 或非 type 3/6 机型不展示任何写入控件，只给出原因
           Text(this.recoilUnavailableReason())
-            .fontSize(11)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
         } else {
@@ -481,7 +513,7 @@ export struct DevicePage {
             ForEach(this.recoilValues(), (v: number, idx: number) => {
               Column({ space: 4 }) {
                 Text(`压枪档 ${idx + 1}`)
-                  .fontSize(10)
+                  .fontSize($r('app.float.font_caption'))
                   .fontColor($r('app.color.text_tertiary'))
                 Text(this.recoilReady() ? `${v}` : '--')
                   .fontSize(20)
@@ -522,21 +554,21 @@ export struct DevicePage {
           }
           .width('100%')
 
-          // #83：按 iOS HJKeyShootPressView 原文补全：4 档切换 + 【辅助射击】按键前置条件
-          Text('游戏中按 Win/Ctrl + 1 / 2 / 3 / 4 快捷切换第 1–4 组压枪力度；需在键位配置中设置【辅助射击】按键后生效。')
-            .fontSize(10)
+          // 4 档快捷键说明：辅助射击(type20)专属属性面板尚未实现，不能引导玩家去不存在的编辑器入口。
+          Text('游戏中按 Win/Ctrl + 1 / 2 / 3 / 4 快捷切换第 1–4 组压枪力度；力度可在本页调节（辅助射击按键配置暂未开放）。')
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
             .lineHeight(16)
 
           Row({ space: 10 }) {
             Text(`正在编辑：压枪档 ${this.recoilEditIdx + 1}`)
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
             Button('从键盘读取 4 档')
               .height($r('app.float.touch_min'))
-              .fontSize(12)
+              .fontSize($r('app.float.font_body'))
               .backgroundColor($r('app.color.btn_secondary_bg'))
               .fontColor($r('app.color.text_primary'))
               .enabled(this.snap.connected && !this.recoilBusy)
@@ -550,7 +582,7 @@ export struct DevicePage {
 
           // 从外设 4 组存档复制一组到「当前编辑配置」：整包写回 0x2011（目标组=源组力度），需确认
           Text(`复制键盘里的存档到当前压枪档（压枪档 ${this.recoilEditIdx + 1}）：`)
-            .fontSize(10)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
           Row({ space: 6 }) {
@@ -559,7 +591,7 @@ export struct DevicePage {
                 .layoutWeight(1)
                 .height($r('app.float.touch_min'))
                 .padding(0)
-                .fontSize(12)
+                .fontSize($r('app.float.font_body'))
                 .backgroundColor($r('app.color.btn_secondary_bg'))
                 .fontColor($r('app.color.text_primary'))
                 .enabled(this.canSetRecoil() && this.recoilReady() && idx !== this.recoilEditIdx && !this.recoilBusy)
@@ -573,7 +605,7 @@ export struct DevicePage {
 
           Row({ space: 10 }) {
             Text(`${DevicePage.RECOIL_COUNT} 档压枪力度：每档 ${DevicePage.RECOIL_MIN}–${DevicePage.RECOIL_MAX}，数值越大压枪越强`)
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
               .layoutWeight(1)
           }
@@ -581,7 +613,7 @@ export struct DevicePage {
 
           if (this.recoilBusy) {
             Text('正在写入压枪档…')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.warning'))
               .width('100%')
           }
@@ -796,7 +828,7 @@ export struct DevicePage {
               .fontColor($r('app.color.text_primary'))
             Blank()
             Text(this.settingReason('pad'))
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .width('100%')
@@ -805,25 +837,33 @@ export struct DevicePage {
             Button('绝对')
               .layoutWeight(1)
               .height($r('app.float.touch_min'))
-              .backgroundColor($r('app.color.btn_secondary_bg'))
-              .fontColor($r('app.color.text_primary'))
+              .backgroundColor(this.snap.padType === HjPadType.ABSOLUTE ?
+                $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+              .fontColor(this.snap.padType === HjPadType.ABSOLUTE ?
+                $r('app.color.text_on_brand') : $r('app.color.text_primary'))
+              .borderRadius($r('app.float.radius_button'))
               .enabled(this.canSetPadType())
               .onClick(async () => {
                 const ok: boolean = await this.session.setPadType(HjPadType.ABSOLUTE);
                 showToast(this.getUIContext(), ok ? '触摸板=绝对 已生效' : '触摸板=绝对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为绝对模式')
+              .accessibilitySelected(this.snap.padType === HjPadType.ABSOLUTE)
             Button('相对')
               .layoutWeight(1)
               .height($r('app.float.touch_min'))
-              .backgroundColor($r('app.color.btn_secondary_bg'))
-              .fontColor($r('app.color.text_primary'))
+              .backgroundColor(this.snap.padType === HjPadType.RELATIVE ?
+                $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+              .fontColor(this.snap.padType === HjPadType.RELATIVE ?
+                $r('app.color.text_on_brand') : $r('app.color.text_primary'))
+              .borderRadius($r('app.float.radius_button'))
               .enabled(this.canSetPadType())
               .onClick(async () => {
                 const ok: boolean = await this.session.setPadType(HjPadType.RELATIVE);
                 showToast(this.getUIContext(), ok ? '触摸板=相对 已生效' : '触摸板=相对 设置失败（见错误提示）', AppConst.TOAST_DEFAULT_MS);
               })
               .accessibilityText('设置触摸板为相对模式')
+              .accessibilitySelected(this.snap.padType === HjPadType.RELATIVE)
           }
           .width('100%')
         }
@@ -838,41 +878,25 @@ export struct DevicePage {
               .fontColor($r('app.color.text_primary'))
             Blank()
             Text(this.settingReason('keymap'))
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .width('100%')
 
-          Row({ space: 8 }) {
-            ForEach([1, 2, 3, 4, 5, 6, 7, 8], (slot: number) => {
-              Button(`${slot}`)
-                .layoutWeight(1)
-                .height($r('app.float.touch_min'))
-                .padding(0)
-                .fontSize(12)
-                .backgroundColor($r('app.color.btn_secondary_bg'))
-                .fontColor($r('app.color.text_primary'))
-                .enabled(this.canSetKeymap())
-                .onClick(() => {
-                  this.targetSlot = slot;
-                  this.session.requestKeymap(slot);
-                  this.keymapHint = `已请求键位槽 ${slot}，回包稍后显示`;
-                })
-                .accessibilityText(`读取键位槽 ${slot}`)
-            }, (slot: number) => `${slot}`)
-          }
-          .width('100%')
+          // 4 × 2 槽位网格：每个热区≥44vp，且当前读取的槽位有明确选中态。
+          this.keymapSlotRow(1)
+          this.keymapSlotRow(5)
 
           if (this.keymapHint.length > 0) {
             Text(this.keymapHint)
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
               .width('100%')
           }
 
           if (this.snap.cjzcKeys.length > 0) {
             Text(`槽位 ${this.snap.cjzcSlot} 回包：${this.cjzcNames(this.snap.cjzcKeys)}`)
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .width('100%')
               .padding(8)
@@ -882,7 +906,7 @@ export struct DevicePage {
 
           if (this.capturing) {
             Text(`录制中（${this.capturedKeys.length}/7）：${this.cjzcNames(this.capturedKeys)}`)
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.warning'))
               .width('100%')
           }
@@ -919,6 +943,32 @@ export struct DevicePage {
   }
 
   @Builder
+  keymapSlotRow(start: number): void {
+    Row({ space: 8 }) {
+      ForEach([start, start + 1, start + 2, start + 3], (slot: number) => {
+        Button(`${slot}`)
+          .layoutWeight(1)
+          .height($r('app.float.touch_min'))
+          .padding(0)
+          .fontSize($r('app.float.font_body'))
+          .fontWeight(FontWeight.Medium)
+          .backgroundColor(this.targetSlot === slot ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
+          .fontColor(this.targetSlot === slot ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
+          .borderRadius($r('app.float.radius_button'))
+          .enabled(this.canSetKeymap())
+          .onClick(() => {
+            this.targetSlot = slot;
+            this.session.requestKeymap(slot);
+            this.keymapHint = `已请求键位槽 ${slot}，回包稍后显示`;
+          })
+          .accessibilityText(`读取键位槽 ${slot}`)
+          .accessibilitySelected(this.targetSlot === slot)
+      }, (slot: number) => `slot-${slot}`)
+    }
+    .width('100%')
+  }
+
+  @Builder
   firmwareCard(): void {
     SectionCard({ title: '固件升级', subtitle: '暂不提供，避免变砖' }) {
       Column({ space: 6 }) {
@@ -928,12 +978,12 @@ export struct DevicePage {
         InfoRow({ label: '升级链路判定', value: this.oadText() })
         Text('升级链路（按 docs/08 逆向结论）：主固件走 TI 风格 OAD（服务 F000FFC0），兼容固件走 Chip559 OAD（F000FFD0），' +
           '数据统一为 16 字节块写入，设备 notify 驱动逐块推进。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
         Text('为避免设备变砖，本版本只读不写：原实现无回读校验、无断点续传、进度≥99% 时错误会被当作成功。' +
           '写入功能需在真实设备上完成断电/断连/CRC 校验联调后再开放。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.warning'))
           .width('100%')
       }
@@ -948,7 +998,7 @@ export struct DevicePage {
         Text(this.snap.servicesText.length > 0
           ? (this.showServices ? this.snap.servicesText : '已获取服务列表，展开查看')
           : '连接后可以看设备提供的服务')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .fontFamily('monospace')
           .width('100%')

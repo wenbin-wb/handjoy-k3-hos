@@ -19,7 +19,7 @@ import { HjConnectType } from '../common/HjConst';
 import { EditControl, EditMapping } from '../protocol/EditModel';
 import { EditCodec, EditConst } from '../protocol/EditCodec';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
-import { MACRO_RUN_LOOP, MACRO_RUN_SINGLE, MACRO_TYPE_CLICK, MACRO_TYPE_SLIDE, MacroAction, MacroDef } from '../protocol/MacroModel';
+import { MACRO_RUN_LOOP, MACRO_RUN_SINGLE, MACRO_TYPE_SLIDE, MacroAction, MacroDef } from '../protocol/MacroModel';
 import { MacroCodec } from '../protocol/MacroCodec';
 import { MacroBindingInfo, MacroStore, MacroWritePlan } from '../protocol/MacroStore';
 import { EditorMacroPanel, EditorMacroPanelCallbacks } from '../view/EditorMacroPanel';
@@ -28,7 +28,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { AppLog } from '../common/AppLog';
-import { RouteName , AppConst} from '../common/AppConst';
+import { RouteName, AppConst, StoreKey } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { GameNameDialog, SaveGuideDialog } from '../view/Dialogs';
 import { SaveDataPanel, LoadDataPanel } from '../view/EditorOverlays';
@@ -106,7 +106,7 @@ export struct EditorPage {
   @State insetTop: number = EditorSafeArea.MIN_VP;
   @State insetRight: number = EditorSafeArea.MIN_VP;
   @State insetBottom: number = EditorSafeArea.MIN_VP;
-  /** #86：空画布 3 步引导「不再提示」只记本进程（AppStorage），不落盘、不改 SettingsStore */
+  /** 空画布 3 步引导「不再提示」；EntryAbility.onCreate 先绑定 PersistentStorage 再灌入 AppStorage。 */
   @StorageLink('editorGuideDismissed') guideDismissed: boolean = false;
   /** #86：「更多 → 使用帮助」浮层开关（页面内浮层，不新建路由） */
   @State helpVisible: boolean = false;
@@ -241,6 +241,9 @@ export struct EditorPage {
   @State delY: number = -1;
   @State delW: number = 0;
   @State delH: number = 0;
+  /** 工具栏拖动偏移（vp）；轻点把手复位。工具栏走 position 移动，onAreaChange 会刷新删除区。 */
+  @State toolbarShiftX: number = 0;
+  @State toolbarShiftY: number = 0;
   /** 画布在窗口中的全局原点（Issue #39：删除区是工具栏全局坐标，控件位置是画布局部坐标，需换算） */
   private canvasOriginX: number = 0;
   private canvasOriginY: number = 0;
@@ -258,6 +261,18 @@ export struct EditorPage {
     this.delY = (n.globalPosition.y as number) - this.canvasOriginY;
     this.delW = n.width as number;
     this.delH = n.height as number;
+  }
+
+  private toolbarBaseTop(): number {
+    return Math.max(EditorPage.TOOLBAR_MIN_TOP, this.insetTop + EditorPage.TOOLBAR_SAFE_GAP);
+  }
+
+  /** 按画布范围夹紧工具栏偏移；位置变化会触发 NavDestination 子节点 onAreaChange，删除区随徽标自动更新。 */
+  private moveToolbarTo(x: number, y: number): void {
+    const maxX: number = Math.max(0, this.canvasW / 2 - EditorPage.TOOLBAR_DRAG_GUARD_VP / 2);
+    const maxY: number = Math.max(0, this.canvasH - this.toolbarBaseTop() - EditorPage.TOOLBAR_BOTTOM_GUARD_VP);
+    this.toolbarShiftX = this.clamp(x, -maxX, maxX);
+    this.toolbarShiftY = this.clamp(y, 0, maxY);
   }
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
@@ -344,10 +359,14 @@ export struct EditorPage {
     this.refreshAvoidAreas(win);
   };
   /** #86：引导「不再提示」AppStorage 键（须与 @StorageLink 字面量一致） */
-  private static readonly GUIDE_KEY: string = 'editorGuideDismissed';
+  private static readonly GUIDE_KEY: string = StoreKey.EDITOR_GUIDE_DISMISSED;
   /** #86：工具栏顶部最小间距（原 topMargin=33）与安全区追加间距 */
   private static readonly TOOLBAR_MIN_TOP: number = 33;
   private static readonly TOOLBAR_SAFE_GAP: number = 28;
+  /** 工具栏横向拖动防出屏预留（含截图透明度滑杆时的最大宽度约 470vp）。 */
+  private static readonly TOOLBAR_DRAG_GUARD_VP: number = 470;
+  /** 工具栏纵向拖动时底部至少留出的高度（vp）。 */
+  private static readonly TOOLBAR_BOTTOM_GUARD_VP: number = 72;
 
   /**
    * #83：注册窗口避让区监听（aboutToAppear 调）。getLastWindow 晚到回调用 avoidSeq 丢弃。
@@ -443,7 +462,7 @@ export struct EditorPage {
 
   async aboutToAppear(): Promise<void> {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    // #86：引导「不再提示」只记本进程（AppStorage）；已点过则保持 true，不落盘
+    // 引导状态已在 EntryAbility.onCreate 绑定 PersistentStorage，此时 @StorageLink 读到的是持久值。
     if (AppStorage.get<boolean>(EditorPage.GUIDE_KEY) === undefined) {
       AppStorage.setOrCreate<boolean>(EditorPage.GUIDE_KEY, false);
     }
@@ -870,6 +889,8 @@ export struct EditorPage {
             bgVisible: this.bgVisible,
             bgOpacity: this.bgOpacity,
             developerMode: this.snap.developerMode,
+            toolbarOffsetX: this.toolbarShiftX,
+            toolbarOffsetY: this.toolbarShiftY,
             callbacks: this.toolbarCb
           })
         }
@@ -878,7 +899,8 @@ export struct EditorPage {
         // #83：工具栏按 AvoidArea 左右内缩；顶部在原 33vp 与「安全区 + 28vp」取大，
         // 避免挖孔/状态栏包住工具栏，也避免与下方状态摘要行叠字
         .padding({ left: this.insetLeft, right: this.insetRight })
-        .margin({ top: Math.max(EditorPage.TOOLBAR_MIN_TOP, this.insetTop + EditorPage.TOOLBAR_SAFE_GAP) })
+        // 拖动把手移动工具栏：用 position 改变布局位置（而非单纯 translate），设备删除区 onAreaChange 会随之刷新。
+        .position({ x: this.toolbarShiftX, y: this.toolbarBaseTop() + this.toolbarShiftY })
         // #86：首次未导入截图时的 3 步对齐卡片（放在面板/浮层之前 → 打开面板时自动被盖住）。
         // 卡片只占中间区域，外层用 HitTestMode.Transparent 让卡片外的点击继续落到画布。
         if (this.guideCardShowing()) {
@@ -952,17 +974,16 @@ export struct EditorPage {
             y: this.flyY - EditorPage.KEY_SIZE_VP / 2
           })
         }
-        // 顶部左侧状态（摘要 + 提示）——面板打开时隐藏：面板是整屏纯黑（原版无状态行），
-        // 状态行在面板之上会与右栏标题叠字
+        // 顶部左侧状态（摘要 + 提示）——属性面板打开时隐藏，避免与右侧浮动面板/遮罩叠字。
         if (this.panelTab === 0) {
           Row({ space: 8 }) {
             Text(this.summaryText())
               .fontSize(11)
               .fontColor($r('app.color.editor_text_strong'))
             Text(this.status)
-              .fontSize(10)
-              .fontColor($r('app.color.editor_text_warning'))
-              .constraintSize({ maxWidth: '50%' })
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.editor_text_primary'))
+              .layoutWeight(1)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
@@ -1105,6 +1126,12 @@ export struct EditorPage {
     const cb: EditorToolbarCallbacks = this.toolbarCb;
     cb.onAreaChange = (n: Area): void => {
       this.recordDelZone(n);
+    };
+    cb.onToolbarOffset = (x: number, y: number): void => {
+      this.moveToolbarTo(x, y);
+    };
+    cb.onToolbarReset = (): void => {
+      this.moveToolbarTo(0, 0);
     };
     cb.onAddKbm = (): void => {
       this.addSpecialKey('kbm');
@@ -1401,7 +1428,7 @@ export struct EditorPage {
   // ---------------- 浮动面板（属性 / 列表 / 存档） ----------------
 
   /**
-   * 设置面板容器：整屏两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入）；
+   * 设置面板容器：本应用重做为右侧浮动两栏（原版 DragViewConfigContainer 为整屏 FrameLayout，300ms 淡入）；
    * panelTab=4 为「切换数据」独立浮层组件、panelTab=5 为「保存到本地」独立浮层组件
    * （原版 DragViewLoadContainer / DragViewSaveContainer：编辑器内浮层，不是独立页面）。
    */
@@ -1505,6 +1532,7 @@ export struct EditorPage {
           badgeOpacity: this.flyActive && !this.flyLanded ? 0 : 1,
           badgeIconKind: this.cfgBadgeIconKind(),
           doc: this.cfgDoc(),
+          positionText: this.cfgPositionText(),
           isDirection: this.isDirectionSelected(),
           isMotion: this.isMotionSelected(),
           isMouse: this.isMouseSelected(),
@@ -1757,8 +1785,15 @@ export struct EditorPage {
     // #86 修复（中-4）：引导卡打开时冻结画布子树交互，点/拖卡片正文不会再落到下层画布/按键
     .enabled(!this.guideCardShowing())
     .onAreaChange((oldArea: Area, newArea: Area) => {
+      const prevW: number = this.canvasW;
+      const prevH: number = this.canvasH;
       this.canvasW = Number(newArea.width);
       this.canvasH = Number(newArea.height);
+      if (prevW !== this.canvasW || prevH !== this.canvasH) {
+        // 窗口尺寸变化后旧偏移可能落到屏外，复位到顶部居中。
+        this.toolbarShiftX = 0;
+        this.toolbarShiftY = 0;
+      }
       // #39：记录画布全局原点，删除区（工具栏全局坐标）与控件（画布局部坐标）统一换算
       this.recordCanvasOrigin(newArea);
       // 画布尺寸变化后按键/摇杆/子触点/方向/视角的 vp 坐标要重算（换算在父页，子组件只读 vpX/vpY）
@@ -1771,7 +1806,7 @@ export struct EditorPage {
   }
 
   // ---------------- 设置面板（1:1 对齐安卓 DragViewConfigContainer） ----------------
-  // 依据：layout-land/drag_view_config.xml —— 左右两栏，整屏高：
+  // 依据：layout-land/drag_view_config.xml —— 左右两栏（原版整屏高；本应用重做为右侧浮窗）：
   //   左栏：顶部 80dp「按键图标 + 功能名」，下方 RecyclerView 设置项列表（每行 40dp，点击切换）
   //   右栏：类型名(drag_config_state) + 说明(drag_config_stv_doc) + 专属控件容器(drag_config_fl_container)
   //         + 底部按钮(drag_config_back)
@@ -1882,6 +1917,23 @@ export struct EditorPage {
     return EditorBadgeIcon.DIRECTION;
   }
 
+  /**
+   * 首次打开属性面板时徽标尚未 onAreaChange，按右侧浮动面板的几何预算落点，避免仍飞向旧整屏左上角：
+   * 面板宽 min(76%, 860vp)、左栏 25%、内边距 5+安全区、徽标 40vp 在左栏头部右侧。
+   */
+  private cfgBadgeFallbackX(): number {
+    const padL: number = this.insetLeft + 5;
+    const padR: number = this.insetRight + 5;
+    const panelW: number = Math.min(this.canvasW * 0.76, 860);
+    const innerW: number = Math.max(0, panelW - padL - padR);
+    return Math.max(0, this.canvasW - panelW + padL + innerW * 0.25 - 24);
+  }
+
+  private cfgBadgeFallbackY(): number {
+    // 左栏头部 Row 固定高 80vp，徽标 40vp 在垂直方向居中 → 中心为面板顶 + 内边距 + 40vp。
+    return this.insetTop + 5 + 40;
+  }
+
   /** 点按键：按键飞到面板左上角徽标位（300ms，DragViewConfigContainer.h():307-330）后面板淡入 */
   private openKeyConfig(ctrl: EditControl): void {
     if (this.flyActive) {
@@ -1902,10 +1954,9 @@ export struct EditorPage {
     this.touch();
     this.getUIContext().animateTo({ duration: 300 }, () => {
       // 徽标位中心：徽标实际位置由设置面板徽标的 onAreaChange 实时采集（view/EditorConfigPanel.ets，
-      // 经 panelHost.onBadgeArea 写回 badgeCX/badgeCY；头部右侧，不再写死）；
-      // 尚未采集到时回退到左栏头部的大致位置
-      this.flyX = this.badgeCX > 0 ? this.badgeCX : this.canvasW * 0.25 - 27;
-      this.flyY = this.badgeCY > 0 ? this.badgeCY : 44;
+      // 经 panelHost.onBadgeArea 写回 badgeCX/badgeCY）；首次打开尚未采集时按右侧浮动面板几何兜底。
+      this.flyX = this.badgeCX > 0 ? this.badgeCX : this.cfgBadgeFallbackX();
+      this.flyY = this.badgeCY > 0 ? this.badgeCY : this.cfgBadgeFallbackY();
     });
     this.flyTimer = setTimeout(() => {
       this.flyTimer = -1;
@@ -1986,6 +2037,13 @@ export struct EditorPage {
   private cfgDoc(): string {
     const tick: number = this.renderTick; // 建立 @State 依赖
     return tick >= 0 ? cfgDocByKindAndSel(this.cfgKind(), this.cfgSel()) : '';
+  }
+
+  /** 属性面板摘要用的虚拟画布坐标（设计单位，不是设备写入坐标）。 */
+  private cfgPositionText(): string {
+    const tick: number = this.renderTick;
+    const c: EditControl | null = this.current();
+    return tick < 0 || c === null ? '' : `X ${Math.round(c.x)} · Y ${Math.round(c.y)}`;
   }
 
   /**

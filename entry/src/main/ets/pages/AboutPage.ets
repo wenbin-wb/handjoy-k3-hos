@@ -79,7 +79,7 @@ export struct AboutPage {
           .fontColor($r('app.color.text_primary'))
         // 版本号：连击 5 次切换隐藏调试开关（原版 firmware_debug）
         Text(`v${AppConst.APP_VERSION}`)
-          .fontSize(13)
+          .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_secondary'))
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
           .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -102,17 +102,17 @@ export struct AboutPage {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
             Text('官方网站')
-              .fontSize(14)
+              .fontSize(15)
               .fontColor($r('app.color.text_primary'))
             Text('www.handjoy.com')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
 
           Text('打开')
-            .fontSize(12)
+            .fontSize($r('app.float.font_body'))
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .backgroundColor($r('app.color.brand_soft'))
@@ -129,17 +129,17 @@ export struct AboutPage {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
             Text('微信公众号')
-              .fontSize(14)
+              .fontSize(15)
               .fontColor($r('app.color.text_primary'))
             Text('handjoy66')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
 
           Text('复制')
-            .fontSize(12)
+            .fontSize($r('app.float.font_body'))
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .backgroundColor($r('app.color.brand_soft'))
@@ -163,7 +163,7 @@ export struct AboutPage {
     SectionCard({ title: '版权' }) {
       Column({ space: 6 }) {
         Text('掌趣环球科技有限公司版权所有')
-          .fontSize(12)
+          .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
         if (this.devMode) {
@@ -173,7 +173,7 @@ export struct AboutPage {
         }
         Divider().color($r('app.color.divider'))
         Text('本应用为非官方维护工具，用于个人 HandJoy 键鼠设备的连接、配置与故障诊断，与设备厂商无隶属关系。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)

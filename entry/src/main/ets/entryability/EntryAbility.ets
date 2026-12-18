@@ -17,6 +17,14 @@ export default class EntryAbility extends UIAbility {
     // store 未就绪时 getBool 返回默认 false，会让每次启动的专业模式恒为 false，
     // 与设置页读到的落盘值相反（复核发现的既有缺陷）。
     SettingsStore.init(this.context);
+    // 引导标记必须在页面（尤其 EditorPage 的 @StorageLink）构造前从持久层灌入 AppStorage；
+    // 否则 @StorageLink 先写入默认 false，随后 persistProp 会用内存值覆盖持久值，导致“不再提示”跨重启失效。
+    try {
+      PersistentStorage.persistProp<boolean>(StoreKey.HOME_GUIDE_DISMISSED, false);
+      PersistentStorage.persistProp<boolean>(StoreKey.EDITOR_GUIDE_DISMISSED, false);
+    } catch (e) {
+      AppLog.warn('ui', '初始化引导状态持久化失败', e);
+    }
     HjSession.get().init();
     KeepAlive.init(this.context);
     // #28：冷启动读取保活偏好，否则关掉保活在重启后失效（原仅设置页调用 setEnabled）

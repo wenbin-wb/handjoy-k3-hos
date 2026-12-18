@@ -759,7 +759,7 @@ export class HjSession {
       AppLog.warn('conn', `自动重连已停止（已达上限 ${HjSession.MAX_RECONNECT_ATTEMPTS} 次尝试），可手动重连`);
       this.state.errorText = `自动重连已尝试 ${HjSession.MAX_RECONNECT_ATTEMPTS} 次仍未成功` +
         `（最多 ${HjSession.MAX_RECONNECT_ATTEMPTS} 次）：请确认外设已开机、在手机附近，` +
-        '且没有被其他手机连接；可点「扫描设备」重新连接';
+        '且没有被其他手机连接；可点「扫描附近的设备」重新连接';
       this.emitState();
       return;
     }

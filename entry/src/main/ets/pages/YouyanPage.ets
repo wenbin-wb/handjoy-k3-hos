@@ -12,7 +12,7 @@
  * - 映射写入：本地存档 → `XiaoyaoCodec.encode`（USB 画像 259 → F0 00 尾）→ (1,16)；宏 → (1,18)。
  *   注意：USB **没有回读/ACK**（Android 原版如此），只能确认「已发送」；不假称已校验。
  */
-import { AppConst } from '../common/AppConst';
+import { AppConst, StoreKey } from '../common/AppConst';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
 import { AppLog } from '../common/AppLog';
@@ -21,11 +21,46 @@ import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 import { YouyanSession, YouyanSnapshot, YouyanListener } from '../ble/YouyanSession';
 import { YouyanModels, YouyanLink } from '../ble/YouyanUsb';
-import { K5GunConfig, YouyanBytes, YouyanConst, YouyanProtocol } from '../protocol/YouyanProtocol';
+import { K5GunConfig, YouyanConst, YouyanProtocol } from '../protocol/YouyanProtocol';
 import { EditCodec } from '../protocol/EditCodec';
 import { EditMapping } from '../protocol/EditModel';
 import { MacroStore, MacroWritePlan } from '../protocol/MacroStore';
 import { XiaoyaoCodec } from '../protocol/XiaoyaoCodec';
+
+
+/**
+ * 幽眼数值输入行：必须是 @Component + @Prop。
+ * 原 @Builder numField 的 text 按值传参：连接读回/「刷新设置」把草稿改回设备值时 TextInput 不刷新，
+ * 用户会看到旧值仍以为是设备读到的值。@Prop 才能随父页 @State 更新。
+ */
+@Component
+struct YouyanNumField {
+  @Prop label: string = '';
+  @Prop valueText: string = '';
+  @Prop a11y: string = '';
+  onValueChange: (v: string) => void = (v: string): void => {};
+
+  build() {
+    Row({ space: 8 }) {
+      Text(this.label)
+        .fontSize(12)
+        .fontColor($r('app.color.text_secondary'))
+        .width(120)
+      TextInput({ text: this.valueText })
+        .type(InputType.Number)
+        .height($r('app.float.touch_min'))
+        .fontSize(13)
+        .layoutWeight(1)
+        .backgroundColor($r('app.color.bg_card_alt'))
+        .borderRadius($r('app.float.radius_chip'))
+        .accessibilityText(this.a11y)
+        .onChange((v: string) => {
+          this.onValueChange(v);
+        })
+    }
+    .width('100%')
+  }
+}
 
 @Component
 export struct YouyanPage {
@@ -45,6 +80,7 @@ export struct YouyanPage {
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    AppStorage.setOrCreate<boolean>(StoreKey.YOUYAN_PAGE_ACTIVE, true);
     this.session.init();
     this.listener.onState = (s: YouyanSnapshot): void => {
       this.snap = s;
@@ -64,6 +100,7 @@ export struct YouyanPage {
   }
 
   aboutToDisappear(): void {
+    AppStorage.setOrCreate<boolean>(StoreKey.YOUYAN_PAGE_ACTIVE, false);
     this.session.removeListener(this.listener);
     if (this.pollId >= 0) {
       clearInterval(this.pollId);
@@ -80,18 +117,18 @@ export struct YouyanPage {
     }
   }
 
-  /** 只填空缺的草稿：不覆盖用户正在编辑的输入 */
-  private syncDrafts(s: YouyanSnapshot): void {
-    if (this.devIntervalText.length === 0 && s.workInterval >= 0) {
+  /** 只填空缺的草稿：不覆盖用户正在编辑的输入；force=true（手动刷新）时用设备回读值覆盖。 */
+  private syncDrafts(s: YouyanSnapshot, force: boolean = false): void {
+    if ((force || this.devIntervalText.length === 0) && s.workInterval >= 0) {
       this.devIntervalText = `${s.workInterval}`;
     }
-    if (this.mouseIntervalText.length === 0 && s.mouseWorkInterval >= 0) {
+    if ((force || this.mouseIntervalText.length === 0) && s.mouseWorkInterval >= 0) {
       this.mouseIntervalText = `${s.mouseWorkInterval}`;
     }
-    if (this.randomText.length === 0 && s.randomValue >= 0) {
+    if ((force || this.randomText.length === 0) && s.randomValue >= 0) {
       this.randomText = `${s.randomValue}`;
     }
-    if (this.micText.length === 0 && s.micVolume >= 0) {
+    if ((force || this.micText.length === 0) && s.micVolume >= 0) {
       this.micText = `${s.micVolume}`;
     }
     if (s.isK5() && s.k5Guns.length === YouyanConst.GUN_GROUPS) {
@@ -101,7 +138,7 @@ export struct YouyanPage {
           allZero = false;
         }
       }
-      if (allZero) {
+      if (force || allZero) {
         const next: Array<string> = [];
         for (let g = 0; g < s.k5Guns.length; g++) {
           const c: K5GunConfig = s.k5Guns[g];
@@ -110,6 +147,24 @@ export struct YouyanPage {
         if (next.length === this.k5Powers.length) {
           this.k5Powers = next;
         }
+      }
+    }
+    // D4：四档力度同样走 k5Powers 的 4 个输入框；此前只在 isK5 分支回填，D4 读到的值被显示成 0，
+    // 直接点保存会把设备原有力度覆盖成 0。这里在草稿仍全 0（未被用户编辑）时回填设备读到的四档值。
+    if (!s.isK5() && s.gunValues.length === YouyanConst.GUN_GROUPS) {
+      let allZero: boolean = true;
+      for (let i = 0; i < this.k5Powers.length; i++) {
+        if (this.k5Powers[i] !== '0') {
+          allZero = false;
+        }
+      }
+      if (force || allZero) {
+        // k5Powers 是 4 档 × 3 值（K5 用的 12 格），D4 只占前 4 格；不能要求 next.length == 12。
+        const next: Array<string> = this.k5Powers.slice();
+        for (let g = 0; g < s.gunValues.length; g++) {
+          next[g] = `${s.gunValues[g]}`;
+        }
+        this.k5Powers = next;
       }
     }
   }
@@ -157,7 +212,16 @@ export struct YouyanPage {
     this.busy = true;
     try {
       await this.session.readSettings();
-      this.toast('已请求刷新');
+      // 等回包到达（设备回包是异步 onFrame → snapshot）再把手动刷新读到的值强制写入草稿；
+      // 否则 syncDrafts 的“不覆盖已有文字”会让「刷新设置」看起来毫无变化。
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout((): void => {
+          resolve();
+        }, 600);
+      });
+      this.snap = this.session.snapshot();
+      this.syncDrafts(this.snap, true);
+      this.toast('已刷新设置');
     } finally {
       this.busy = false;
     }
@@ -264,7 +328,18 @@ export struct YouyanPage {
 
   /** 把本地存档写入幽眼（XiaoyaoCodec.encode + USB 尾 F0 00 → (1,16)；宏 → (1,18)，0 起槽） */
   private async writeMapping(name: string): Promise<void> {
-    if (!this.snap.connected || this.busy) {
+    if (!this.snap.connected) {
+      this.toastLong('USB 幽眼已断开，请重新插线并连接后再写入');
+      return;
+    }
+    if (this.busy) {
+      this.toast('正在发送，请稍候…');
+      return;
+    }
+    // 新包 zc.java G1：USB 且固件 >=8.10.10 的 K5/K6 映射要走 240/241 新编码（尚未移植）。
+    // 用 D4 的 259 画像 / 旧编码写会产出错误字节；在 G1 完成前显式阻止 K5 系列映射写入（docs/32）。
+    if (this.snap.isK5()) {
+      this.toastLong('K5 / K6 的 USB 新编码（240/241）尚未移植，暂不写入映射，以免写坏设备键位');
       return;
     }
     let m: EditMapping | null = null;
@@ -302,31 +377,66 @@ export struct YouyanPage {
         this.toastLong(`编码后 ${blob.length} 字节，超过幽眼单包上限 ${YouyanConst.USB_PAYLOAD_MAX}`);
         return;
       }
-      const ok: boolean = await this.session.writeParams(blob);
-      if (!ok) {
-        this.toastLong('发送映射失败（USB 写入失败）');
-        return;
-      }
-      // 宏：与 Android 一致（先宏后参数；这里先发了参数，宏逐槽跟在后面；USB 无 ACK）
+      // Android 写映射顺序（zo.java:229-248, 283-299）：先逐个写宏（1,18），成功后才写参数（1,16）。
       const plans: Array<MacroWritePlan> = MacroStore.plansForWrite(m, screenMin, YouyanConst.K5_MACRO_SLOTS);
       let macroCount: number = 0;
       for (let i = 0; i < plans.length; i++) {
         const p: MacroWritePlan = plans[i];
         if (p.bytes.length === 0 || p.bytes.length > YouyanConst.USB_MACRO_BYTES_MAX) {
-          this.toastLong(`映射已发送，但宏「${p.macro.name}」编码长度异常，已跳过`);
-          break;
+          this.toastLong(`宏「${p.macro.name}」编码长度异常，已停止，未写入映射`);
+          return;
         }
         const mok: boolean = await this.session.writeMacro(p.slot, p.bytes);
         if (!mok) {
-          this.toastLong(`映射已发送，但宏「${p.macro.name}」发送失败`);
-          break;
+          this.toastLong(`宏「${p.macro.name}」发送失败，已停止，未写入映射`);
+          return;
         }
         macroCount++;
+      }
+      const ok: boolean = await this.session.writeParams(blob);
+      if (!ok) {
+        this.toastLong('发送映射失败（USB 写入失败）');
+        return;
       }
       this.toastLong(`已发送到幽眼（${blob.length} 字节）${macroCount > 0 ? `，宏 ${macroCount} 个` : ''}。` +
         'USB 无回读校验，请到游戏中测试');
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** 写入会覆盖幽眼当前映射，且 USB 没有 ACK；先明确告知风险，再调用原写入链路。 */
+  private askWriteMapping(name: string, title: string): void {
+    if (!this.snap.connected) {
+      this.toastLong('USB 幽眼尚未连接，请先连接后再写入');
+      return;
+    }
+    if (this.busy) {
+      this.toast('正在发送，请稍候…');
+      return;
+    }
+    const displayName: string = title.length > 0 ? title : name;
+    const model: string = this.snap.model.length > 0 ? this.snap.model : '幽眼';
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '覆盖幽眼里的映射？',
+        message: `将把本地配置「${displayName}」的映射和按键宏写入 ${model}。\n\n` +
+          '这会覆盖设备当前的映射。USB 写入没有回读校验（ACK），发送成功也不代表已经在游戏中生效；写完后请进入游戏验证。',
+        primaryButton: {
+          value: '确认写入',
+          action: (): void => {
+            this.writeMapping(name);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('usb', '打开写入映射确认弹窗失败，已取消写入', e);
+      this.toastLong('无法打开写入确认，已取消本次写入');
     }
   }
 
@@ -342,8 +452,9 @@ export struct YouyanPage {
           this.intervalCard()
           if (this.snap.isK5()) {
             this.k5Card()
+            // Android DeviceInfoActivity:626-634 仅 isK5K6K7 显示 flash log 入口；D4 不显示。
+            this.flashCard()
           }
-          this.flashCard()
           this.mappingCard()
         }
       }
@@ -434,7 +545,7 @@ export struct YouyanPage {
       Column({ space: 4 }) {
         InfoRow({ label: '型号', value: this.snap.model.length > 0 ? this.snap.model : '-' })
         InfoRow({ label: '连接方式', value: this.snap.accessory === null ? '-' :
-          (this.snap.accessory.link === YouyanLink.HOST ? 'USB Host（有线）' : 'USB 配件（AOD/AOA）') })
+          (this.snap.accessory.link === YouyanLink.HOST ? 'USB Host（有线）' : 'USB 配件（AOA）') })
         InfoRow({ label: '固件版本', value: this.snap.fwText() })
         InfoRow({ label: '升级器版本', value: this.snap.updaterGit < 0 ? '-' : `${this.snap.updaterGit}` })
         if (this.snap.accessory !== null && this.snap.accessory.serialNumber.length > 0) {
@@ -448,27 +559,6 @@ export struct YouyanPage {
     }
   }
 
-  @Builder
-  numField(label: string, text: string, onChange: (v: string) => void, a11y: string): void {
-    Row({ space: 8 }) {
-      Text(label)
-        .fontSize(12)
-        .fontColor($r('app.color.text_secondary'))
-        .width(120)
-      TextInput({ text: text })
-        .type(InputType.Number)
-        .height($r('app.float.touch_min'))
-        .fontSize(13)
-        .layoutWeight(1)
-        .backgroundColor($r('app.color.bg_card_alt'))
-        .borderRadius($r('app.float.radius_chip'))
-        .accessibilityText(a11y)
-        .onChange((v: string) => {
-          onChange(v);
-        })
-    }
-    .width('100%')
-  }
 
   @Builder
   gunCard(): void {
@@ -481,18 +571,38 @@ export struct YouyanPage {
               .fontColor($r('app.color.text_secondary'))
               .width('100%')
           }
-          this.numField('档 1（0–255）', this.k5Powers[0], (v: string): void => {
-            this.k5Powers[0] = v;
-          }, '压枪档 1 力度')
-          this.numField('档 2（0–255）', this.k5Powers[1], (v: string): void => {
-            this.k5Powers[1] = v;
-          }, '压枪档 2 力度')
-          this.numField('档 3（0–255）', this.k5Powers[2], (v: string): void => {
-            this.k5Powers[2] = v;
-          }, '压枪档 3 力度')
-          this.numField('档 4（0–255）', this.k5Powers[3], (v: string): void => {
-            this.k5Powers[3] = v;
-          }, '压枪档 4 力度')
+          YouyanNumField({
+            label: '档 1（0–255）',
+            valueText: this.k5Powers[0],
+            a11y: '压枪档 1 力度',
+            onValueChange: (v: string): void => {
+              this.k5Powers[0] = v;
+            }
+          })
+          YouyanNumField({
+            label: '档 2（0–255）',
+            valueText: this.k5Powers[1],
+            a11y: '压枪档 2 力度',
+            onValueChange: (v: string): void => {
+              this.k5Powers[1] = v;
+            }
+          })
+          YouyanNumField({
+            label: '档 3（0–255）',
+            valueText: this.k5Powers[2],
+            a11y: '压枪档 3 力度',
+            onValueChange: (v: string): void => {
+              this.k5Powers[2] = v;
+            }
+          })
+          YouyanNumField({
+            label: '档 4（0–255）',
+            valueText: this.k5Powers[3],
+            a11y: '压枪档 4 力度',
+            onValueChange: (v: string): void => {
+              this.k5Powers[3] = v;
+            }
+          })
           Button('保存 4 档力度')
             .height($r('app.float.touch_min'))
             .width('100%')
@@ -557,12 +667,22 @@ export struct YouyanPage {
   intervalCard(): void {
     SectionCard({ title: 'USB 设置' }) {
       Column({ space: 6 }) {
-        this.numField('设备工作间隔', this.devIntervalText, (v: string): void => {
-          this.devIntervalText = v;
-        }, '设备工作间隔')
-        this.numField('鼠标工作间隔', this.mouseIntervalText, (v: string): void => {
-          this.mouseIntervalText = v;
-        }, '鼠标工作间隔')
+        YouyanNumField({
+            label: '设备工作间隔',
+            valueText: this.devIntervalText,
+            a11y: '设备工作间隔',
+            onValueChange: (v: string): void => {
+              this.devIntervalText = v;
+            }
+          })
+        YouyanNumField({
+            label: '鼠标工作间隔',
+            valueText: this.mouseIntervalText,
+            a11y: '鼠标工作间隔',
+            onValueChange: (v: string): void => {
+              this.mouseIntervalText = v;
+            }
+          })
         Button('发送工作间隔')
           .height($r('app.float.touch_min'))
           .width('100%')
@@ -571,9 +691,14 @@ export struct YouyanPage {
           .onClick(() => {
             this.writeIntervals();
           })
-        this.numField('鼠标回中延迟(ms)', this.resetTimeText, (v: string): void => {
-          this.resetTimeText = v;
-        }, '鼠标回中延迟毫秒')
+        YouyanNumField({
+            label: '鼠标回中延迟(ms)',
+            valueText: this.resetTimeText,
+            a11y: '鼠标回中延迟毫秒',
+            onValueChange: (v: string): void => {
+              this.resetTimeText = v;
+            }
+          })
         Button('发送回中延迟')
           .height($r('app.float.touch_min'))
           .width('100%')
@@ -614,9 +739,14 @@ export struct YouyanPage {
             })
         }
         .width('100%')
-        this.numField('随机点击范围', this.randomText, (v: string): void => {
-          this.randomText = v;
-        }, '随机点击范围')
+        YouyanNumField({
+            label: '随机点击范围',
+            valueText: this.randomText,
+            a11y: '随机点击范围',
+            onValueChange: (v: string): void => {
+              this.randomText = v;
+            }
+          })
         Button('发送随机点击范围')
           .height($r('app.float.touch_min'))
           .width('100%')
@@ -626,13 +756,13 @@ export struct YouyanPage {
             this.writeRandom();
           })
         Text('当前朝向值：' + (this.snap.ori >= 0 ? `${this.snap.ori}` : '未读到') +
-          (this.snap.model === YouyanModels.K6
+          ((this.snap.model === YouyanModels.K6 || this.snap.model === YouyanModels.NEW_K5)
             ? `；音频反向：${this.snap.audioReverse >= 0 ? `${this.snap.audioReverse}` : '未读到'}` +
               `；麦克风音量：${this.snap.micVolume >= 0 ? `${this.snap.micVolume}` : '未读到'}` : ''))
           .fontSize(11)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-        if (this.snap.model === YouyanModels.K6) {
+        if ((this.snap.model === YouyanModels.K6 || this.snap.model === YouyanModels.NEW_K5)) {
           Button(this.snap.audioReverse === 1 ? '关闭音频反向' : '开启音频反向')
             .height($r('app.float.touch_min'))
             .width('100%')
@@ -643,9 +773,14 @@ export struct YouyanPage {
             .onClick(() => {
               this.toggleAudioReverse();
             })
-          this.numField('麦克风音量（K6）', this.micText, (v: string): void => {
-            this.micText = v;
-          }, '麦克风音量')
+          YouyanNumField({
+            label: '麦克风音量（K6）',
+            valueText: this.micText,
+            a11y: '麦克风音量',
+            onValueChange: (v: string): void => {
+              this.micText = v;
+            }
+          })
           Button('发送麦克风音量')
             .height($r('app.float.touch_min'))
             .width('100%')
@@ -734,11 +869,15 @@ export struct YouyanPage {
             .layoutWeight(1)
             Button('写入幽眼')
               .height($r('app.float.touch_min'))
-              .fontSize(12)
+              .fontSize(13)
+              .backgroundColor($r('app.color.brand'))
+              .fontColor($r('app.color.text_on_brand'))
+              .borderRadius($r('app.float.radius_button'))
               .enabled(!this.busy)
               .onClick(() => {
-                this.writeMapping(m.name);
+                this.askWriteMapping(m.name, m.title);
               })
+              .accessibilityText(`把 ${m.title.length > 0 ? m.title : m.name} 写入幽眼，需要确认`)
           }
           .width('100%')
         }, (m: EditedMappingMeta) => `${m.name}`)

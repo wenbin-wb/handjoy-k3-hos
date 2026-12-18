@@ -1,5 +1,6 @@
 /**
- * 编辑器设置面板（#17 拆分）：从 EditorPage.cfgPanel() / cfgKeyBadge() 迁出的整屏两栏面板与头部徽标。
+ * 编辑器设置面板（#17 拆分）：从 EditorPage.cfgPanel() / cfgKeyBadge() 迁出的按键属性面板与头部徽标。
+ * 视觉为右侧浮动两栏面板（左侧遮罩保留画布位置感，遮罩/完成都会返回画布）；列内容与回调仍对齐安卓原版。
  *
  * 依据（安卓反编译，详见 docs/13、docs/14 与 EditorPage 原注释）：
  * - layout-land/drag_view_config.xml：左栏「功能名 + 徽标 + 功能项列表」，右栏「类型 + 说明 + 专属控件 + 保存」；
@@ -49,6 +50,23 @@ function badgeIconImage(kind: number): Resource {
   return $r('app.media.icon_shangxiazuoyou_gao');
 }
 
+/** 属性卡片状态行：普通按键显示功能名，方向盘/摇杆/视角显示控件种类，避免「基本设置 · 已选中」这类歧义。 */
+function panelSelectionSummary(params: EditorConfigPanelParams): string {
+  if (params.hasCurrent) {
+    return params.funcName + ' · 已选中';
+  }
+  if (params.isDirection) {
+    return '方向盘 · 已选中';
+  }
+  if (params.isMotion) {
+    return '摇杆 · 已选中';
+  }
+  if (params.isMouse) {
+    return '视角 · 已选中';
+  }
+  return '未选中控件';
+}
+
 /**
  * 设置面板动作回调集合（由 EditorPage 在 aboutToAppear 中一次性绑定到自身方法）。
  * 只放「写状态/改模型/开捕获/关闭面板」的动作；只读显示值走 EditorConfigPanelParams 的字段。
@@ -60,7 +78,7 @@ export class EditorConfigPanelHost {
   /** 徽标位置采集（onAreaChange）→ EditorPage 记录 badgeCX/badgeCY */
   onBadgeArea: (n: Area) => void = (n: Area): void => {
   };
-  /** 底部「保存」：按键飞回画布、面板淡出、清捕获态（EditorPage.closeCfgPanel） */
+  /** 底部「完成」：按键飞回画布、面板淡出、清捕获态（EditorPage.closeCfgPanel） */
   onCloseCfgPanel: () => void = (): void => {
   };
   /** 方向盘「疾跑切换开关」：写 direction.walkOn 并 touch */
@@ -131,6 +149,8 @@ export class EditorConfigPanelParams {
   // ---- 右栏：说明（类型名与左栏功能名一致，直接复用 funcName） ----
   /** 说明文字（cfgDoc；原版 drag_config_stv_doc） */
   doc: string = '';
+  /** 当前普通按键在 5760×3240 虚拟画布的坐标摘要；无普通按键时为空 */
+  positionText: string = '';
 
   // ---- 右栏分支：方向 / 摇杆 / 视角 / 普通按键 ----
   /** 选中方向盘 */
@@ -184,14 +204,22 @@ export class EditorConfigPanelParams {
 }
 
 /**
- * 设置面板（整屏两栏）+ 头部徽标。
+ * 按键属性面板（右侧浮动两栏）+ 头部徽标。
  * 调用方只传一个对象字面量（按引用传递）以保证状态变化时面板 UI 刷新，不要拆成多个参数。
  */
 @Builder
 export function EditorConfigPanel(params: EditorConfigPanelParams) {
-  // 根背景 = 纯黑不透明（原版 black_test.png 实测 RGBA(0,0,0,255)）：面板打开整屏盖住
-  // 游戏截图与工具栏——半透明会让工具栏文字透出来与面板文字重叠（用户实测踩坑）
-  Row() {
+  // 右侧浮动设置面板 + 左侧遮罩：保留画布位置感，又不会让工具栏/游戏截图文字透进面板。
+  Stack({ alignContent: Alignment.End }) {
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.overlay_scrim'))
+      .onClick(() => {
+        params.host.onCloseCfgPanel();
+      })
+
+    Row() {
     // ---- 左栏（weight 1/4）：头部「功能名在左 + 徽标在右」+ 设置项列表 ----
     Column() {
       // 头部 80dp：功能名（weight=1）+ 40dp 徽标（被点的按键飞到这里；原版 item_container 在头部右侧）
@@ -289,21 +317,68 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
     }
     .width('25%')
     .height('100%')
+    .backgroundColor($r('app.color.editor_bg'))
 
-    // ---- 右栏（weight 3/4）：类型 + 说明 + 专属控件 + 右对齐「保存」 ----
+    // ---- 右栏：类型 + 说明 + 专属控件 + 右对齐「完成」 ----
     Column() {
-      Text(params.funcName)
-        .fontSize(15)
-        .fontColor(Color.White)
+      Text('按键属性')
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_tertiary'))
         .width('100%')
-        .padding(8)
+        .padding({ left: 8, right: 8, top: 4 })
+      Text(params.hasCurrent ? `${editorKeyName(params.badgeKeyRaw)} · ${params.funcName}` : params.funcName)
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.editor_text_primary'))
+        .width('100%')
+        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+      Text(panelSelectionSummary(params))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.brand_text'))
+        .width('100%')
+        .padding({ left: 8, right: 8, bottom: 2 })
+      if (params.hasCurrent) {
+        Row({ space: 12 }) {
+          Column({ space: 1 }) {
+            Text('按键值')
+              .fontSize($r('app.float.font_micro'))
+              .fontColor($r('app.color.editor_text_soft'))
+            Text(params.badgeKeyRaw !== 0 ? editorKeyName(params.badgeKeyRaw) : '未绑定')
+              .fontSize($r('app.float.font_caption'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.editor_text_primary'))
+              .maxLines(1)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          if (params.positionText.length > 0) {
+            Column({ space: 1 }) {
+              Text('位置')
+                .fontSize($r('app.float.font_micro'))
+                .fontColor($r('app.color.editor_text_soft'))
+              Text(params.positionText)
+                .fontSize($r('app.float.font_caption'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.editor_text_primary'))
+                .maxLines(1)
+            }
+            .alignItems(HorizontalAlign.Start)
+          }
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.editor_button_bg'))
+        .borderRadius(8)
+      }
       Text(params.doc)
-        .fontSize(12)
-        .fontColor($r('app.color.editor_text_soft'))
+        .fontSize(13)
+        .fontColor($r('app.color.editor_text_secondary'))
+        .lineHeight(20)
         .width('100%')
-        .padding({ left: 8, right: 8, bottom: 6 })
+        .padding({ left: 8, right: 8, bottom: 8 })
       // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
-      Column({ space: 8 }) {
+      Scroll() {
+        Column({ space: 8 }) {
         // ---- 方向盘（DragViewConfigDorNormalUtman + dragv_dor_config_view_utman.xml）----
         // 逍遥模式左栏只有「普通模式」一项（acj.j()：200）；
         // 右栏 = 说明「摇杆普通设置」+ 疾跑切换开关 + 自定义方向键（依次按下四个键）
@@ -313,6 +388,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             Text('疾跑切换开关（Caps）：').fontSize(12).fontColor(Color.White)
             Blank()
             Toggle({ type: ToggleType.Switch, isOn: params.walkOn })
+              .selectedColor($r('app.color.editor_accent'))
               .accessibilityText('疾跑切换开关，' + (params.walkOn ? '已开启' : '已关闭'))
               .onChange((on: boolean) => {
                 params.host.onWalkOnChange(on);
@@ -383,6 +459,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             Text('疾跑锁定开关：').fontSize(12).fontColor(Color.White)
             Blank()
             Toggle({ type: ToggleType.Switch, isOn: params.lockOn })
+              .selectedColor($r('app.color.editor_accent'))
               .accessibilityText('疾跑锁定开关，' + (params.lockOn ? '已开启' : '已关闭'))
               .onChange((on: boolean) => {
                 params.host.onLockToggle(on);
@@ -571,6 +648,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               Row({ space: 8 }) {
                 Text('鼠标保护').fontSize(12).fontColor(Color.White).layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: params.upmouse === 1 })
+                .selectedColor($r('app.color.editor_accent'))
                   .accessibilityText('鼠标保护，' + (params.upmouse === 1 ? '已开启' : '已关闭'))
                   .onChange((on: boolean) => {
                     params.host.onUpmouse(on ? 1 : 0);
@@ -602,29 +680,33 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           }
-          // #86：压枪 4 档说明。K3 的逍遥模式面板不出现「辅助射击」项（EditorConfigTable 注释：
-          // acj 对 K3 不给 22），所以这里不做专属面板，只保留通用按键面板上的一行玩家说明。
-          Text('压枪 4 档：游戏内按 Win / Ctrl + 1~4 切换；需在键位配置中设置【辅助射击】按键后生效。')
+          // 压枪 4 档说明。新基准 Android 的部分 K3 键码会显示「辅助射击(22/type20)」，
+          // 本应用尚未实现该属性面板，不能提示玩家去不存在的入口；力度仍在设备页/游戏快捷键调节。
+          Text('压枪 4 档：游戏内按 Win / Ctrl + 1~4 切换；力度在设备页调节。')
             .fontSize(10)
             .fontColor($r('app.color.editor_text_tertiary'))
             .width('100%')
         }
+        }
+        .width('100%')
+        .padding({ left: 8, right: 8 })
       }
       .width('100%')
       .layoutWeight(1)
-      .padding({ left: 8, right: 8 })
+      .scrollBar(BarState.Off)
 
-      // 底部按钮：100dp 宽、居中（原版 drag_config_back）
+      // 底部按钮：只把本面板的修改应用回画布，不写键盘；写键盘在工具栏「保存 / 更多」。
       Row() {
-        // 原版底部按钮：非待机键时文案为「保存」（DragViewConfigContainer.java:607，R.string.drag_config_btn_save）；
-        // 点击后按键飞回画布原位、面板淡出（i():337-349）
-        Button('保存')
+        // 点击后按键飞回画布原位、面板淡出（原版 i():337-349）；设备写入走全局保存入口。
+        Button('完成')
           .width(100)
           .height($r('app.float.touch_min'))
-          .fontSize(13)
+          .fontSize($r('app.float.font_body'))
+          .fontWeight(FontWeight.Medium)
           .backgroundColor($r('app.color.editor_accent'))
           .fontColor(Color.White)
-          .accessibilityText('保存面板设置并返回画布')
+          .borderRadius($r('app.float.radius_button'))
+          .accessibilityText('完成按键设置并返回画布；尚未写入键盘')
           .onClick(() => {
             params.host.onCloseCfgPanel();
           })
@@ -636,21 +718,26 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
     }
     .width('75%')
     .height('100%')
-    .backgroundColor($r('app.color.editor_header_bg'))
-    .margin({ left: 4 })
-    .padding(5)
+    .backgroundColor($r('app.color.editor_surface'))
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    }
+    .width('76%')
+    .constraintSize({ maxWidth: 860 })
+    .height('100%')
+    .backgroundColor($r('app.color.editor_surface'))
+    .borderRadius({ topLeft: 20, bottomLeft: 20, topRight: 0, bottomRight: 0 })
+    .clip(true)
+    .padding({
+      left: params.insetLeft + 5,
+      top: params.insetTop + 5,
+      right: params.insetRight + 5,
+      bottom: params.insetBottom + 5
+    })
+    .onClick(() => {
+    })
   }
   .width('100%')
   .height('100%')
-  // 根背景 = 原版 black_test（纯黑不透明）：面板打开整屏盖住游戏截图与工具栏，杜绝文字透底重叠
-  .backgroundColor($r('app.color.editor_bg'))
-  // #83：整屏面板同样按 AvoidArea 内缩（左右栏 / 底部保存按钮都不贴挖孔、圆角、导航条）
-  .padding({
-    left: params.insetLeft + 5,
-    top: params.insetTop + 5,
-    right: params.insetRight + 5,
-    bottom: params.insetBottom + 5
-  })
   // 面板淡入 / 淡出（原版 alpha 0↔1，300ms，DragViewConfigContainer.java:326、:343）
   .transition(TransitionEffect.OPACITY.animation({ duration: 300 }))
 }

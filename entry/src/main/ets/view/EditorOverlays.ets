@@ -373,7 +373,7 @@ export struct LoadDataPanel {
         }
         if (this.savedList.length === 0) {
           ListItem() {
-            Text('还没有存档。用「更多 → 保存到本地」可以先存一份。')
+            Text('还没有存档。用「保存 / 更多 → 保存到本地」可以先存一份。')
               .fontSize(11).fontColor($r('app.color.editor_text_disabled')).width('100%')
               .padding({ left: 8, top: 4, bottom: 4 })
           }

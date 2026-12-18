@@ -79,3 +79,16 @@ export class DeviceCapabilities {
     return cap;
   }
 }
+
+/**
+ * 测试页/列表的型号家族（仅用于 UI 布局，不参与协议能力判定）。
+ * 依据 HjDevTestActivity.initData smali 的 Fragment 分支：
+ * - type 2 / 4 / 8 → HjDevKeyTestFragment + RockerAndTouchTestFragment（手柄/摇杆测试）；
+ * - type 1 / 3 / 6（以及 USB 的 259/387~389）→ HjDevKeyTestFragment + MouseTestFragment（键鼠测试）。
+ */
+export class HjDeviceFamily {
+  static isGamepad(type: number): boolean {
+    return type === 2 || type === 4 || type === 8;
+  }
+
+}

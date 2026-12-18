@@ -3,7 +3,7 @@
  *
  * - 由 EditorPage 在「尚未导入游戏截图 && 未点过不再提示」时显示在画布中央；
  * - 纯展示：两个动作经 EditorGuideCardParams 回调交回页面（选择相册截图 → 既有 PhotoViewPicker 导入流程，
- *   不再提示 → AppStorage 本进程记忆，不落盘、不改 SettingsStore）；
+ *   不再提示 → 由 EntryAbility 启动时绑定 PersistentStorage，跨重启有效）；
  * - 用全局 @Builder 而不是 @Component：无本地状态，避免新增自定义组件 lint 性能提示。
  * - 位置/安全区由页面包装层负责；这里只渲染卡片本体。
  */
@@ -11,7 +11,7 @@ export class EditorGuideCardParams {
   /** 点「选择相册截图」：页面调用既有 importBackground() */
   onPick: () => void = (): void => {
   };
-  /** 点「不再提示」：页面写 AppStorage 本会话标记 */
+  /** 点「不再提示」：页面写 AppStorage（已绑定 PersistentStorage） */
   onDismiss: () => void = (): void => {
   };
 }
@@ -33,7 +33,7 @@ export function EditorGuideCard(p: EditorGuideCardParams) {
         .textAlign(TextAlign.Center)
         .backgroundColor($r('app.color.editor_button_bg'))
         .borderRadius(8)
-        .accessibilityText('不再提示：本次使用期间不再显示对齐引导')
+        .accessibilityText('不再提示：以后不再显示对齐引导')
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick(() => {
           p.onDismiss();
@@ -45,11 +45,11 @@ export function EditorGuideCard(p: EditorGuideCardParams) {
       .fontSize(13)
       .fontColor($r('app.color.editor_text_primary'))
       .width('100%')
-    Text('② 点顶部高亮的「导入游戏截图」，选刚才那张截图。')
+    Text('② 点顶部工具栏的图片按钮，选刚才那张截图。')
       .fontSize(13)
       .fontColor($r('app.color.editor_text_primary'))
       .width('100%')
-    Text('③ 把按键圆圈拖到游戏按钮上方（可用顶部透明度滑杆看清底层），点「更多 → ' +
+    Text('③ 把按键圆圈拖到游戏按钮上方（可用顶部透明度滑杆看清底层），点「保存 / 更多 → ' +
       '保存到键盘 · 配置 1（常用 / 自动）」，再直接切回游戏就能开玩。')
       .fontSize(13)
       .fontColor($r('app.color.editor_text_primary'))

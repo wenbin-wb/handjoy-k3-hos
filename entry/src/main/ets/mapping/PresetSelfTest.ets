@@ -15,6 +15,7 @@
 import { resourceManager } from '@kit.LocalizationKit';
 import { MappingConst, MappingKey, MappingPreset, PresetParseResult } from './MappingTypes';
 import { PresetCodec } from './PresetCodec';
+import { ConfigShare, ShareExtractResult, SHARE_BEGIN, SHARE_FORMAT_D, SHARE_FORMAT_JSON } from './ConfigShare';
 import { PresetLibrary, PresetMeta } from './PresetLibrary';
 import {
   CatalogConst, CatalogGame, CatalogGamesResult, CatalogModel, CatalogPresetIndexResult
@@ -270,6 +271,45 @@ export function runPresetSelfTest(): Array<PresetTestItem> {
   for (let i = 0; i < catalogItems.length; i++) {
     items.push(catalogItems[i]);
   }
+
+  // 配置分享文本：好友消息里取正文、原版 .d / JSON 直贴、残缺标记拒绝
+  const shareMsg: string = ConfigShare.buildMessage(fileRes.preset, '和平精英', '手机 / 平板');
+  const shareBack: ShareExtractResult = ConfigShare.extract(shareMsg);
+  equalCheck(items, '配置分享：分隔线内 .d 正文原样取回', Fixture.PUBGM_LINE,
+    shareBack.payload, shareBack.ok && shareBack.format === SHARE_FORMAT_D &&
+      shareBack.payload === PresetCodec.serialize(fileRes.preset));
+  const rawD: ShareExtractResult = ConfigShare.extract(Fixture.PUBGM_LINE);
+  equalCheck(items, '配置分享：直接粘贴安卓 .d 可识别', 'ok=true / d', `ok=${rawD.ok} / ${rawD.format}`,
+    rawD.ok && rawD.format === SHARE_FORMAT_D && rawD.payload === Fixture.PUBGM_LINE);
+  const rawJson: ShareExtractResult = ConfigShare.extract(Fixture.PUBGM_JSON);
+  equalCheck(items, '配置分享：直接粘贴 JSON 可识别', 'ok=true / json', `ok=${rawJson.ok} / ${rawJson.format}`,
+    rawJson.ok && rawJson.format === SHARE_FORMAT_JSON &&
+      rawJson.payload === Fixture.PUBGM_JSON.trim());
+  const chatText: string = '这是我在用的键位：\n' + Fixture.PUBGM_LINE + '\n你试试看';
+  const fromChat: ShareExtractResult = ConfigShare.extract(chatText);
+  equalCheck(items, '配置分享：聊天文本中提取 .d 行', 'ok=true', `ok=${fromChat.ok}`,
+    fromChat.ok && fromChat.payload === Fixture.PUBGM_LINE);
+  const shareBroken: ShareExtractResult = ConfigShare.extract('手滑只复制了开头\n' + SHARE_BEGIN + '\n' + Fixture.PUBGM_LINE);
+  equalCheck(items, '配置分享：残缺分隔标记拒收', 'ok=false，错误含「不完整」',
+    `ok=${shareBroken.ok}，${shareBroken.error}`,
+    !shareBroken.ok && shareBroken.error.indexOf('不完整') >= 0);
+  const junk: ShareExtractResult = ConfigShare.extract('今天天气不错');
+  equalCheck(items, '配置分享：无配置正文拒收', 'ok=false，错误含「没有找到」', `ok=${junk.ok}，${junk.error}`,
+    !junk.ok && junk.error.indexOf('没有找到') >= 0);
+  const wideLine: string = Fixture.PUBGM_LINE.replace('3/16:9/', '3/19.5:9/');
+  const wideRes: PresetParseResult = PresetCodec.parseFileText(wideLine);
+  const wideShare: ShareExtractResult = ConfigShare.extract(wideLine);
+  const wideMsg: ShareExtractResult = ConfigShare.extract(ConfigShare.buildMessage(wideRes.preset, '', ''));
+  equalCheck(items, '配置分享：19.5:9 .d 直贴与分享消息均可识别', 'ok=true / 19.5:9',
+    `ok=${wideShare.ok} / ${wideShare.payload.length > 0 ? PresetCodec.parseFileText(wideShare.payload).preset.ratio : '-'}`,
+    wideRes.ok && wideShare.ok && wideMsg.ok && wideShare.payload === wideLine &&
+      wideMsg.payload === PresetCodec.serialize(wideRes.preset));
+  const customShareMsg: string = ConfigShare.buildMessage(custom3.preset, '', '');
+  const customShareBack: ShareExtractResult = ConfigShare.extract(customShareMsg);
+  equalCheck(items, '配置分享：custom.d 三段行保持 three-seg 原格式', Fixture.CUSTOM_3SEG_LINE,
+    customShareBack.payload,
+    custom3.ok && customShareBack.ok && customShareBack.payload === PresetCodec.serialize(custom3.preset) &&
+      PresetCodec.parseFileText(customShareBack.payload).preset.hasRatio === false);
 
   return items;
 }

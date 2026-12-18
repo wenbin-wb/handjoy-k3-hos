@@ -45,12 +45,14 @@ export class StoreKey {
   static readonly EDITOR_BG_URI: string = 'editor_bg_uri';
   /**
    * 手动指定的设备型号 type（-1 = 自动识别）。
-   * 对应安卓的「机型选择」（DeviceSelectActivity，标题 device_select_title「请选择您当前使用的设备」），
-   * 用于设备广播名识别不出型号时手动纠正能力判定。
+   * 本应用扩展：设备广播名识别不出型号时手动纠正能力判定。
+   * 注意：安卓原版 DeviceSelectActivity 是「设置教程设备选择」，不覆盖设备能力，两者语义不同。
    */
   static readonly DEVICE_TYPE_OVERRIDE: string = 'device_type_override';
   /** 手动型号的展示名（KING1 与 K3 同为 type 6，只存 type 无法还原用户选的是哪个） */
   static readonly DEVICE_TYPE_OVERRIDE_NAME: string = 'device_type_override_name';
+  /** AppStorage-only：USB 幽眼页面在前台活跃时，Index 暂停重复轮询 USB（不持久化）。 */
+  static readonly YOUYAN_PAGE_ACTIVE: string = 'youyan_page_active';
   /**
    * gameId → 游戏名 的本地映射（形如 `0:通用|5:和平精英`）。
    * 对应安卓「A/M 配置名」：设备里只存 gameId（包头第 5 字节），原版用本地游戏库反查名字，
@@ -59,6 +61,10 @@ export class StoreKey {
   static readonly GAME_NAMES: string = 'game_names';
   /** 保存到外设成功后是否还显示使用指南（对应安卓 key_show_save_guide，勾「不再提醒」后置 false） */
   static readonly SHOW_SAVE_GUIDE: string = 'key_show_save_guide';
+  /** 首次连接 3 步引导「不再提示」（EntryAbility 启动时先绑定 PersistentStorage，避免被 @StorageLink 默认值覆盖） */
+  static readonly HOME_GUIDE_DISMISSED: string = 'homeGuideDismissed';
+  /** 编辑器首次对齐引导「不再提示」（同上，必须在任何页面构造前持久化） */
+  static readonly EDITOR_GUIDE_DISMISSED: string = 'editorGuideDismissed';
   /**
    * 设备连接方式（0=HID 普通键鼠 / 1=CONFIG 配置模式）。
    * 对应安卓内存态 HjAppDataBean.b（默认 1，app/b.java:7），

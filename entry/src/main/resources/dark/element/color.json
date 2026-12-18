@@ -2,67 +2,67 @@
   "color": [
     {
       "name": "bg_page",
-      "value": "#0B0E13"
+      "value": "#0C0C0D"
     },
     {
       "name": "bg_card",
-      "value": "#141922"
+      "value": "#171719"
     },
     {
       "name": "bg_card_alt",
-      "value": "#1B2029"
+      "value": "#202024"
     },
     {
       "name": "bg_nav",
-      "value": "#0B0E13"
+      "value": "#101012"
     },
     {
       "name": "text_primary",
-      "value": "#F2F5FA"
+      "value": "#F3F2F4"
     },
     {
       "name": "text_secondary",
-      "value": "#A8B2C3"
+      "value": "#B7B5BD"
     },
     {
       "name": "text_tertiary",
-      "value": "#8B95A8"
+      "value": "#99969F"
     },
     {
       "name": "brand",
-      "value": "#1E64D6"
+      "value": "#C53A20"
     },
     {
       "name": "brand_soft",
-      "value": "#16233A"
+      "value": "#2B1B16"
     },
     {
       "name": "brand_text",
-      "value": "#7FA8FF"
+      "value": "#FF9278"
     },
     {
       "name": "success",
-      "value": "#39D98A"
+      "value": "#5CD5A0"
     },
     {
       "name": "warning",
-      "value": "#FFB86B"
+      "value": "#FFC36E"
     },
     {
       "name": "danger",
-      "value": "#FF7B7B"
+      "value": "#FF9186"
     },
     {
       "name": "divider",
-      "value": "#232A36"
+      "value": "#29292E"
     },
     {
       "name": "chip_bg",
-      "value": "#222834"
+      "value": "#25252A"
     },
     {
       "name": "btn_secondary_bg",
-      "value": "#222834"
+      "value": "#25252A"
     },
     {
       "name": "overlay_scrim",
@@ -70,23 +70,23 @@
     },
     {
       "name": "start_window_background",
-      "value": "#0B0E13"
+      "value": "#0C0C0D"
     },
     {
       "name": "editor_accent",
-      "value": "#1E64D6"
+      "value": "#C73A1F"
     },
     {
       "name": "editor_highlight",
-      "value": "#7FD3FF"
+      "value": "#FFD0C0"
     },
     {
       "name": "editor_selected_bg",
-      "value": "#2E4FA8"
+      "value": "#7E2B19"
     },
     {
       "name": "editor_item_selected_bg",
-      "value": "#3355CC"
+      "value": "#9A321D"
     },
     {
       "name": "editor_text_primary",
@@ -94,7 +94,7 @@
     },
     {
       "name": "editor_text_soft",
-      "value": "#CCCCCC"
+      "value": "#E5E1DA"
     },
     {
       "name": "editor_text_disabled",
@@ -102,19 +102,19 @@
     },
     {
       "name": "editor_text_row",
-      "value": "#DDDDDD"
+      "value": "#EAE6DF"
     },
     {
       "name": "editor_text_strong",
-      "value": "#CCFFFFFF"
+      "value": "#E6FFFFFF"
     },
     {
       "name": "editor_text_secondary",
-      "value": "#AAAAAA"
+      "value": "#BDB8B0"
     },
     {
       "name": "editor_text_tertiary",
-      "value": "#888888"
+      "value": "#96918A"
     },
     {
       "name": "editor_text_hint",
@@ -122,11 +122,11 @@
     },
     {
       "name": "editor_text_danger",
-      "value": "#FF6B6B"
+      "value": "#FF9A8D"
     },
     {
       "name": "editor_text_warning",
-      "value": "#CCFFD666"
+      "value": "#E6FFC978"
     },
     {
       "name": "editor_bg",
@@ -138,23 +138,23 @@
     },
     {
       "name": "editor_surface",
-      "value": "#1A1A1A"
+      "value": "#17171A"
     },
     {
       "name": "editor_toolbar_bg",
-      "value": "#99000000"
+      "value": "#D90A0A0C"
     },
     {
       "name": "editor_toolbar_chip_bg",
-      "value": "#CC222222"
+      "value": "#D91F1F22"
     },
     {
       "name": "editor_button_bg",
-      "value": "#CC333333"
+      "value": "#E62B2B30"
     },
     {
       "name": "editor_button_disabled_bg",
-      "value": "#333333"
+      "value": "#333338"
     },
     {
       "name": "editor_button_alt_bg",
@@ -166,7 +166,7 @@
     },
     {
       "name": "editor_close_bg",
-      "value": "#CC8B2E2E"
+      "value": "#D98C2418"
     },
     {
       "name": "editor_input_bg",
@@ -186,7 +186,7 @@
     },
     {
       "name": "editor_fill_scrim",
-      "value": "#22000000"
+      "value": "#33000000"
     },
     {
       "name": "editor_item_bg",
@@ -194,11 +194,11 @@
     },
     {
       "name": "editor_divider",
-      "value": "#555555"
+      "value": "#666666"
     },
     {
       "name": "editor_divider_soft",
-      "value": "#FF333333"
+      "value": "#FF333338"
     },
     {
       "name": "editor_header_bg",
@@ -206,7 +206,7 @@
     },
     {
       "name": "editor_point_fill",
-      "value": "#4A2E86FF"
+      "value": "#4AFF6B45"
     },
     {
       "name": "text_on_brand",
@@ -214,7 +214,47 @@
     },
     {
       "name": "action_primary_desc",
-      "value": "#EAF2FF"
+      "value": "#FFF1EC"
+    },
+    {
+      "name": "success_soft",
+      "value": "#132A20"
+    },
+    {
+      "name": "warning_soft",
+      "value": "#322612"
+    },
+    {
+      "name": "danger_soft",
+      "value": "#331815"
+    },
+    {
+      "name": "neutral_soft",
+      "value": "#25252A"
+    },
+    {
+      "name": "card_outline",
+      "value": "#2B2B31"
+    },
+    {
+      "name": "brand_deep",
+      "value": "#7E2110"
+    },
+    {
+      "name": "hero_glow",
+      "value": "#20C53A20"
+    },
+    {
+      "name": "segment_track",
+      "value": "#111113"
+    },
+    {
+      "name": "segment_thumb",
+      "value": "#2C2C31"
+    },
+    {
+      "name": "device_plate",
+      "value": "#D5D2CC"
     }
   ]
 }

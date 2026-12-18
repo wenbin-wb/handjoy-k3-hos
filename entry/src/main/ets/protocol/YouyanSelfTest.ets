@@ -8,9 +8,10 @@
 import { XyConfig, XyDeviceProfile, XyKey } from './XiaoyaoModel';
 import { XiaoyaoCodec } from './XiaoyaoCodec';
 import {
-  K5GunConfig, RandomState, YouyanBytes, YouyanCmd, YouyanConst, YouyanFrame, YouyanFrameReader, YouyanProtocol,
-  YouyanVersion
+  K5GunConfig, RandomState, YouyanBytes, YouyanCmd, YouyanConst, YouyanFrame, YouyanFrameReader, YouyanInputParser,
+  YouyanProtocol, YouyanVersion
 } from './YouyanProtocol';
+import { HjInputEvent } from './HjProtocol';
 
 export class YouyanTestItem {
   name: string = '';
@@ -133,9 +134,9 @@ export function runYouyanSelfTest(): Array<YouyanTestItem> {
   equal(items, '解析：随机点击 data<14 → null', 'null',
     `${YouyanProtocol.parseRandomState(new Uint8Array(10))}`);
 
-  // 13) flash 日志长度（aig：u16 LE @0）
-  equal(items, '解析：flash 长度 data=00 02 → 512', '512',
-    `${YouyanProtocol.parseFlashLogLen(new Uint8Array([0x00, 0x02]))}`);
+  // 13) flash 日志长度（aig：u32 LE @0，ajz.b(a,0)）
+  equal(items, '解析：flash 长度 data=00 02 01 00 → 66048（u32 LE）', '66048',
+    `${YouyanProtocol.parseFlashLogLen(new Uint8Array([0x00, 0x02, 0x01, 0x00]))}`);
 
   // 14) 切帧：半包
   const reader: YouyanFrameReader = new YouyanFrameReader();
@@ -166,6 +167,16 @@ export function runYouyanSelfTest(): Array<YouyanTestItem> {
   const f3: Array<YouyanFrame> = r3.feed(dirty);
   equal(items, '切帧：垃圾 3 字节后重同步 → 1 帧，丢弃 3', '1|3',
     `${f3.length}|${r3.droppedBytes()}`);
+
+  // 16.1) 真机 D4 回包帧头：第 2 字节 0x02、第 3 字节 0x00（请求帧是 02 02）
+  const d4VerFrame: Uint8Array = new Uint8Array([15, 0, 2, 0, 227, 227, 11, 0, 2, 80, 1, 8, 9, 0, 1]);
+  const d4Ver: YouyanFrame | null = YouyanProtocol.parseFrame(d4VerFrame);
+  equal(items, '真机 D4 回包帧头 02 00：parseFrame 成功 / cmd=250 / 主版本 8.9.256', '250|8.9.256',
+    d4Ver === null ? 'null' : `${d4Ver.cmd().toString(16)}|${YouyanProtocol.parseMainVersion(d4Ver.data).text()}`);
+  const d4Reader: YouyanFrameReader = new YouyanFrameReader();
+  const d4Frames: Array<YouyanFrame> = d4Reader.feed(d4VerFrame);
+  equal(items, '真机 D4 回包帧头 02 00：切帧器识别 1 帧 / pending=0', '1|0',
+    `${d4Frames.length}|${d4Reader.pending()}`);
 
   // 17) encodeParams 强制 USB 画像（deviceType=259）→ 末尾 F0 00
   const cfg: XyConfig = new XyConfig();
@@ -209,6 +220,35 @@ export function runYouyanSelfTest(): Array<YouyanTestItem> {
   equal(items, 'isK5K6K7：387/388/389 → true，6/259 → false', 'true|true|true|false|false',
     `${XiaoyaoCodec.isK5K6K7(d2)}|${XiaoyaoCodec.isK5K6K7(d4)}|${XiaoyaoCodec.isK5K6K7(d6)}|` +
       `${XiaoyaoCodec.isK5K6K7(d1)}|${XiaoyaoCodec.isK5K6K7(d5)}`);
+
+  // 20) USB 输入事件 (1,1 air) 解析
+  const inParser: YouyanInputParser = new YouyanInputParser();
+  const evs: Array<HjInputEvent> = [];
+  const kf: Uint8Array = new Uint8Array(14);
+  kf[8] = 4; // HID usage 4 → A
+  inParser.parse(kf, evs, false);
+  equal(items, 'USB 输入：usage 4 → A(107) 按下', '107|1',
+    evs.length === 0 ? 'none' : `${evs[0].code}|${evs[0].action}`);
+  evs.length = 0;
+  const mf: Uint8Array = new Uint8Array(14);
+  mf[0] = 1; // 鼠标左键
+  mf[2] = 5; // dx=5 (data[2] low, data[1] high)
+  inParser.parse(mf, evs, false);
+  equal(items, 'USB 输入：鼠标左键(25) 按下 + dx=5', '25|1|dx5',
+    evs.length < 2 ? 'none' : `${evs[0].code}|${evs[0].action}|${evs[1].x === 5 ? 'dx5' : 'dx?'}`);
+  // 同一帧里 usage 4 消失 → A 抬起也应在这次 diff 里发出（Android air.c 的 HashSet 差分）
+  let sawReleaseA: boolean = false;
+  for (let i = 0; i < evs.length; i++) {
+    if (evs[i].code === 107 && evs[i].action === 0) {
+      sawReleaseA = true;
+    }
+  }
+  equal(items, 'USB 输入：usage 帧变 0 → A(107) 抬起', 'true', `${sawReleaseA}`);
+  evs.length = 0;
+  const mf2: Uint8Array = new Uint8Array(14); // 再发全 0：无状态变化 → 不应重复发事件
+  inParser.parse(mf2, evs, false);
+  equal(items, 'USB 输入：再发全 0 帧 → 只补发左键(25)抬起，不重复键盘', '1|25|0',
+    evs.length !== 1 ? `${evs.length}` : `${evs.length}|${evs[0].code}|${evs[0].action}`);
 
   // 19) 超长数据抛错（防御上限）
   let thrown: boolean = false;

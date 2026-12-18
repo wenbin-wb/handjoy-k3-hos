@@ -38,11 +38,15 @@ export class CfgItem {
 }
 
 /**
- * 普通按键的功能项列表 —— 原样对应安卓 acj.b(int)（SettingConfigTypesUtils）在逍遥模式下的列表，
- * 名称取 acj.b(Context,int)，说明取 acj.a(Context,int) 的原文：
+ * 普通按键的基础功能项列表 —— 对照旧包 acj / 新包 z1/zh 的逍遥模式列表，
+ * 名称取 SettingConfigTypesUtils.b(Context,int)，说明取 a(Context,int) 的原文：
  *   19 普通点击 / 16 按下点击 / 21 按下抬起点击 / 23 连续点击 / 24 分身模式 / 20 吃鸡视角 / 27 按键宏
- * 「辅助射击(22)」在 K3 上不出现：条件 !a.b() && i.f(key) 对键盘键不成立（a.b(): deviceType 4 或 8；i.f(): 键码 25-29/34-38）
  * 「MOBA模式(25)」在 K3 上不出现：条件 a.a() 为 deviceType==4
+ *
+ * 已知对齐缺口（新基准 Android 1.30.3.3326 `z1/zh.java:148-179`）：
+ * - 键码 25-29/34-38（hjdevice/k.java f(i) 为 true）时会显示「辅助射击(22 → type20)」，并按固件版本决定
+ *   是否隐藏「按键宏(27)」；本表尚未按 keycode/firmware 动态生成，也未实现 type20 的属性面板；
+ * - 选定 type20 目前会落到通用说明而不是可用设置，所以故意不在这里暴露 22，待后续连同专属面板一起接。
  */
 const CFG_ITEMS_KEY: Array<CfgItem> = [
   new CfgItem('19', '普通点击', ''),

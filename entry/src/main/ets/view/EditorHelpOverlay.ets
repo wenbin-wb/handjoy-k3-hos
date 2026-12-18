@@ -62,7 +62,7 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.editor_text_strong'))
             .width('100%')
-          Text('点「更多 → 保存到键盘」把配置写入 K3 后，直接切到桌面打开游戏即可开玩。' +
+          Text('点「保存 / 更多 → 保存到键盘」把配置写入 K3 后，直接切到桌面打开游戏即可开玩。' +
             '不需要悬浮窗，也不需要让这个 App 保持在前台。')
             .fontSize(12)
             .fontColor($r('app.color.editor_text_primary'))
@@ -74,7 +74,7 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
             .fontColor($r('app.color.editor_text_strong'))
             .width('100%')
           Text('· Win + Alt + 1 / 2：切换「配置 1（常用 / 自动）」和「配置 2（备用 / 手动）」两套键位。\n' +
-            '· Win / Ctrl + 1 / 2 / 3 / 4：切换 4 档压枪力度（需在键位配置中设置【辅助射击】按键后生效）。\n' +
+            '· Win / Ctrl + 1 / 2 / 3 / 4：切换 4 档压枪力度（力度可在设备页调节；辅助射击按键配置暂未开放）。\n' +
             '· 开关键 / 终止键：按你在键位配置里设置的键生效（没设置就不生效）。')
             .fontSize(12)
             .fontColor($r('app.color.editor_text_primary'))
@@ -87,8 +87,8 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
             .width('100%')
           Text('1. 检查 K3 物理开关是否拨在安卓端；\n' +
             '2. 到「按键测试」页按一下，确认键盘硬件有反应；\n' +
-            '3. 回到编辑器用「更多 → 恢复默认 / 恢复自动存档」恢复，' +
-            '或重新点「更多 → 保存到键盘」写一遍。')
+            '3. 回到编辑器用「保存 / 更多 → 恢复默认 / 恢复自动存档」恢复，' +
+            '或重新点「保存 / 更多 → 保存到键盘」写一遍。')
             .fontSize(12)
             .fontColor($r('app.color.editor_text_primary'))
             .width('100%')
@@ -98,8 +98,8 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.editor_text_strong'))
             .width('100%')
-          Text('· 拖动按键时，顶部设备徽标会变成「拖到这里删除」，把按键拖上去松手即可删除。\n' +
-            '· 点「导入游戏截图」后可对着截图拖按键圆圈；用顶部「背景开/关」和透明度滑杆看清底层。\n' +
+          Text('· 拖动按键时，顶部设备徽标会变成「删除」热区，把按键拖上去松手即可删除。\n' +
+            '· 点顶部工具栏的图片按钮导入游戏截图，再对着截图拖按键圆圈；用旁边的眼睛按钮和透明度滑杆看清底层。\n' +
             '· 摇杆 / 视角除了用键鼠物理触发，也可以在「添加按键」菜单里手动添加（备用入口）。')
             .fontSize(12)
             .fontColor($r('app.color.editor_text_primary'))

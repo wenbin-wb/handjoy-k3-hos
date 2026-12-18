@@ -22,6 +22,8 @@
  */
 import { XyConfig, XyDeviceProfile } from './XiaoyaoModel';
 import { XiaoyaoCodec } from './XiaoyaoCodec';
+import { HjEventKind, HjInputEvent } from './HjProtocol';
+import { HjKeyCode, K } from './HjKeyEvent';
 
 /** 帧与协议常量（全部来自 Android 一手源码 1.30.3.3326 或 iOS 反汇编，见文件头） */
 export class YouyanConst {
@@ -205,8 +207,9 @@ export class YouyanProtocol {
     if (total < YouyanConst.FRAME_MIN_LEN || total > YouyanConst.FRAME_MAX_LEN || buf.length < total) {
       return null;
     }
-    if (buf[2] !== YouyanConst.VER || buf[3] !== YouyanConst.VER || buf[4] !== YouyanConst.MARK ||
-      buf[5] !== YouyanConst.MARK) {
+    // Android afz.a 只按 total 切帧、不看 [2]/[3]；真机回包 [2]=2,[3]=0 已证实。
+    // 不用请求帧的 02 02 去校验回包（K5 等回包字节未证），只保留 E3 E3 + 长度一致性作为重同步校验。
+    if (buf[4] !== YouyanConst.MARK || buf[5] !== YouyanConst.MARK) {
       return null;
     }
     const innerLen: number = YouyanBytes.u16(buf, 6);
@@ -301,7 +304,7 @@ export class YouyanProtocol {
   }
 
   /**
-   * 随机点击范围写入（1,28 `ahv`）：模板 16 字节
+   * 随机点击范围写入（1,28 `ahv`）：模板 14 字节
    * `[0,0,0,0, 1,1,1,1, 1,1, i, 1,1,1]`（`ahv` 构造 `super(1,28,0,0,0,0,1,1,1,1,1,1,i,1,1,1)`）。
    * 响应 `aij`（1,29）：a.length>=14 时 a[10] = 当前值，a[13]>=5 → 测试标志（`aga.d(boolean)`）。
    */
@@ -417,7 +420,7 @@ export class YouyanProtocol {
     return YouyanProtocol.buildCmd(YouyanCmd.FLASH_LOG, d);
   }
 
-  /** K5 压枪配置写入（1,17 `ags`：7 字节 [index, isSupport, isRepeat, power0, power1, power2]） */
+  /** K5 压枪配置写入（1,17 `ags`：6 字节 [index, isSupport, isRepeat, power0, power1, power2]） */
   static writeK5GunConfig(index: number, isSupport: number, isRepeat: number,
     power0: number, power1: number, power2: number): Uint8Array {
     return YouyanProtocol.buildCmd(YouyanCmd.GUN, new Uint8Array([
@@ -491,7 +494,8 @@ export class YouyanProtocol {
 
   /** flash 日志长度响应（`aig`：`ajz.b(a,0)` = u16 LE @0） */
   static parseFlashLogLen(data: Uint8Array): number {
-    return YouyanBytes.u16(data, 0);
+    // Android aig.java:16 → ajz.b(a,0)：u32 LE（旧实现误用 u16）。
+    return YouyanBytes.u32(data, 0);
   }
 
   /** 压枪 4 档（`akk`：data[0..3]） */
@@ -577,11 +581,7 @@ export class YouyanFrameReader {
     while (this.buf.length - off >= 4) {
       // 先校验帧头魔数（02 02 E3 E3），再信长度字段：否则垃圾字节里一个「看起来合理」的大长度
       // 会让切帧器一直等数据、永远无法重同步。
-      if (this.buf[off + 2] !== YouyanConst.VER || this.buf[off + 3] !== YouyanConst.VER) {
-        off++;
-        this.dropped++;
-        continue;
-      }
+      // Android afz.a 只按 total 切帧；不校验 [2]/[3]（真机回包 [3]=0，请求 [3]=2）。
       if (this.buf.length - off >= 6 &&
         (this.buf[off + 4] !== YouyanConst.MARK || this.buf[off + 5] !== YouyanConst.MARK)) {
         off++;
@@ -627,5 +627,129 @@ export class YouyanFrameReader {
 
   reset(): void {
     this.buf = new Uint8Array(0);
+  }
+}
+
+
+/**
+ * 幽眼 USB 输入事件解析（1,1 `air` KeyMouseParser，Android 1.30.3.3326）。
+ * 进入本类前 data 是内层帧的 14 字节 payload（已去掉 E3 E3 len cmd）：
+ *   [0]      鼠标按键位图（8 位 → 25/26/27/34/35/36/37/38）
+ *   [1..2]   dx（数值 = data[2] | data[1]<<8，按 int16 解释）—— 注意字节序与常规 LE 相反
+ *   [3..4]   dy（同上）
+ *   [5]      滚轮（signed byte，仅固件 ≥8.11 处理：>0 → 28 按下+抬起，<0 → 29）
+ *   [6]      修饰键位图（bit 7..0 → HjKeyCode.normalize(290+bit)）
+ *   [7]      必须为 0（与 BLE afi 同：非 0 则整帧跳过 usage 处理）
+ *   [8..13]  6 个 HID usage → HjKeyCode.normalize(signed(usage)+300)
+ * 键集合的差分/比较沿用 Android 的 HashSet 语义（与 HjProtocolParser.parseKeyboardFrame 相同）。
+ */
+export class YouyanInputParser {
+  private mouseButtons: number = 0;
+  private mod: number = 0;
+  private usages: Array<number> = [0, 0, 0, 0, 0, 0];
+
+  reset(): void {
+    this.mouseButtons = 0;
+    this.mod = 0;
+    this.usages = [0, 0, 0, 0, 0, 0];
+  }
+
+  private static s16(hi: number, lo: number): number {
+    const v: number = (lo & 0xFF) | ((hi & 0xFF) << 8);
+    return v >= 0x8000 ? v - 0x10000 : v;
+  }
+
+  private static keyEvent(code: number, action: number): HjInputEvent {
+    const e: HjInputEvent = new HjInputEvent();
+    e.kind = HjEventKind.KEY;
+    e.code = code;
+    e.raw = code;
+    e.action = action;
+    return e;
+  }
+
+  parse(data: Uint8Array, out: Array<HjInputEvent>, wheelSupported: boolean): void {
+    if (data.length < 14) {
+      return;
+    }
+    // 鼠标按键（air.b 的 curkeys 掩码）
+    const buttons: number = data[0] & 0xFF;
+    if (buttons !== this.mouseButtons) {
+      const diff: number = (this.mouseButtons ^ buttons) & 0xFF;
+      const codes: Array<number> = [K.KEY_M_LEFT, K.KEY_M_RIGHT, K.KEY_M_MIDDLE, K.HJMOUSE_EX1,
+        K.HJMOUSE_EX2, K.HJMOUSE_EX3, K.HJMOUSE_EX4, K.HJMOUSE_EX5];
+      for (let i = 0; i < 8; i++) {
+        if (((diff >>> i) & 1) === 0) {
+          continue;
+        }
+        out.push(YouyanInputParser.keyEvent(codes[i], (buttons >>> i) & 1));
+      }
+      this.mouseButtons = buttons;
+    }
+    // 鼠标位移（air.b：dx=a(data[2],data[1]) dy=a(data[4],data[3])）
+    const dx: number = YouyanInputParser.s16(data[1], data[2]);
+    const dy: number = YouyanInputParser.s16(data[3], data[4]);
+    if (dx !== 0 || dy !== 0) {
+      const m: HjInputEvent = new HjInputEvent();
+      m.kind = HjEventKind.MOUSE_MOVE;
+      m.x = dx;
+      m.y = dy;
+      out.push(m);
+    }
+    // 滚轮：Android 仅固件 >= 8.11 才处理（按设备版本判断，由调用方传入）
+    const wheel: number = data[5] >= 128 ? data[5] - 256 : data[5];
+    if (wheelSupported && wheel !== 0) {
+      const wc: number = wheel > 0 ? K.KEY_M_WLEFT : K.KEY_M_WRIGHT;
+      out.push(YouyanInputParser.keyEvent(wc, 1));
+      out.push(YouyanInputParser.keyEvent(wc, 0));
+    }
+    // 键盘修饰键（air.c 上半）
+    const mod: number = data[6] & 0xFF;
+    const diffMod: number = (this.mod ^ mod) & 0xFF;
+    for (let bit = 7; bit >= 0; bit--) {
+      if (((diffMod >>> bit) & 1) !== 0) {
+        out.push(YouyanInputParser.keyEvent(HjKeyCode.normalize(290 + bit), (mod >>> bit) & 1));
+      }
+    }
+    this.mod = mod;
+    if ((data[7] & 0xFF) !== 0) {
+      return;
+    }
+    for (let i = 8; i < 14; i++) {
+      if ((data[i] & 0xFF) === 1) {
+        return; // usage 槽位出现 1：整帧忽略（不更新 usage 状态）
+      }
+    }
+    const cur: Array<number> = [];
+    for (let i = 8; i < 14; i++) {
+      const u: number = data[i] & 0xFF;
+      if (u !== 0) {
+        cur.push(u);
+      }
+    }
+    const remaining: Array<number> = [];
+    for (let i = 0; i < this.usages.length; i++) {
+      const old: number = this.usages[i];
+      if (old !== 0 && old !== 1 && remaining.indexOf(old) < 0) {
+        remaining.push(old);
+      }
+    }
+    for (let i = 0; i < cur.length; i++) {
+      const idx: number = remaining.indexOf(cur[i]);
+      if (idx >= 0) {
+        remaining.splice(idx, 1);
+      } else {
+        const signed: number = cur[i] >= 0x80 ? cur[i] - 0x100 : cur[i];
+        out.push(YouyanInputParser.keyEvent(HjKeyCode.normalize(signed + 300), 1));
+      }
+    }
+    for (let i = 0; i < remaining.length; i++) {
+      const signed: number = remaining[i] >= 0x80 ? remaining[i] - 0x100 : remaining[i];
+      out.push(YouyanInputParser.keyEvent(HjKeyCode.normalize(signed + 300), 0));
+    }
+    this.usages = [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < cur.length && i < 6; i++) {
+      this.usages[i] = cur[i];
+    }
   }
 }

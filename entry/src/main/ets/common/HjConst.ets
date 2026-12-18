@@ -160,7 +160,7 @@ export class HjDeviceName {
 
   /**
    * 设备名 -> 型号。overrideType >= 0 时用调用方提供的型号覆盖自动识别结果
-   * （对应安卓「机型选择」：用户在 DeviceSelectActivity 里手动选型号后，能力判定按所选型号走）。
+   * （本应用扩展：手动纠正能力判定；安卓原版 DeviceSelectActivity 是教程设备选择，不写能力覆盖）。
    * label/isV2 仍按真实名字推断——名字是设备上报的事实，型号是可纠正的判断。
    */
   static toModel(name: string, overrideType: number = -1): HjModelInfo {

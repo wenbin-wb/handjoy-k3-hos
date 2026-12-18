@@ -24,13 +24,13 @@ export struct RecoilEditDialog {
   build() {
     Column({ space: 14 }) {
       Text(`第 ${this.slot} 组压枪力度`)
-        .fontSize(16)
+        .fontSize(18)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
       Text(`${this.value}`)
-        .fontSize(30)
+        .fontSize(36)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.brand'))
+        .fontColor($r('app.color.brand_text'))
       Slider({
         value: this.value,
         min: this.min,
@@ -46,6 +46,8 @@ export struct RecoilEditDialog {
         Button('取消')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
+          .fontSize(15)
+          .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.btn_secondary_bg'))
           .fontColor($r('app.color.text_primary'))
           .onClick(() => {
@@ -54,8 +56,10 @@ export struct RecoilEditDialog {
         Button('确定')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
+          .fontSize(15)
+          .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.brand'))
-          .fontColor(Color.White)
+          .fontColor($r('app.color.text_on_brand'))
           .onClick(() => {
             this.onSave(this.slot, this.value);
             this.controller?.close();
@@ -64,7 +68,7 @@ export struct RecoilEditDialog {
       .width('100%')
     }
     .width('86%')
-    .padding(20)
+    .padding(24)
     .borderRadius($r('app.float.radius_card'))
     .backgroundColor($r('app.color.bg_card'))
   }
@@ -88,31 +92,36 @@ export struct GameNameDialog {
   build() {
     Column({ space: 14 }) {
       Text(`游戏名称（编号 ${this.gameId}）`)
-        .fontSize(16)
+        .fontSize(18)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
       TextInput({ text: this.name, placeholder: '例如：和平精英' })
         .width('100%')
-        .height(40)
-        .fontSize(14)
+        .height($r('app.float.touch_min'))
+        .fontSize(15)
+        .backgroundColor($r('app.color.bg_card_alt'))
+        .borderRadius($r('app.float.radius_button'))
         .onChange((v: string) => {
           this.name = v;
           this.errorText = '';
         })
       if (this.errorText.length > 0) {
         Text(this.errorText)
-          .fontSize(11)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.danger'))
           .width('100%')
       }
       Text('留空并保存 = 清除名称（读取时显示「其他」）')
-        .fontSize(10)
+        .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')
+        .lineHeight(18)
       Row({ space: 12 }) {
         Button('取消')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
+          .fontSize(15)
+          .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.btn_secondary_bg'))
           .fontColor($r('app.color.text_primary'))
           .onClick(() => {
@@ -121,8 +130,10 @@ export struct GameNameDialog {
         Button('保存')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
+          .fontSize(15)
+          .borderRadius($r('app.float.radius_button'))
           .backgroundColor($r('app.color.brand'))
-          .fontColor(Color.White)
+          .fontColor($r('app.color.text_on_brand'))
           .onClick(() => {
             const trimmed: string = this.name.trim();
             const err: string = SettingsStore.validateGameName(trimmed);
@@ -138,7 +149,7 @@ export struct GameNameDialog {
       .width('100%')
     }
     .width('86%')
-    .padding(20)
+    .padding(24)
     .borderRadius($r('app.float.radius_card'))
     .backgroundColor($r('app.color.bg_card'))
   }
@@ -162,19 +173,24 @@ export struct SaveGuideDialog {
   build() {
     Column({ space: 12 }) {
       Text('保存到键盘成功')
-        .fontSize(16)
+        .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.editor_text_primary'))
+        .fontColor($r('app.color.text_primary'))
       Text('映射配置已成功保存到键盘中，下次使用键盘玩该游戏时，可以脱离本 App 使用' +
         '（打开外设电源，等待系统蓝牙自动连接，桌面启动游戏）。')
-        .fontSize(13)
-        .fontColor($r('app.color.editor_text_soft'))
+        .fontSize($r('app.float.font_body'))
+        .fontColor($r('app.color.text_secondary'))
         .width('100%')
+        .lineHeight(22)
       Text('使用前请确认系统蓝牙已配对键盘 HID：在系统「设置 → 蓝牙」的已配对设备里确认键盘已配对；' +
         '若未配对，请先在系统蓝牙中完成配对，否则无法脱离本应用直接键鼠操作手机。')
-        .fontSize(12)
-        .fontColor($r('app.color.editor_text_warning'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_primary'))
         .width('100%')
+        .lineHeight(20)
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor($r('app.color.warning_soft'))
+        .borderRadius($r('app.float.radius_card_sm'))
       Row({ space: 8 }) {
         Toggle({ type: ToggleType.Checkbox, isOn: this.noMore })
           .onChange((on: boolean) => {
@@ -182,8 +198,8 @@ export struct SaveGuideDialog {
             SettingsStore.setShowSaveGuide(!on);
           })
         Text('不再提醒')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_soft'))
+          .fontSize(13)
+          .fontColor($r('app.color.text_secondary'))
       }
       .width('100%')
 
@@ -191,18 +207,20 @@ export struct SaveGuideDialog {
         Button('关闭')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(13)
-          .backgroundColor($r('app.color.editor_button_bg'))
-          .fontColor($r('app.color.editor_text_primary'))
+          .fontSize(14)
+          .borderRadius($r('app.float.radius_button'))
+          .backgroundColor($r('app.color.btn_secondary_bg'))
+          .fontColor($r('app.color.text_primary'))
           .onClick(() => {
             this.controller?.close();
           })
         Button('去按键测试')
           .layoutWeight(1)
           .height($r('app.float.touch_min'))
-          .fontSize(13)
-          .backgroundColor($r('app.color.editor_accent'))
-          .fontColor(Color.White)
+          .fontSize(14)
+          .borderRadius($r('app.float.radius_button'))
+          .backgroundColor($r('app.color.brand'))
+          .fontColor($r('app.color.text_on_brand'))
           .onClick(() => {
             this.controller?.close();
             this.onGoTest();
@@ -211,8 +229,8 @@ export struct SaveGuideDialog {
       .width('100%')
     }
     .width('88%')
-    .padding(20)
+    .padding(24)
     .borderRadius($r('app.float.radius_card'))
-    .backgroundColor($r('app.color.editor_surface'))
+    .backgroundColor($r('app.color.bg_card'))
   }
 }

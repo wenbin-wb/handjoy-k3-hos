@@ -6,7 +6,7 @@
 > 历史采集基线：早期对照基于 `apps/android/zhiwan.apk`（`1.30.2.1839_1552488`，`com.sta.mz`）；**当前仓库基准已升级至 `apps/android/zhiwan_1.30.3.3326.apk`（`1.30.3.3326_204c3bc`，`com.zz.a`）**，新包变化与类名映射见 [docs/28-apk-1.30.3.3326-diff.md](28-apk-1.30.3.3326-diff.md)。
 > 行号随 APK 版本漂移；换版本需重跑核对。
 >
-> 最近更新：2026-12-15（无人值守轮次）
+> 最近更新：2026-12-17（UI 重做 + 安卓对齐修复轮；见 [docs/34](34-ui-redesign.md) §11）
 >
 > **与 `docs/15` 的分工**：本文回答「**功能有没有搬全**」（哪些做了、哪些平台不可行、哪些是原版死代码）；
 > `docs/15-android-alignment-audit.md` 回答「**搬过来的代码逻辑是否逐字节等于安卓**」（12 项接线/对齐缺陷 + GitHub Issue）。
@@ -24,7 +24,7 @@
 | **已在鸿蒙实现** | **9 大功能域** | 见 §1 |
 | **平台不可行（明确不做）** | **8 类** | 见 §2，均有源码/平台依据 |
 | **原版死代码（不移植）** | **9 处** | 见 §3，从未被实例化或无调用方 |
-| **待补（暂缓）** | **2 项** | 宏系统、A/M 配置名，见 §4 |
+| **早期待补（历史快照）** | **2 项** | 宏面板已有基础编辑/绑定，A/M 配置名已实现；新基准新增缺口（type20 专属面板、USB v3 G1–G8）见 §4 注与 docs/34 §11.3 |
 
 ---
 
@@ -65,16 +65,16 @@
 | 拖拽移动 / 双指缩放（方向盘、摇杆） | `DragViewItem` + `PinchGesture` 等效 | `EditorPage` PanGesture + PinchGesture | ✅ |
 | 拖到工具栏删除图标 = 删除 | `DragViewContainer.b():1841-1844` | 拖动时 `seeting_bar_icon_delete` + 松手判定 | ✅ |
 | 点按键 → 飞入面板徽标位（300ms） | 原版视图物理移动 | 浮层 + 隐藏近似（见 §5） | ✅ |
-| 设置面板两栏（左功能项 40dp / 右专属控件） | `drag_view_config.xml`（`DragViewConfigContainer` inflate 的就是它） | `EditorPage.cfgPanel()` | ✅ |
-| 面板纯黑不透明背景 | `black_test.png` 实测 RGBA(0,0,0,255) | `#000000` | ✅ |
-| **面板左栏 7 项（逍遥模式）** | `acj.b(int)` 的 `k()` 分支 → 19/16/21/23/24/20/27 | `EditorPage.cfgItems()` | ✅ |
+| 设置面板两栏（左功能项 40dp / 右专属控件） | `drag_view_config.xml`（`DragViewConfigContainer` inflate 的就是它） | `EditorConfigPanel`（UI 重做为右侧浮动两栏，功能结构保留） | ✅ |
+| 面板纯黑不透明背景 | `black_test.png` 实测 RGBA(0,0,0,255) | UI 重做后改为深色右侧浮窗 + 左侧遮罩（有意视觉差异） | ✅（已设计更新） |
+| **面板左栏基础 7 项（逍遥模式）** | 旧包 `acj.b(int)` → 19/16/21/23/24/20/27；新包 `z1/zh.java:148-179` 对部分键码加 22、按固件收窄 27 | `editor/EditorConfigTable.ets`：暂固定基础 7 项 | ⚠️ 基础项已实现；type20「辅助射击」专属面板与动态显隐未做（docs/34 §11.3） |
 | 面板项名称 | `acj.b(Context,int)`（逐字） | 同名（含原版「弹窗模式」错配文案，照抄） | ✅ |
 | **UI 索引 → 设备 type 转换** | 各 `*Utman.setType()`：19→1、16→17、21→10、23→7、24→8、20→13、27→23 | `onCfgItem` 的 `types=[1,17,10,7,8,13,23]` | ✅ |
 | 普通点击：防止视觉失灵三态 | `NormalUtman`（`upmouse` 0/1/2） | `EditorPage` SegBtn 三态 | ✅ |
 | 连续点击：速度滑杆 + 开关键 + 设置按键 + 恢复默认 | `RepeatUtman` | `EditorPage` type7 分支 | ✅ |
 | 按下抬起点击：说明 + 双点 | `DoubleClickUtman` | `EditorPage` type10 分支 | ✅ |
 | **按下点击：鼠标保护开关** | `PressClick`：`toggle_is_mouse_protect_container setVisibility(0)` | `EditorPage` type17 分支（`upmouse` 0/1） | ✅ |
-| **吃鸡视角：无边框 / 全屏** | `LocalMUtman:195-204`（`r=-2` / `r=-3` + `endX=-2`） | `EditorPage` type13 分支 + `setViewRange` | ✅ |
+| **吃鸡视角：无边框 / 全屏** | `LocalMUtman:195-204`（`r=-2` / `r=-3` + `endX=-2`） | 已整体删除，仅保留说明文字（见 §7.2） | ✅（按安全口径不收） |
 | 分身模式：2/3 个分身 + 关闭/开启 | `DivideUtman` | `EditorPage` type8 分支 | ✅ |
 | **分身点画布显示/拖动** | `DragViewKeyDivide`（母键隐藏 `:1525`，分身用 `single_key_mode_divide`） | `EditorPage.subPoints`（母键隐藏、专属图、可拖） | ✅ |
 | **点击分身 = 打开母键设置** | `Container.c():250-253` 转 parent | 同 | ✅ |
@@ -106,14 +106,14 @@
 |---|---|---|---|
 | 官方预置浏览 | 云端布局库（`DragViewLoadContainer` 列表） | `PresetPage`（内置 rawfile 方案） | ✅ |
 | 预置导入（.d 文本/JSON） | `z1/abw` 解析 | `PresetCodec` + `PresetPage.doImport` | ✅ |
-| 预置载入编辑器 | 「切换数据」选文件 | 预置页「载入到编辑器」+ 编辑器 `onShown` 消费；已连接直接进编辑器，未连接明示仅暂存（#59） | ✅ |
+| 预置载入编辑器 | 「切换数据」选文件 | 预置页「载入到编辑器」+ 编辑器 `onShown` 消费；已连接直接进编辑器，未连接也可先查看/编辑并提示「写入需连接」 | ✅ |
 | 关于：图标/版本/官网/公众号/版权 | `AboutActivity` + `AboutFragment` | `AboutPage` | ✅ |
 | 版本号 5 连击隐藏开关 | `AboutActivity:73-97`（600ms） | `AboutPage.onVersionTap`（翻转专业模式） | ✅ |
-| 设备型号手动指定 | `DeviceSelectActivity`（9 型号） | `SettingsPage.modelCard` + `HjDeviceName.candidates()` | ✅ |
-| 设置教程链接 | `ConnectQuestionFragment:139-147` + `hjdevice/b.java`（按设备名，仅 K3→976 / Xmax→978 / Nano→979） | `SettingsPage.openTutorial` 按 `snap.deviceName`；其它型号提示「暂无设置教程」（#58） | ✅ |
+| 设备型号手动纠正 | 安卓无此能力覆盖（`DeviceSelectActivity` 是教程设备选择，不改能力） | `SettingsPage.modelCard` + `HjDeviceName.candidates()`，文档/注释已标明本应用扩展 | ✅（鸿蒙补充） |
+| 设置教程链接 | `hjdevice/b.java`（新基准：K3/D3→1177、Tmax/Xmax/Nano→1208、D4→1227，域名 `bbs.hand-joy.com`） | `common/TutorialLinks.ets` + `SettingsPage.openTutorial`；未知/未连接可用 ActionMenu 选择 6 个有教程型号；K3 激活弹窗默认打开 775（安卓另有 777/755） | ✅（2026-12-17 修正旧 tid/域名） |
 | K3 激活说明 | `GuideActOrConnFragment:164-165` 原文 | `SettingsPage.showK3ActiveDialog`（原文 + 鸿蒙适配说明） | ✅ |
 | 外观/连接行为/数据与隐私 | `SettingActivity` | `SettingsPage` | ✅ |
-| 诊断（协议自检 42 条） | 原版无 | `DiagnosePage`（专业模式入口） | ✅（鸿蒙补充） |
+| 诊断（协议自检 105 条） | 原版无 | `DiagnosePage`（专业模式入口） | ✅（鸿蒙补充） |
 
 ---
 
@@ -155,7 +155,7 @@
 | 1 | 按键宏面板（`RecordMacroUtman2`：我的/官方宏 tab、上传、编辑、执行方式单次/循环、搜索） | **暂缓** | 用户 2026-12-15 明确「宏功能可以暂时不做」。技术上：宏列表需读 `touchdata/<包名>/macro/macro_touch.d`（`acv.java:246-254`），本仓无宏数据；录制需触摸采集，鸿蒙不可行。可做部分：若用户提供宏文件，可实现「读列表 + 选 macroId 绑定」（编码器已支持 type23 写宏槽位，`acd.java:209-213`） |
 | 2 | ~~A/M 空间配置名称显示~~ | **已实现（等效）** | 核实机制：设备包头第 5 字节只存 gameId（`abs.java` 取 `[5]`），原版用本地游戏库反查名字（`abt.java:180-187`），查不到显示 `game_other`「其他」（`:190-198`）。游戏库属游戏大厅（§2 第 7 条不可行），故改为**手动登记**：`SettingsStore.getGameName/setGameName` + 编辑器「更多 → 设置游戏名称」+ `readToEditor` 状态栏显示「游戏：<名字或『其他』>」 |
 
-**§4 待补项现仅剩宏面板一项。**
+**§4 的早期待补项仅剩宏面板（现已实现 `EditorMacroPanel` 的基础编辑/绑定）；但升级新基准 1.30.3.3326 后另发现：部分 K3 键码的「辅助射击(type20)」专属属性面板与按键宏动态显隐、USB v3 编码 G1–G8 等仍未对齐，清单与边界见 [docs/32](32-round9-usb-static-followups.md) 与 [docs/34 §11.3](34-ui-redesign.md)。**
 
 ### 4.1 已核实「不是缺陷」的疑点（避免重复排查）
 
@@ -205,7 +205,7 @@ python tools/audit-panel.py visible   # 面板控件真实可见性（XML + 代�
 #    读嵌套 if 用：python tools/parse-if-depth.py re/android/jadx/sources/z1/acj.java 327 432
 ```
 
-**门禁**：`devecocli build clean` 0 告警、`devecocli check lint` 0 error、协议自检 42 条断言。
+**门禁（2026-12-15 本轮当时）**：`devecocli build clean` 0 告警、`devecocli check lint` 0 error、协议自检 42 条断言。当前自检数与门禁结果见 docs/34 §11。
 
 ---
 
@@ -248,7 +248,7 @@ python tools/audit-panel.py visible   # 面板控件真实可见性（XML + 代�
 | 低 | 鼠标保护开关在安卓是有条件可见（`!acj.k() \|\| !a.b()`），对 type 4/8 设备不显示 | 新增 `supportsMouseProtect()` |
 | 低 | 触摸板只有数值无轨迹（安卓有第二个 `StickTraceView`） | 新增触摸板独立轨迹圈 |
 | 低 | KMAX2 的 `type=3` 无源码依据 | 标注「按 Kmax 同族推定、未核实」 |
-| 低 | 设置教程硬编码 K3 的 tid=976（安卓按型号查表） | 已改为按设备名查 `hjdevice/b.java` 的 name→id→tid 可达路径（K3 976 / Xmax 978 / Nano 979，其余提示暂无教程），不再按 type 近似（#58） |
+| 低 | 设置教程硬编码 K3 的 tid=976（安卓按型号查表） | 历史修复曾用旧包 tid（976/978/979）与旧域名；2026-12-17 已按新基准改为 `TutorialLinks`（1177/1208/1227、`bbs.hand-joy.com`）并补未知/未连接时的教程设备选择，见 docs/34 §11 |
 | 低 | 手动型号覆盖后 `label` 仍按真名推断，用户无从核对 | 设备页型号显示「自动识别（手动指定：X）」 |
 | 低 | `yaqiang/downupDelay/resetMotion` 三个新字段从未读写 | 删除（`b5c226e`） |
 

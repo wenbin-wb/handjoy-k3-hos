@@ -1,0 +1,256 @@
+/**
+ * 首页「切换设备」底部面板：把蓝牙设备与 USB 幽眼并列，只做展示与回调转发。
+ * 状态来自 Index 的 HjSession/YouyanSession 快照；具体扫描、进入设备页、进入 USB 页由 Index 处理。
+ * 保留 @Component + @Prop：连接/检测状态变化时面板必须刷新。
+ */
+import { IconBadge, UiButton } from './DesignComponents';
+import { StatusChip } from './Widgets';
+import { rssiLabel } from './DeviceArt';
+
+@Component
+export struct DeviceSwitcherSheet {
+  @Prop bleConnected: boolean = false;
+  @Prop bleScanning: boolean = false;
+  @Prop bleConnecting: boolean = false;
+  @Prop bleDeviceName: string = '';
+  @Prop bleRssi: number = 0;
+  @Prop usbConnected: boolean = false;
+  @Prop usbHasAccessory: boolean = false;
+  @Prop usbModel: string = '';
+  @Prop usbError: string = '';
+  onClose: () => void = (): void => {
+  };
+  onOpenBleInfo: () => void = (): void => {
+  };
+  onScanBle: () => void = (): void => {
+  };
+  onOpenUsb: () => void = (): void => {
+  };
+
+  private bleTitle(): string {
+    if (this.bleConnected) {
+      return this.bleDeviceName.length > 0 ? this.bleDeviceName : 'HandJoy 蓝牙设备';
+    }
+    if (this.bleConnecting) {
+      return '正在连接…';
+    }
+    return this.bleScanning ? '正在扫描附近设备…' : '未连接';
+  }
+
+  private bleCaption(): string {
+    if (this.bleConnected) {
+      const rssi: string = this.bleRssi !== 0 ? ' · ' + rssiLabel(this.bleRssi) : '';
+      return '蓝牙直连已连接' + rssi + '，点「设备信息」查看详情。';
+    }
+    if (this.bleConnecting) {
+      return '正在连接蓝牙设备，请稍候…';
+    }
+    if (this.bleScanning) {
+      return '正在扫描附近的蓝牙设备…点按钮可停止扫描。';
+    }
+    return '尚未连接；可扫描附近的 K3 等蓝牙设备。';
+  }
+
+  private usbTitle(): string {
+    if (!this.usbConnected && !this.usbHasAccessory) {
+      return '未检测到设备';
+    }
+    return this.usbModel.length > 0 ? this.usbModel : 'USB 幽眼';
+  }
+
+  private usbCaption(): string {
+    let text: string = '未检测到 USB 幽眼。插入数据线后会自动出现在这里。';
+    if (this.usbConnected) {
+      text = 'USB 直连已连接，进入后可调节压枪、工作间隔并写入配置。';
+    } else if (this.usbHasAccessory) {
+      text = `已自动识别 ${this.usbTitle()}，进入 USB 页面完成授权与连接。`;
+    }
+    if (this.usbError.length > 0) {
+      text += ' ' + this.usbError;
+    }
+    return text;
+  }
+
+  private usbActionKind(): number {
+    if (this.usbConnected) {
+      return 1;
+    }
+    return this.usbHasAccessory ? 0 : 3;
+  }
+
+  private bleScanLabel(): string {
+    if (this.bleScanning) {
+      return '停止扫描';
+    }
+    return '扫描附近的蓝牙设备';
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.overlay_scrim'))
+        .onClick(() => {
+          this.onClose();
+        })
+
+      Column() {
+        Row() {
+          Column()
+            .width(36)
+            .height(4)
+            .backgroundColor($r('app.color.card_outline'))
+            .borderRadius(2)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 6, bottom: 4 })
+
+        Row({ space: 8 }) {
+          Column({ space: 3 }) {
+            Text('切换设备')
+              .fontSize(20)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_primary'))
+            Text('蓝牙与 USB 设备都在这里；USB 插入后自动识别。')
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(18)
+              .fontColor([$r('app.color.text_secondary')])
+          }
+          .width($r('app.float.touch_min'))
+          .height($r('app.float.touch_min'))
+          .onClick(() => {
+            this.onClose();
+          })
+          .accessibilityText('关闭切换设备')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        .padding({ bottom: 12 })
+
+        Scroll() {
+          Column({ space: 12 }) {
+            Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                IconBadge({ icon: $r('sys.symbol.bluetooth'), tone: 2, badgeSize: 40 })
+                Column({ space: 2 }) {
+                  Text('蓝牙')
+                    .fontSize($r('app.float.font_caption'))
+                    .fontColor($r('app.color.text_tertiary'))
+                  Text(this.bleTitle())
+                    .fontSize(16)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_primary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                if (this.bleConnected) {
+                  StatusChip({ text: '已连接', kind: 1 })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Text(this.bleCaption())
+                .fontSize($r('app.float.font_caption'))
+                .fontColor($r('app.color.text_secondary'))
+                .lineHeight(19)
+                .width('100%')
+
+              UiButton({
+                label: this.bleConnected ? '设备信息'
+                  : (this.bleConnecting ? '正在连接…' : this.bleScanLabel()),
+                kind: this.bleConnected || this.bleScanning || this.bleConnecting ? 1 : 0,
+                isEnabled: !this.bleConnecting,
+                showIcon: this.bleConnected,
+                icon: this.bleConnected ? $r('sys.symbol.gearshape') : $r('sys.symbol.bluetooth'),
+                onTap: (): void => {
+                  if (this.bleConnected) {
+                    this.onOpenBleInfo();
+                  } else {
+                    this.onScanBle();
+                  }
+                }
+              })
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor($r('app.color.bg_card'))
+            .borderRadius($r('app.float.radius_card'))
+            .border({ width: 1, color: $r('app.color.card_outline') })
+
+            Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                IconBadge({ icon: $r('sys.symbol.link'), tone: 2, badgeSize: 40 })
+                Column({ space: 2 }) {
+                  Text('USB 幽眼')
+                    .fontSize($r('app.float.font_caption'))
+                    .fontColor($r('app.color.text_tertiary'))
+                  Text(this.usbTitle())
+                    .fontSize(16)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_primary'))
+                    .maxLines(1)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                if (this.usbConnected) {
+                  StatusChip({ text: '已连接', kind: 1 })
+                } else if (this.usbHasAccessory) {
+                  StatusChip({ text: '已检测到', kind: 4 })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Text(this.usbCaption())
+                .fontSize($r('app.float.font_caption'))
+                .fontColor($r('app.color.text_secondary'))
+                .lineHeight(19)
+                .width('100%')
+
+              UiButton({
+                label: this.usbConnected ? '打开 USB 设置'
+                  : (this.usbHasAccessory ? '去连接 USB 幽眼' : '打开 USB 页面'),
+                kind: this.usbActionKind(),
+                showIcon: false,
+                onTap: (): void => {
+                  this.onOpenUsb();
+                }
+              })
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor($r('app.color.bg_card'))
+            .borderRadius($r('app.float.radius_card'))
+            .border({ width: 1, color: $r('app.color.card_outline') })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: '74%' })
+        .scrollBar(BarState.Off)
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 720, maxHeight: '90%' })
+      .padding({ left: 20, right: 20, top: 4, bottom: 20 })
+      .backgroundColor($r('app.color.bg_page'))
+      .borderRadius({ topLeft: 20, topRight: 20 })
+      .onClick(() => {
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

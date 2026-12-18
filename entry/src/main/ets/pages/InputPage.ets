@@ -5,13 +5,16 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HjSession, ConnSnapshot, HjListener, InputRow } from '../ble/HjSession';
+import { YouyanSession, YouyanSnapshot, YouyanListener } from '../ble/YouyanSession';
 import { HjConnectType } from '../common/HjConst';
+import { HjDeviceFamily } from '../common/DeviceCapability';
 import { AppLog } from '../common/AppLog';
 import { HjEventKind, HjInputEvent } from '../protocol/HjProtocol';
-import { K } from '../protocol/HjKeyEvent';
+import { K, HjKeyCode } from '../protocol/HjKeyEvent';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, KeyCap, StatusChip, EmptyTip, AxisItem } from '../view/Widgets';
 import { PageContainer } from '../view/PageContainer';
+import { compactDeviceName, deviceModelImage, rssiImage, rssiLabel, familyLabel } from '../view/DeviceArt';
 import { showToast } from '../view/Toast';
 
 /** 键位定义 */
@@ -50,6 +53,8 @@ class TrailPt {
 export struct InputPage {
   @State tier: number = ScreenTier.COMPACT;
   @State snap: ConnSnapshot = new ConnSnapshot();
+  /** USB 幽眼连接快照（D4=AOA 259）：按键测试同时认 BLE 与 USB 两条会话 */
+  @State youyan: YouyanSnapshot = new YouyanSnapshot();
   @State pressed: Array<number> = [];
   @State mouseText: string = '无';
   @State wheelText: string = '0';
@@ -78,6 +83,8 @@ export struct InputPage {
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
+  private youyanSession: YouyanSession = YouyanSession.get();
+  private youyanListener: YouyanListener = new YouyanListener();
   private pending: Array<InputRow> = [];
   private flushTimer: number = -1;
   private pressedCodes: Set<number> = new Set<number>();
@@ -111,6 +118,8 @@ export struct InputPage {
   /** 专业模式是否已自动展开过（避免每次状态回调都强行展开、覆盖用户手动收起） */
   private devAutoExpanded: boolean = false;
   private static readonly LAYOUT: Array<KeyRow> = InputPage.buildLayout();
+  /** 键帽 38vp + 下间距 5vp 再留 5vp 余量，避免横向 Scroll 在纵向布局里抢占高度。 */
+  private static readonly KEY_ROW_HEIGHT_VP: number = 48;
   /** 轨迹最多保留的点数（原版轨迹层同样是有限的短期历史） */
   private static readonly TRAIL_MAX: number = 80;
   /**
@@ -156,6 +165,20 @@ export struct InputPage {
     };
     this.session.addListener(this.listener);
     this.snap = this.session.snapshot();
+    // USB 幽眼（D4）与蓝牙 HjSession 是两条独立会话：按键测试要同时认 USB 连接并接 1,1 输入事件。
+    this.youyanListener.onState = (s: YouyanSnapshot): void => {
+      this.youyan = s;
+    };
+    this.youyanListener.onInput = (ev: HjInputEvent): void => {
+      this.onInputEvent(ev);
+    };
+    this.youyanSession.addListener(this.youyanListener);
+    this.youyan = this.youyanSession.snapshot();
+    // Android HjDevTestActivity.onStart → setConnectType(1) → afv.a(1) → afz.a(1) → ReportMode(1)；
+    // USB 设备要处于配置模式才会把 1,1 输入帧发出来（同 BLE 的 CONFIG 模式）。
+    if (this.youyan.connected) {
+      this.youyanSession.writeReportMode(1);
+    }
     this.applyDeveloperMode(this.snap);
     // 设备测试也要切配置模式（HjDevTestActivity.onStart：f.a().a(f.a().f(), 1)）——
     // 否则键盘停在 HID 模式，按键直接给系统，本页收不到（用户实测踩坑）。
@@ -175,6 +198,11 @@ export struct InputPage {
 
   async aboutToDisappear(): Promise<void> {
     this.session.removeListener(this.listener);
+    this.youyanSession.removeListener(this.youyanListener);
+    // Android onStop → setConnectType(0) → ReportMode(0)（恢复 HID 模式，避免键盘一直停在配置模式）。
+    if (this.youyan.connected) {
+      this.youyanSession.writeReportMode(0);
+    }
     if (this.flushTimer !== -1) {
       clearTimeout(this.flushTimer);
       this.flushTimer = -1;
@@ -431,11 +459,55 @@ export struct InputPage {
     return list.length === 0 ? '无' : list.join('+');
   }
 
+  /** USB 幽眼当前是否已连接（D4 等）：按键测试同时认 BLE 与 USB 两条会话。 */
+  private usbActive(): boolean {
+    return this.youyan.connected;
+  }
+
+  private isConnected(): boolean {
+    return this.snap.connected || this.usbActive();
+  }
+
+  private activeName(): string {
+    if (this.usbActive()) {
+      return this.youyan.model.length > 0 ? this.youyan.model : 'USB 幽眼';
+    }
+    return this.snap.deviceName;
+  }
+
+  private activeType(): number {
+    if (this.usbActive()) {
+      return this.youyan.deviceType;
+    }
+    return this.snap.capability.type;
+  }
+
+  private supportsPad(): boolean {
+    return !this.usbActive() && this.snap.capability.supportsPadType;
+  }
+
+  /** 原版设备测试按型号选 Fragment：2/4/8 走手柄+摇杆布局，其余按 K3 键鼠布局；D4(259) 走键鼠。 */
+  private isGamepadLayout(): boolean {
+    if (this.usbActive()) {
+      return HjDeviceFamily.isGamepad(this.youyan.deviceType);
+    }
+    return HjDeviceFamily.isGamepad(this.snap.capability.type);
+  }
+
+  private isKeyboardLayout(): boolean {
+    return !this.isGamepadLayout();
+  }
+
   build() {
     NavDestination() {
       PageContainer({ tier: this.tier }) {
+        this.deviceHeader()
         this.statusBar()
-        this.keyboardCard()
+        if (this.isGamepadLayout()) {
+          this.gamepadKeyCard()
+        } else {
+          this.keyboardCard()
+        }
         this.axisCard()
         this.trailCard()
         this.eventCard()
@@ -445,24 +517,79 @@ export struct InputPage {
     .backgroundColor($r('app.color.bg_page'))
     .onShown(() => {
       this.snap = this.session.snapshot();
+      this.youyan = this.youyanSession.snapshot();
       this.applyDeveloperMode(this.snap);
       // #14：每次显示都置配置模式标记（返回本页/回前台时由 HjSession 按标记恢复 CONFIG）
       this.session.setConfigModeRequired(true);
     })
   }
 
+  /** 设备页头：用原版产品图区分当前型号，同时写明本页按哪套测试布局显示。 */
+  @Builder
+  deviceHeader(): void {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Image(deviceModelImage(this.activeType(),
+          this.usbActive() ? this.activeName()
+            : (this.snap.capability.label.length > 0 ? this.snap.capability.label : this.snap.deviceName)))
+          .width(66)
+          .height(44)
+          .objectFit(ImageFit.Contain)
+          .draggable(false)
+      }
+      .width(82)
+      .height(56)
+      .backgroundColor($r('app.color.device_plate'))
+      .borderRadius(12)
+      .clip(true)
+
+      Column({ space: 3 }) {
+        Text(this.activeName().length > 0 ? compactDeviceName(this.activeName()) : '未连接设备')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.usbActive()
+          ? `USB 直连 · ${this.isGamepadLayout() ? '手柄测试布局 · 按键 + 摇杆 / 触摸板' : '键鼠测试布局 · 键盘 + 鼠标'}`
+          : (this.snap.capability.recognized
+            ? `${familyLabel(this.snap.capability.type)}测试布局 · ${this.isGamepadLayout() ? '按键 + 摇杆 / 触摸板' : '键盘 + 鼠标'}`
+            : '未识别型号，默认按 K3 键鼠布局显示'))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .lineHeight(18)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (this.snap.rssi !== 0 && this.snap.connected) {
+        Image(rssiImage(this.snap.rssi))
+          .width(20)
+          .height(20)
+          .objectFit(ImageFit.Contain)
+          .draggable(false)
+          .accessibilityText(rssiLabel(this.snap.rssi))
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 2, right: 2, bottom: 2 })
+  }
+
   @Builder
   statusBar(): void {
     Row({ space: 8 }) {
-      StatusChip({ text: this.snap.connected ? '已连接' : '未连接', kind: this.snap.connected ? 1 : 3 })
+      StatusChip({ text: this.isConnected() ? '已连接' : '未连接', kind: this.isConnected() ? 1 : 3 })
       Text(this.configHint.length > 0
         ? this.configHint
-        : (this.snap.connected ? '按一下键盘或动一下鼠标，下面会亮' : '请先回首页连上键盘'))
-        .fontSize(11)
+        : (this.isConnected()
+          ? (this.isGamepadLayout() ? '按下手柄按键或移动摇杆，下面会更新' : '按一下键盘或移动鼠标，下面会更新')
+          : '请先回首页连接设备'))
+        .fontSize($r('app.float.font_caption'))
         .fontColor(this.configHint.length > 0 ? $r('app.color.warning') : $r('app.color.text_tertiary'))
         .layoutWeight(1)
       Text(`事件 ${this.eventCount}`)
-        .fontSize(11)
+        .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
     }
     .width('100%')
@@ -473,23 +600,75 @@ export struct InputPage {
     SectionCard({ title: '键盘', subtitle: `${this.pressed.length} 键按下` }) {
       Column({ space: 6 }) {
         ForEach(InputPage.LAYOUT, (row: KeyRow, ri: number) => {
-          Flex({ wrap: FlexWrap.NoWrap, justifyContent: FlexAlign.Start }) {
-            ForEach(row.keys, (k: KeyDef) => {
-              Column() {
-                KeyCap(k.label, this.pressed.indexOf(k.code) >= 0, k.wide)
-              }
-              .margin({ right: 4, bottom: 4 })
-              // 键函数带按下状态：否则 @Builder 按值传参不刷新，按键按下不会亮
-            }, (k: KeyDef) => `${ri}-${k.code}-${k.label}-${this.pressed.indexOf(k.code) >= 0}`)
+          Scroll() {
+            Row() {
+              ForEach(row.keys, (k: KeyDef) => {
+                Column() {
+                  KeyCap(k.label, this.pressed.indexOf(k.code) >= 0, k.wide)
+                }
+                .margin({ right: 5, bottom: 5 })
+                // 键函数带按下状态：否则 @Builder 按值传参不刷新，按键按下不会亮
+              }, (k: KeyDef) => `${ri}-${k.code}-${k.label}-${this.pressed.indexOf(k.code) >= 0}`)
+            }
           }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .height(InputPage.KEY_ROW_HEIGHT_VP)
           .width('100%')
         }, (row: KeyRow, ri: number) => `row-${ri}`)
 
-        Text('提示：按键不亮，说明键盘当前处于「普通蓝牙键盘」模式，收不到按键数据。')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(16)
+            .fontColor([$r('app.color.text_tertiary')])
+          Text('左右滑动看完整键盘。按键不亮，说明键盘处于「普通蓝牙键盘」模式，收不到按键数据。')
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_tertiary'))
+            .lineHeight(18)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        .margin({ top: 4 })
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  gamepadKeyCard(): void {
+    SectionCard({ title: '按键', subtitle: `${this.pressed.length} 个按下` }) {
+      Column({ space: 10 }) {
+        if (this.pressed.length === 0) {
+          Text('按下手柄上的按键，这里会显示键名。')
+            .fontSize($r('app.float.font_body'))
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 14, bottom: 14 })
+            .backgroundColor($r('app.color.bg_card_alt'))
+            .borderRadius($r('app.float.radius_card_sm'))
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.pressed, (code: number) => {
+              Text(HjKeyCode.nameOf(code))
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_on_brand'))
+                .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                .margin({ right: 8, bottom: 8 })
+                .backgroundColor($r('app.color.brand'))
+                .borderRadius($r('app.float.radius_chip'))
+            }, (code: number) => `gp-${code}`)
+          }
           .width('100%')
-          .margin({ top: 4 })
+        }
+        Text(this.snap.developerMode
+          ? '对应原版 HjDevKeyTestFragment：手柄按键触发 key 事件，按下/松开会更新这里。'
+          : '长按或同时按多个键，会显示当前仍按下的键。')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .lineHeight(18)
+          .width('100%')
       }
       .width('100%')
     }
@@ -497,32 +676,49 @@ export struct InputPage {
 
   @Builder
   axisCard(): void {
-    SectionCard({ title: '鼠标 / 摇杆 / 触摸板' }) {
-      Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          AxisItem({ label: '鼠标按键', value: this.mouseText })
-          AxisItem({ label: '滚轮', value: this.wheelText })
+    SectionCard({
+      title: this.isGamepadLayout() ? '摇杆 / 触摸板'
+        : (this.supportsPad() ? '鼠标 / 触摸板' : '鼠标')
+    }) {
+      Column({ space: 8 }) {
+        if (this.isGamepadLayout()) {
+          Row({ space: 8 }) {
+            AxisItem({ label: '左摇杆（L）', value: this.joyLeftText })
+            AxisItem({ label: '右摇杆（R）', value: this.joyRightText })
+          }
+          .width('100%')
+          Row({ space: 8 }) {
+            AxisItem({ label: '触摸板', value: this.padText })
+          }
+          .width('100%')
+        } else {
+          Row({ space: 8 }) {
+            AxisItem({ label: '鼠标按键', value: this.mouseText })
+            AxisItem({ label: '滚轮', value: this.wheelText })
+          }
+          .width('100%')
+          if (this.supportsPad()) {
+            Row({ space: 8 }) {
+              AxisItem({ label: '触摸板', value: this.padText })
+            }
+            .width('100%')
+          }
         }
-        .width('100%')
-        Row({ space: 8 }) {
-          AxisItem({ label: '左摇杆（L）', value: this.joyLeftText })
-          AxisItem({ label: '右摇杆（R）', value: this.joyRightText })
-        }
-        .width('100%')
-        Row({ space: 8 }) {
-          AxisItem({ label: '触摸板', value: this.padText })
-        }
-        .width('100%')
-        // #86：协议细节（motionId / 130 帧 / V2/HY）只在专业模式展示；普通玩家只给操作提示
         if (this.snap.developerMode) {
-          Text('摇杆按事件 motionId 区分左右（1=左 2=右）：新版 130 帧左右各发一路，V2/HY 摇杆帧固定为左摇杆。')
-            .fontSize(10)
+          Text(this.isGamepadLayout()
+            ? '摇杆按事件 motionId 区分左右（1=左，2=右）；V2/HY 摇杆帧固定为左摇杆。'
+            : '鼠标按键、滚轮与触摸板来自设备上报的鼠标/触摸板事件。')
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
+            .lineHeight(18)
             .width('100%')
         } else {
-          Text('移动左 / 右摇杆，看下面的数值和轨迹有没有变化。')
-            .fontSize(10)
+          Text(this.isGamepadLayout()
+            ? '移动左 / 右摇杆或触摸板，看数值和轨迹有没有变化。'
+            : '移动鼠标或滚轮，看数值和轨迹有没有变化。')
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
+            .lineHeight(18)
             .width('100%')
         }
       }
@@ -538,17 +734,21 @@ export struct InputPage {
    */
   @Builder
   trailCard(): void {
-    SectionCard({ title: '轨迹测试', subtitle: '移动键鼠看轨迹' }) {
+    SectionCard({
+      title: this.isGamepadLayout() ? '摇杆与触摸板' : '鼠标轨迹',
+      subtitle: this.isGamepadLayout() ? '移动摇杆或触摸板' : '移动鼠标看轨迹'
+    }) {
       Column({ space: 10 }) {
+        if (this.isKeyboardLayout()) {
         // ---- 鼠标轨迹区 ----
         Column({ space: 4 }) {
           Row() {
             Text('鼠标')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
             Text('清除')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -607,16 +807,18 @@ export struct InputPage {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
+        }
 
+        if (this.isGamepadLayout()) {
         // ---- 左摇杆轨迹区（motionId=1；V2/HY 摇杆帧也归左摇杆）----
         Column({ space: 4 }) {
           Row() {
             Text('左摇杆（L）')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
             Text('清除')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -684,11 +886,11 @@ export struct InputPage {
         Column({ space: 4 }) {
           Row() {
             Text('右摇杆（R）')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
             Text('清除')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -753,11 +955,11 @@ export struct InputPage {
         Column({ space: 4 }) {
           Row() {
             Text('触摸板')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
             Text('清除')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -805,6 +1007,7 @@ export struct InputPage {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
+        }
       }
       .width('100%')
     }
@@ -830,7 +1033,7 @@ export struct InputPage {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
           Text(this.eventOpen ? '收起' : '展开')
-            .fontSize(12)
+            .fontSize($r('app.float.font_body'))
             .fontColor($r('app.color.brand_text'))
             .padding({ left: 8, right: 8 })
             .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -842,7 +1045,7 @@ export struct InputPage {
           Text(this.eventOpen
             ? (this.snap.developerMode ? '专业模式：原始帧已自动展开' : '最近 200 条；原始帧可按需显示')
             : '默认收起；排查按键/摇杆/原始帧时再展开')
-            .fontSize(10)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .layoutWeight(1)
         }
@@ -851,7 +1054,7 @@ export struct InputPage {
         if (this.eventOpen) {
           Row({ space: 10 }) {
             Text(this.rawVisible ? '隐藏原始数据' : '显示原始数据')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -862,7 +1065,7 @@ export struct InputPage {
               })
             Blank()
             Text('复制')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -872,7 +1075,7 @@ export struct InputPage {
                 this.copyEvents();
               })
             Text('演示数据')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.brand_text'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -883,7 +1086,7 @@ export struct InputPage {
               .accessibilityText('回放演示数据')
               .accessibilityRole(AccessibilityRoleType.BUTTON)
             Text('清空')
-              .fontSize(11)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
               .padding({ left: 8, right: 8 })
               .constraintSize({ minHeight: $r('app.float.touch_min') })
@@ -907,11 +1110,11 @@ export struct InputPage {
                 ListItem() {
                   Row({ space: 8 }) {
                     Text(InputPage.timeText(row.ts))
-                      .fontSize(10)
+                      .fontSize($r('app.float.font_caption'))
                       .fontColor($r('app.color.text_tertiary'))
                       .fontFamily('monospace')
                     Text(row.text)
-                      .fontSize(11)
+                      .fontSize($r('app.float.font_caption'))
                       .fontColor(this.rowColor(row.kind))
                       .layoutWeight(1)
                       .maxLines(2)

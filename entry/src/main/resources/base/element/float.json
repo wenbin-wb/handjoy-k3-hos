@@ -2,7 +2,7 @@
   "float": [
     {
       "name": "radius_card",
-      "value": "16vp"
+      "value": "18vp"
     },
     {
       "name": "radius_button",
@@ -10,7 +10,7 @@
     },
     {
       "name": "radius_chip",
-      "value": "8vp"
+      "value": "10vp"
     },
     {
       "name": "space_xs",
@@ -34,23 +34,71 @@
     },
     {
       "name": "font_title",
-      "value": "20fp"
+      "value": "24fp"
     },
     {
       "name": "font_card_title",
-      "value": "15fp"
+      "value": "16fp"
     },
     {
       "name": "font_body",
-      "value": "13fp"
+      "value": "14fp"
     },
     {
       "name": "font_caption",
-      "value": "11fp"
+      "value": "12fp"
     },
     {
       "name": "touch_min",
+      "value": "48vp"
+    },
+    {
+      "name": "radius_pill",
+      "value": "999vp"
+    },
+    {
+      "name": "radius_card_sm",
+      "value": "14vp"
+    },
+    {
+      "name": "space_xxl",
+      "value": "32vp"
+    },
+    {
+      "name": "font_display",
+      "value": "30fp"
+    },
+    {
+      "name": "font_section",
+      "value": "18fp"
+    },
+    {
+      "name": "font_micro",
+      "value": "11fp"
+    },
+    {
+      "name": "font_label",
+      "value": "12fp"
+    },
+    {
+      "name": "font_button",
+      "value": "14fp"
+    },
+    {
+      "name": "font_metric",
+      "value": "22fp"
+    },
+    {
+      "name": "line_body",
+      "value": "22vp"
+    },
+    {
+      "name": "touch_sm",
       "value": "44vp"
+    },
+    {
+      "name": "card_padding",
+      "value": "16vp"
     }
   ]
 }

@@ -3,24 +3,27 @@
  * 规范：所有开关即时生效并持久化；危险操作二次确认；隐私声明可随时重看。
  */
 import { common } from '@kit.AbilityKit';
+import { promptAction } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { HjSession } from '../ble/HjSession';
 import { KeepAlive } from '../service/KeepAlive';
 import { SettingsStore } from '../common/SettingsStore';
+import { TutorialLinks, TutorialDeviceOption } from '../common/TutorialLinks';
 import { EditStore, EditedMappingMeta } from '../common/EditStore';
-import { AppConst, RouteName } from '../common/AppConst';
+import { AppConst, RouteName, StoreKey } from '../common/AppConst';
 import { HjDeviceName, HjModelInfo } from '../common/HjConst';
 import { AppLog } from '../common/AppLog';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, InfoRow, ActionTile } from '../view/Widgets';
+import { SegmentedControl } from '../view/DesignComponents';
 import { PageContainer } from '../view/PageContainer';
 import { showToast } from '../view/Toast';
 
-/** AppStorage 键：须与 Index/EditorPage 的 @StorageLink 字面量一致（装饰器不能引用常量） */
-const HOME_GUIDE_KEY: string = 'homeGuideDismissed';
-const EDITOR_GUIDE_KEY: string = 'editorGuideDismissed';
+/** AppStorage 键：须与 Index/EditorPage 使用的键一致；EntryAbility 启动时已绑定持久化 */
+const HOME_GUIDE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED;
+const EDITOR_GUIDE_KEY: string = StoreKey.EDITOR_GUIDE_DISMISSED;
 const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
 
 @Component
@@ -33,7 +36,7 @@ export struct SettingsPage {
   @State layoutOverride: number = -1;
   /** 专业模式开关（与快照里的 developerMode 同源，进页面时读取一次） */
   @State developerMode: boolean = false;
-  /** 手动指定的设备型号 type（-1 = 自动识别），对应安卓「机型选择」 */
+  /** 手动指定的设备型号 type（-1 = 自动识别），本应用扩展（不是安卓 DeviceSelectActivity） */
   @State modelOverride: number = -1;
   /** 手动型号的展示名（type 6 同时对应 KING1 与 K3，只能靠名字区分高亮） */
   @State modelOverrideName: string = '';
@@ -94,30 +97,21 @@ export struct SettingsPage {
           .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
-        Row({ space: 8 }) {
-          ForEach([0, 1, 2], (mode: number) => {
-            Button(mode === 0 ? '跟随系统' : (mode === 1 ? '浅色' : '深色'))
-              .layoutWeight(1)
-              .height($r('app.float.touch_min'))
-              .fontSize(12)
-              .backgroundColor(this.colorMode === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
-              .fontColor(this.colorMode === mode ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
-              .onClick(() => {
-                this.setColorMode(mode);
-              })
-              .accessibilityText(`颜色模式：${mode === 0 ? '跟随系统' : (mode === 1 ? '浅色' : '深色')}，${this.colorMode === mode ? '已选中' : '未选中'}`)
-              .accessibilitySelected(this.colorMode === mode)
-          }, (mode: number) => `cm-${mode}`)
-        }
-        .width('100%')
+        SegmentedControl({
+          options: ['跟随系统', '浅色', '深色'],
+          selected: this.colorMode,
+          onSelect: (index: number): void => {
+            this.setColorMode(index);
+          }
+        })
       }
       .width('100%')
     }
   }
 
   /**
-   * 设备型号（对照安卓 DeviceSelectActivity「请选择您当前使用的设备」，device_select_title）。
-   * 用途：设备广播名识别不出型号时手动纠正，影响能力判定（哪些设置项可用）。
+   * 设备型号纠正（本应用扩展，不是安卓 DeviceSelectActivity 的教程设备选择）：
+   * 广播名识别不出型号时手动指定，影响能力判定（哪些设置项可用）。
    * 默认「自动识别」；选了型号后写入偏好，连接时覆盖自动识别结果（HjDeviceName.toModel 的 overrideType）。
    */
   @Builder
@@ -129,14 +123,14 @@ export struct SettingsPage {
     }) {
       Column({ space: 8 }) {
         Text('设备名字识别不出型号时，可以在这里手动指定；指定后按该型号判断可用功能。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
         Flex({ wrap: FlexWrap.Wrap }) {
-          // 「自动识别」+ 9 个型号（安卓 DeviceSelectActivity 的候选）
+          // 「自动识别」+ 本应用扩展的机型纠正候选（安卓原版没有这组能力覆盖）
           Text('自动识别')
-            .fontSize(12)
+            .fontSize($r('app.float.font_body'))
             .fontColor(this.modelOverride < 0 ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .margin({ right: 8, bottom: 8 })
@@ -151,7 +145,7 @@ export struct SettingsPage {
             .accessibilitySelected(this.modelOverride < 0)
           ForEach(HjDeviceName.candidates(), (m: HjModelInfo) => {
             Text(m.label)
-              .fontSize(12)
+              .fontSize($r('app.float.font_body'))
               .fontColor(this.modelOverrideName === m.label ? $r('app.color.text_on_brand') : $r('app.color.text_primary'))
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
               .margin({ right: 8, bottom: 8 })
@@ -204,7 +198,7 @@ export struct SettingsPage {
               .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
             Text('断连后自动尝试重连（最多 3 次）')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
@@ -228,7 +222,7 @@ export struct SettingsPage {
               .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
             Text('连接期间申请蓝牙长时任务，切到后台不轻易断开')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
@@ -255,8 +249,8 @@ export struct SettingsPage {
 
   /**
    * 使用帮助（对照原版两处入口）：
-   *   1. 「设置教程」——ConnectQuestionFragment:139-147 → DeviceTypeWrap 的 BBS 教程链接（K3 = tid 976）
-   *   2. 「K3激活」——GuideActOrConnFragment:164-165（guide_fragment_k3_active_help2 / _body 原文）
+   *   1. 「设置教程」——ConnectQuestionFragment:139-147 → DeviceTypeWrap 的 BBS 教程链接（新基准 K3 = tid 1177）
+   *   2. 「K3激活」——GuideActOrConnFragment:164-165（guide_fragment_k3_active_help2 / _body 原文；原文含 775/777/755 三条引导链接，当前弹窗「打开教程」打开第一条 775）
    * 原版激活靠 USB 调试窗口点确定（Android 专有），鸿蒙无此通道，故此处给原文 + 适配说明。
    */
   @Builder
@@ -296,40 +290,52 @@ export struct SettingsPage {
   }
 
   /**
-   * 设备广播名 → 安卓 hjdevice/b.java 的 name→id→tid 可达路径（#58）：
-   *   K3 → id 4 → 976；Nano → id 9 → 979；Xmax / Handjoy-X → id 8 → 978。
-   * b.java 的 a() 只对这三个型号能拿到 d() != -1，其它（King1/Tmax/Kmax/D3/D4/…）
-   * 原版 ConnectQuestionFragment:139-146 会提示「该设备暂无设置教程」（device_no_setting_guide），
-   * 这里同样提示而不是按能力 type 硬塞别的型号教程。
+   * 设备广播名 → 安卓新版 hjdevice/b.java 的 tid 映射（实现见 common/TutorialLinks）：
+   *   K3 / D3 → 1177；Tmax / Xmax / Nano → 1208；D4 → 1227；已识别但无 tid 的型号提示暂无教程；
+   *   未连接/未知型号走教程设备选择（DeviceSelectActivity 语义）。
+   * 域名用安卓的 `bbs.hand-joy.com`（旧域名 bbs.handjoy.com 已失效）。
    * 注意：手动型号 override 只影响能力判定，教程始终按 snap.deviceName（真实设备名）判定。
    */
   private openTutorial(): void {
     const name: string = HjSession.get().snapshot().deviceName.length > 0
       ? HjSession.get().snapshot().deviceName : this.deviceName;
-    const tid: number = SettingsPage.tutorialTidForName(name);
-    if (tid === 0) {
+    const url: string = TutorialLinks.urlForDeviceName(name);
+    if (url.length > 0) {
+      this.openUrl(url);
+      return;
+    }
+    // Android ConnectQuestionFragment: 已识别但 b.d() 无 tid 的型号直接提示 device_no_setting_guide，
+    // 只有尚未选定/无法识别的设备才进入 DeviceSelectActivity 的教程设备选择。
+    if (name.length > 0 && HjDeviceName.toModel(name, -1).type >= 0) {
       showToast(this.getUIContext(), '该设备暂无设置教程', AppConst.TOAST_DEFAULT_MS);
       return;
     }
-    this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=' + tid + '&extra=');
+    // 未知型号/未连接：对应原版 DeviceSelectActivity 的教程设备选择，不直接报「暂无教程」。
+    this.chooseTutorialDevice();
   }
 
-  /** 按安卓 hjdevice/b.java（name→id→tid）的可达映射返回 tid；0 表示暂无教程 */
-  private static tutorialTidForName(name: string): number {
-    const n: string = name.toUpperCase().replace(/ /g, '');
-    if (n.length === 0) {
-      return 0;
+  private async chooseTutorialDevice(): Promise<void> {
+    const options: Array<TutorialDeviceOption> = TutorialLinks.deviceOptions();
+    const color: Resource = $r('app.color.text_primary');
+    // SDK ActionMenuOptions.buttons 是 1–6 个元组，必须字面量满足签名（不能传普通数组）。
+    const buttons: [promptAction.Button, promptAction.Button, promptAction.Button,
+      promptAction.Button, promptAction.Button, promptAction.Button] = [
+      { text: options[0].label, color: color },
+      { text: options[1].label, color: color },
+      { text: options[2].label, color: color },
+      { text: options[3].label, color: color },
+      { text: options[4].label, color: color },
+      { text: options[5].label, color: color }
+    ];
+    try {
+      const result: promptAction.ActionMenuSuccessResponse = await this.getUIContext().getPromptAction()
+        .showActionMenu({ title: '选择要查看教程的设备', buttons: buttons });
+      if (result.index >= 0 && result.index < options.length) {
+        this.openUrl(TutorialLinks.urlForTid(options[result.index].tid));
+      }
+    } catch (e) {
+      AppLog.warn('ui', '选择教程设备取消或失败', e);
     }
-    if (n.startsWith('HJK3')) {
-      return 976;
-    }
-    if (n.startsWith('HJNANO')) {
-      return 979;
-    }
-    if (n.startsWith('HJXMAX') || n.startsWith('HANDJOY-X')) {
-      return 978;
-    }
-    return 0;
   }
 
   /**
@@ -363,7 +369,7 @@ export struct SettingsPage {
         secondaryButton: {
           value: '打开教程',
           action: (): void => {
-            this.openUrl('http://bbs.handjoy.com/forum.php?mod=viewthread&tid=976&extra=');
+            this.openUrl(TutorialLinks.k3ActivationGuideUrl(0));
           }
         }
       });
@@ -423,7 +429,7 @@ export struct SettingsPage {
 
         if (this.showPrivacy) {
           Text($r('app.string.privacy_content'))
-            .fontSize(11)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_secondary'))
             .lineHeight(18)
             .width('100%')
@@ -440,7 +446,7 @@ export struct SettingsPage {
             .fontColor($r('app.color.danger'))
           Blank()
           Text('会清除隐私同意、偏好与全部本地存档（不可恢复）')
-            .fontSize(10)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .textAlign(TextAlign.End)
         }
@@ -466,7 +472,7 @@ export struct SettingsPage {
               .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_primary'))
             Text('显示协议编号、原始数据等技术细节，普通使用无需开启')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_tertiary'))
           }
           .alignItems(HorizontalAlign.Start)
@@ -496,7 +502,7 @@ export struct SettingsPage {
           })
           Divider().color($r('app.color.divider'))
           Text('强制布局档位（用于在单一设备上验证手机/平板版式；选择会保存，重启后仍生效）')
-            .fontSize(10)
+            .fontSize($r('app.float.font_caption'))
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
           Row({ space: 8 }) {
@@ -504,7 +510,7 @@ export struct SettingsPage {
               Button(mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展')))
                 .layoutWeight(1)
                 .height($r('app.float.touch_min'))
-                .fontSize(12)
+                .fontSize($r('app.float.font_body'))
                 .accessibilityText(`布局档位：${mode === -1 ? '自动' : (mode === 0 ? '紧凑' : (mode === 1 ? '中等' : '扩展'))}，${this.layoutOverride === mode ? '已选中' : '未选中'}`)
                 .accessibilitySelected(this.layoutOverride === mode)
                 .backgroundColor(this.layoutOverride === mode ? $r('app.color.brand') : $r('app.color.btn_secondary_bg'))
@@ -546,12 +552,12 @@ export struct SettingsPage {
         })
         Divider().color($r('app.color.divider'))
         Text('本应用为非官方维护工具，用于个人 HandJoy 键鼠设备的连接、配置与故障诊断，与设备厂商无隶属关系。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
         Text('说明：鸿蒙系统不允许第三方应用模拟触摸操作其它应用，所以按键映射需要写进键盘里（配置写入后可脱离 App 使用），再把键盘当成普通蓝牙键盘连手机使用。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
@@ -567,7 +573,7 @@ export struct SettingsPage {
       Column({ space: 6 }) {
         Text('「映射加强」「强制显示悬浮球」「游戏模式」依赖安卓悬浮窗/触摸注入能力，鸿蒙系统不向第三方应用开放；' +
           '本应用改为把键位映射写进键盘芯片（配置写入后可脱离 App 使用）。')
-          .fontSize(10)
+          .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
           .lineHeight(16)
@@ -575,7 +581,7 @@ export struct SettingsPage {
           title: '知识库（社区论坛）',
           desc: '打开 HandJoy 官方论坛查看教程与讨论',
           onTap: (): void => {
-            this.openUrl('http://bbs.handjoy.com/forum.php?mod=forumdisplay&fid=40');
+            this.openUrl(TutorialLinks.forumUrl());
           }
         })
       }
@@ -594,7 +600,7 @@ export struct SettingsPage {
     try {
       this.getUIContext().showAlertDialog({
         title: '重置本地设置',
-        message: `将清除隐私同意状态、自动重连/保活开关与外观偏好，并同时删除 ${archiveCount} 份本地存档与自动存档，不可恢复。下次启动需重新同意隐私声明。是否继续？`,
+        message: `将清除隐私同意状态、自动重连/保活开关与外观偏好，并同时删除 ${archiveCount} 份本地存档与自动存档，不可恢复。重置后将立即重新展示隐私声明要求同意。是否继续？`,
         primaryButton: {
           value: '重置',
           fontColor: $r('app.color.danger'),
@@ -620,8 +626,7 @@ export struct SettingsPage {
     SettingsStore.clearAll();
     // #86：清掉首页「当前生效方案」的进程内缓存，重置后不再显示旧方案
     AppStorage.setOrCreate<string>(LAST_APPLIED_PRESET_KEY, '');
-    // ux 中-8：重置本地设置也要清引导标记，让两个首次引导在本进程内重新出现
-    // （这两个键只存在 AppStorage、未调用 PersistentStorage.persistProp，无需清持久层）
+    // ux 中-8：重置本地设置也要清引导标记；两键已绑定 PersistentStorage，setOrCreate 会同步清持久值。
     AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
     AppStorage.setOrCreate<boolean>(EDITOR_GUIDE_KEY, false);
     let removedCount: number = 0;

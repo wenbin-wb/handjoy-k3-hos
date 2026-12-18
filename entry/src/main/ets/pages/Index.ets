@@ -7,11 +7,15 @@ import { common } from '@kit.AbilityKit';
 import { access } from '@kit.ConnectivityKit';
 import { HjSession, ConnSnapshot, HjListener } from '../ble/HjSession';
 import { HjScanItem } from '../ble/HjBleCentral';
-import { RouteName , AppConst} from '../common/AppConst';
+import { YouyanSession, YouyanSnapshot, YouyanListener } from '../ble/YouyanSession';
+import { RouteName, AppConst, StoreKey } from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
 import { PermissionUtil, PermState } from '../common/PermissionUtil';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
-import { SectionCard, StatusChip, ActionTile, InfoRow } from '../view/Widgets';
+import { SectionCard, StatusChip, InfoRow } from '../view/Widgets';
+import { IconBadge, ListRow, UiButton } from '../view/DesignComponents';
+import { compactDeviceName, deviceModelImage, deviceModelImageByName, rssiImage, rssiLabel } from '../view/DeviceArt';
+import { DeviceSwitcherSheet } from '../view/DeviceSwitcherSheet';
 import { PageContainer } from '../view/PageContainer';
 import { SafeAreaWatcher, SafeInsets } from '../view/SafeArea';
 import { showToast } from '../view/Toast';
@@ -26,8 +30,8 @@ import { AboutPage } from './AboutPage';
 import { HelpPage } from './HelpPage';
 import { YouyanPage } from './YouyanPage';
 
-/** #86：首次连接 3 步引导的「不再提示」标记（AppStorage，进程内记住） */
-const HOME_GUIDE_KEY: string = 'homeGuideDismissed';
+/** #86：首次连接 3 步引导的「不再提示」标记（启动时已由 EntryAbility 绑定持久化） */
+const HOME_GUIDE_KEY: string = StoreKey.HOME_GUIDE_DISMISSED;
 /** #86：PresetPage 一键应用成功后写入的方案显示名（读不到时回退配置 1） */
 const LAST_APPLIED_PRESET_KEY: string = 'last_applied_preset';
 const FALLBACK_PLAN_NAME: string = '配置 1（常用 / 自动）';
@@ -53,9 +57,17 @@ struct Index {
   /** #83：固定 header 的左右避让内缩（滚动区由 PageContainer 自己处理） */
   @State headerInsetLeft: number = 0;
   @State headerInsetRight: number = 0;
+  /** USB 幽眼自动检测快照（home 生命周期内前台轮询，无配件热插拔 API可用） */
+  @State usbSnap: YouyanSnapshot = new YouyanSnapshot();
+  @State deviceSwitcherVisible: boolean = false;
 
   private session: HjSession = HjSession.get();
   private listener: HjListener = new HjListener();
+  private youyanSession: YouyanSession = YouyanSession.get();
+  private youyanListener: YouyanListener = new YouyanListener();
+  private usbPollId: number = -1;
+  private usbWatchStarted: boolean = false;
+  private static readonly USB_POLL_MS: number = 2000;
   private headerSafeWatcher: SafeAreaWatcher = new SafeAreaWatcher();
   /** 系统蓝牙开关变化：只刷新首页引导条（不用轮询） */
   private btStateCb: (state: access.BluetoothState) => void = (state: access.BluetoothState): void => {
@@ -70,7 +82,7 @@ struct Index {
     } catch (e) {
       AppLog.warn('ui', '持久化「上次应用方案」失败', e);
     }
-    // #86：首次连接引导「不再提示」标记
+    // 引导标记的持久化已在 EntryAbility.onCreate 完成，这里只读取。
     const guideSeen: boolean | undefined = AppStorage.get<boolean>(HOME_GUIDE_KEY);
     if (guideSeen === undefined) {
       AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
@@ -122,6 +134,12 @@ struct Index {
     // 已同意隐私后：查询蓝牙权限（未授权则等待用户点扫描时申请）
     if (this.privacyAgreed) {
       this.refreshPermission();
+      this.ensureUsbWatch();
+    } else {
+      // 撤回/重置隐私同意后不再枚举 USB，也不保留上一次的 USB 快照。
+      this.stopUsbWatch();
+      this.usbSnap = new YouyanSnapshot();
+      this.deviceSwitcherVisible = false;
     }
     // #83：横屏挖孔屏左右避让（header 在 PageContainer 外，需要自己收一份）
     try {
@@ -164,12 +182,128 @@ struct Index {
 
   aboutToDisappear(): void {
     this.session.removeListener(this.listener);
+    this.stopUsbWatch();
     this.headerSafeWatcher.stop();
     try {
       access.off('stateChange', this.btStateCb);
     } catch (e) {
       AppLog.warn('ui', '解除蓝牙开关监听失败', e);
     }
+  }
+
+  /** 同意隐私后开始观察 USB 幽眼：前后台轮询 + 会话快照，让首页与「切换设备」不必单独进页面才知道有设备。 */
+  private ensureUsbWatch(): void {
+    if (this.usbWatchStarted) {
+      return;
+    }
+    this.usbWatchStarted = true;
+    this.youyanSession.init();
+    this.youyanListener.onState = (s: YouyanSnapshot): void => {
+      this.usbSnap = s;
+    };
+    this.youyanSession.addListener(this.youyanListener);
+    this.usbSnap = this.youyanSession.snapshot();
+    this.youyanSession.refreshAccessory();
+    this.usbPollId = setInterval((): void => {
+      // USB 页面自己的 1.5s 轮询正在运行时不再双重枚举；会话监听仍保持，返回首页后状态即时同步。
+      if (AppStorage.get<boolean>(StoreKey.YOUYAN_PAGE_ACTIVE) !== true) {
+        this.youyanSession.refreshAccessory();
+      }
+    }, Index.USB_POLL_MS);
+  }
+
+  private stopUsbWatch(): void {
+    if (!this.usbWatchStarted) {
+      return;
+    }
+    this.usbWatchStarted = false;
+    this.youyanSession.removeListener(this.youyanListener);
+    if (this.usbPollId >= 0) {
+      clearInterval(this.usbPollId);
+      this.usbPollId = -1;
+    }
+  }
+
+  private openDeviceSwitcher(): void {
+    this.youyanSession.refreshAccessory();
+    this.deviceSwitcherVisible = true;
+  }
+
+  private usbModelName(): string {
+    return this.usbSnap.model.length > 0 ? this.usbSnap.model : 'USB 幽眼';
+  }
+
+  private usbHasDevice(): boolean {
+    return this.usbSnap.connected || this.usbSnap.hasAccessory;
+  }
+
+  private usbStateLabel(): string {
+    if (this.usbSnap.connected) {
+      return '已连接';
+    }
+    if (this.usbSnap.hasAccessory) {
+      return '已检测到';
+    }
+    return '未检测到';
+  }
+
+  private closeSwitcherAndScanBle(): void {
+    if (this.snap.scanning) {
+      this.session.stopScan();
+      return;
+    }
+    this.deviceSwitcherVisible = false;
+    if (this.snap.connecting) {
+      return;
+    }
+    if (this.permState !== PermState.GRANTED) {
+      this.askPermission();
+      return;
+    }
+    if (!this.btOn) {
+      showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
+        AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    this.session.scan();
+  }
+
+  private openUsbSettings(): void {
+    this.deviceSwitcherVisible = false;
+    this.pathStack.pushPath({ name: RouteName.YOUYAN });
+  }
+
+  /**
+   * 首页 USB 主 CTA：直接尝试打开幽眼（系统会弹 USB 授权，不绕过）。
+   * 原版 ConnectQuestionActivity 先试 USB，再 HID/BLE；这里让检测到的 USB 设备先于蓝牙扫描成为唯一主操作。
+   */
+  private async connectUsbFromHome(): Promise<void> {
+    if (this.usbSnap.connecting || this.usbSnap.connected) {
+      return;
+    }
+    this.youyanSession.refreshAccessory();
+    if (!this.youyanSession.snapshot().hasAccessory) {
+      showToast(this.getUIContext(), '未检测到 USB 幽眼，请检查数据线', AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    try {
+      const ok: boolean = await this.youyanSession.connect();
+      this.usbSnap = this.youyanSession.snapshot();
+      if (ok) {
+        showToast(this.getUIContext(), 'USB 幽眼已连接', AppConst.TOAST_DEFAULT_MS);
+      } else {
+        const err: string = this.usbSnap.errorText.length > 0 ? this.usbSnap.errorText : '连接 USB 幽眼失败';
+        showToast(this.getUIContext(), err, AppConst.TOAST_LONG_MS);
+      }
+    } catch (e) {
+      AppLog.warn('ui', '首页直连 USB 幽眼异常', e);
+      showToast(this.getUIContext(), '连接 USB 幽眼失败，可进入 USB 页面重试', AppConst.TOAST_LONG_MS);
+    }
+  }
+
+  private openBleDeviceInfo(): void {
+    this.deviceSwitcherVisible = false;
+    this.pathStack.pushPath({ name: RouteName.DEVICE });
   }
 
   /** #86：连上键盘后首次展示 3 步上手引导；断开后收起（已点「不再提示」则不再显示） */
@@ -222,6 +356,12 @@ struct Index {
     }
     if (this.privacyAgreed) {
       this.refreshPermission();
+      this.ensureUsbWatch();
+    } else {
+      // 重置/撤回隐私同意后不再枚举 USB，并清掉主页上的 USB 快照。
+      this.stopUsbWatch();
+      this.usbSnap = new YouyanSnapshot();
+      this.deviceSwitcherVisible = false;
     }
     // #86 重置：SettingsPage.doReset 会把 homeGuideDismissed 清回 false；这里重新读一次，
     // 让本进程内（不重启 App）也能重新出现首次连接引导。
@@ -234,6 +374,21 @@ struct Index {
 
   onPageShow(): void {
     this.syncFromSettings();
+    if (this.privacyAgreed) {
+      this.youyanSession.refreshAccessory();
+    }
+  }
+
+  /** 系统返回：优先关闭首页上的设备切换面板/隐私说明，不直接退出应用。 */
+  onBackPress(): boolean {
+    if (this.deviceSwitcherVisible) {
+      this.deviceSwitcherVisible = false;
+      return true;
+    }
+    if (this.privacyVisible) {
+      return true;
+    }
+    return false;
   }
 
   @Builder
@@ -274,13 +429,38 @@ struct Index {
       if (this.privacyVisible) {
         this.privacySheet()
       }
+      if (this.deviceSwitcherVisible) {
+        DeviceSwitcherSheet({
+          bleConnected: this.snap.connected,
+          bleScanning: this.snap.scanning,
+          bleConnecting: this.snap.connecting,
+          bleDeviceName: compactDeviceName(this.snap.deviceName),
+          bleRssi: this.snap.rssi,
+          usbConnected: this.usbSnap.connected,
+          usbHasAccessory: this.usbSnap.hasAccessory,
+          usbModel: this.usbHasDevice() ? this.usbSnap.model : '',
+          usbError: this.usbHasDevice() ? this.usbSnap.errorText : '',
+          onClose: (): void => {
+            this.deviceSwitcherVisible = false;
+          },
+          onOpenBleInfo: (): void => {
+            this.openBleDeviceInfo();
+          },
+          onScanBle: (): void => {
+            this.closeSwitcherAndScanBle();
+          },
+          onOpenUsb: (): void => {
+            this.openUsbSettings();
+          }
+        })
+      }
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_page'))
   }
 
-  // ---------------- 首页（对齐安卓 DeviceSelectActivity：标题 + 设备列表，连接后进键位设置） ----------------
+  // ---------------- 首页（蓝牙/ USB 自动识别 + 当前设备卡 + 方案主操作 + 分组工具） ----------------
 
   @Builder
   homeContent(): void {
@@ -306,77 +486,108 @@ struct Index {
   /** 首页滚动区内容（放在 @Builder 里供 PageContainer 插槽复用，保留父组件 this） */
   @Builder
   homeList(): void {
-    // #86：默认极简首页。未连接 → 连接卡 + 扫描结果；已连接 → 设备/方案 + 4 个核心操作。
+    // 以「当前状态 → 第一动作 → 其他工具」的顺序组织首页，不让平铺的功能入口抢走主任务。
+    if (this.usbHasDevice()) {
+      this.usbDeviceCard()
+    }
     if (!this.snap.connected) {
       this.connectCard()
-      // #86：使用必看 / 快捷键速查入口（连接卡下方，显眼但克制）
-      this.helpEntry()
-      this.usbEntry()
-    }
-    // 扫描结果（安卓主界面主体就是设备列表）。
-    // 渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况，否则空态永不求值
-    // （复核高危项）。列表此时只含 HandJoy 设备（HjBleCentral.publishScanList 已过滤）。
-    if (!this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0)) {
-      this.scanCard()
-    }
-    if (this.snap.connected) {
+      if (this.shouldShowScanCard()) {
+        this.scanCard()
+      }
+      this.toolGrid(false)
+    } else {
       this.connectedCard()
-      this.helpEntry()
-      this.usbEntry()
+      if (this.guideVisible) {
+        this.firstConnectGuide()
+      }
+      this.toolGrid(true)
+      if (this.snap.developerMode) {
+        this.techInfoCard()
+      }
     }
-    // #86：RSSI / 设备地址 / 协议编号只收进专业模式（设备详情页也保留一份）
-    if (this.snap.connected && this.snap.developerMode) {
-      this.techInfoCard()
-    }
+
+    // 扫描结果在未连接时展示；渲染条件要同时覆盖「找到了」和「扫完一个都没找到」两种情况。
     if (this.snap.statusText.length > 0) {
       Text(this.snap.statusText)
         .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')
+        .padding({ top: 2 })
     }
     if (this.snap.errorText.length > 0) {
-      Text(this.snap.errorText)
-        .fontSize($r('app.float.font_caption'))
-        .fontColor($r('app.color.danger'))
-        .width('100%')
-        .padding(8)
-        .backgroundColor($r('app.color.chip_bg'))
-        .borderRadius($r('app.float.radius_chip'))
+      this.inlineNotice(this.snap.errorText, 'danger')
     }
+  }
+
+  /** 首页扫描卡片只在未连接且发起过扫描/已有结果时出现。 */
+  private shouldShowScanCard(): boolean {
+    return !this.snap.connected && (this.scanItems.length > 0 || this.snap.scanHit >= 0);
+  }
+
+  private connectHint(): string {
+    if (this.snap.connecting) {
+      return `正在连接 ${this.snap.deviceName.length > 0 ? this.snap.deviceName : '设备'}…`;
+    }
+    if (this.snap.scanning) {
+      return `正在搜索附近的设备，已发现 ${this.scanItems.length} 台`;
+    }
+    if (!this.btOn && !this.usbHasDevice()) {
+      return '蓝牙已关闭，请先在系统设置里打开蓝牙';
+    }
+    if (this.permState !== PermState.GRANTED && !this.usbHasDevice()) {
+      return '需要蓝牙权限后才能扫描附近的设备';
+    }
+    return '打开设备电源，靠近手机后扫描添加';
+  }
+
+  /** 轻量内联提示条：错误与提醒共用，避免裸文字漂在页面底部。 */
+  @Builder
+  inlineNotice(text: string, tone: string): void {
+    Row({ space: 10 }) {
+      SymbolGlyph(tone === 'danger' ? $r('sys.symbol.exclamationmark_circle') : $r('sys.symbol.info_circle'))
+        .fontSize(18)
+        .fontColor([tone === 'danger' ? $r('app.color.danger') : $r('app.color.warning')])
+      Text(text)
+        .fontSize($r('app.float.font_caption'))
+        .fontColor(tone === 'danger' ? $r('app.color.danger') : $r('app.color.text_secondary'))
+        .lineHeight(19)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .alignItems(VerticalAlign.Top)
+    .backgroundColor(tone === 'danger' ? $r('app.color.danger_soft') : $r('app.color.warning_soft'))
+    .borderRadius($r('app.float.radius_card_sm'))
   }
 
   @Builder
   header(): void {
-    Row() {
-      Column({ space: 2 }) {
-        Text($r('app.string.app_title'))
-          .fontSize($r('app.float.font_title'))
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
-        Row({ space: 6 }) {
-          StatusChip({ text: this.snap.connected ? '已连接' : (this.snap.connecting ? '连接中' : '未连接'), kind: this.snap.connected ? 1 : (this.snap.connecting ? 2 : 0) })
-          if (this.snap.connected && this.snap.developerMode) {
-            Text(this.snap.protoText())
-              .fontSize($r('app.float.font_caption'))
-              .fontColor($r('app.color.text_tertiary'))
-          }
-        }
+    Row({ space: 12 }) {
+      Text($r('app.string.app_title'))
+        .fontSize($r('app.float.font_title'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Stack() {
+        SymbolGlyph($r('sys.symbol.gearshape'))
+          .fontSize(22)
+          .fontColor([$r('app.color.text_primary')])
       }
-      .alignItems(HorizontalAlign.Start)
-
-      Blank()
-      Text($r('app.string.nav_settings'))
-        .fontSize(13)
-        .fontColor($r('app.color.brand_text'))
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .constraintSize({ minHeight: $r('app.float.touch_min') })
-        .onClick(() => {
-          this.pathStack.pushPath({ name: RouteName.SETTINGS });
-        })
-        .accessibilityText('打开设置')
-        .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .width($r('app.float.touch_min'))
+      .height($r('app.float.touch_min'))
+      .borderRadius($r('app.float.radius_button'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .onClick(() => {
+        this.pathStack.pushPath({ name: RouteName.SETTINGS });
+      })
+      .accessibilityText('打开设置')
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
     }
     .width('100%')
+    .alignItems(VerticalAlign.Center)
     .padding({
       left: BreakpointUtil.pagePadding(this.tier) + this.headerInsetLeft,
       right: BreakpointUtil.pagePadding(this.tier) + this.headerInsetRight,
@@ -387,269 +598,300 @@ struct Index {
 
   @Builder
   connectCard(): void {
-    SectionCard({ title: '连接键盘' }) {
-      Column({ space: 10 }) {
-        // #86：权限正常时不再长期占位；只有未授权或蓝牙关闭时才出引导条
-        if (this.permState !== PermState.GRANTED) {
-          Row({ space: 8 }) {
-            Column({ space: 2 }) {
-              Text('需要蓝牙权限')
-                .fontSize(12)
-                .fontColor($r('app.color.text_primary'))
-                .width('100%')
-              Text('授权后才能搜索附近的 HandJoy 键盘')
-                .fontSize(10)
-                .fontColor($r('app.color.text_tertiary'))
-                .width('100%')
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Text('申请权限')
-              .fontSize(12)
-              .fontColor($r('app.color.brand_text'))
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .backgroundColor($r('app.color.brand_soft'))
-              .borderRadius($r('app.float.radius_chip'))
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
-              .onClick(() => {
-                this.askPermission();
-              })
-              .accessibilityText('申请蓝牙权限')
-              .accessibilityRole(AccessibilityRoleType.BUTTON)
-          }
-          .width('100%')
-          .padding(8)
-          .backgroundColor($r('app.color.bg_card_alt'))
-          .borderRadius($r('app.float.radius_chip'))
+    Column({ space: 16 }) {
+      Row({ space: 12 }) {
+        IconBadge({ icon: $r('sys.symbol.bluetooth'), tone: 2, badgeSize: 44 })
+        Column({ space: 3 }) {
+          Text('连接设备')
+            .fontSize(21)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_primary'))
+          Text(this.connectHint())
+            .fontSize(13)
+            .fontColor($r('app.color.text_tertiary'))
+            .lineHeight(19)
         }
-        if (!this.btOn) {
-          Text('蓝牙已关闭：请到 系统设置 → 蓝牙 打开后回到本页重试。')
-            .fontSize(11)
-            // 浅色下 warning(#B26A00) on bg_card_alt(#F0F2F5) 仅 3.78:1（<4.5）。
-            // 这里改用 danger 令牌：浅 4.83:1 / 深 6.51:1，均满足 AA 正文。
-            .fontColor($r('app.color.danger'))
-            .width('100%')
-            .padding(8)
-            .backgroundColor($r('app.color.bg_card_alt'))
-            .borderRadius($r('app.float.radius_chip'))
-        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('切换设备 ›')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.brand_text'))
+          .padding({ left: 8, right: 4, top: 12, bottom: 12 })
+          .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: 44 })
+          .textAlign(TextAlign.Center)
+          .focusable(true)
+          .tabIndex(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .onClick(() => {
+            this.openDeviceSwitcher();
+          })
+          .accessibilityText('切换设备：查看蓝牙与 USB 幽眼')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
 
+      if (this.permState !== PermState.GRANTED && !this.usbHasDevice()) {
         Row({ space: 10 }) {
-          ActionTile({
-            title: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描设备'),
-            desc: this.snap.connecting ? `正在连接 ${this.snap.deviceName.length > 0 ? this.snap.deviceName : '设备'}…`
-              : (this.snap.scanning ? `正在搜索附近的键盘（已发现 ${this.scanItems.length} 台，约 8 秒后结束）`
-                : (!this.btOn ? '蓝牙已关闭，请先打开蓝牙'
-                  : (this.permState === PermState.GRANTED ? '搜索附近的 HandJoy 键盘' : '需要蓝牙权限'))),
-            primary: true,
-            // #40：未授权时也要可点——点击后先拉起权限申请；旧实现 isEnabled=false 把授权分支变成死代码
-            isEnabled: true,
-            onTap: (): void => {
-              if (this.snap.connecting) {
-                // #25：连接中可直接取消，不必干等 15s 超时
-                this.session.disconnect();
-                return;
-              }
-              if (this.snap.scanning) {
-                this.session.stopScan();
-                return;
-              }
-              if (this.permState !== PermState.GRANTED) {
-                this.askPermission();
-                return;
-              }
-              if (!this.btOn) {
-                // ux 低-5：蓝牙关闭时不要发起无效扫描；提示并把开关状态刷新为最新
-                this.refreshBluetoothState();
-                if (!this.btOn) {
-                  showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
-                    AppConst.TOAST_DEFAULT_MS);
-                  return;
-                }
-              }
-              this.session.scan();
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '自动重连',
-            desc: this.snap.lastDeviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
-            isEnabled: this.snap.lastDeviceId.length > 0,
-            onTap: (): void => {
-              this.session.connect(this.snap.lastDeviceId, this.snap.lastDeviceName);
-            }
-          })
-            .layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(20)
+            .fontColor([$r('app.color.brand_text')])
+          Column({ space: 2 }) {
+            Text('需要蓝牙权限')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+            Text('授权后才能搜索附近的键盘')
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('授权')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .constraintSize({ minHeight: $r('app.float.touch_min') })
+            .onClick(() => {
+              this.askPermission();
+            })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText('申请蓝牙权限')
         }
         .width('100%')
+        .padding({ left: 14, right: 6, top: 10, bottom: 10 })
+        .backgroundColor($r('app.color.brand_soft'))
+        .borderRadius($r('app.float.radius_card_sm'))
+      }
+      if (!this.btOn && !this.usbHasDevice()) {
+        this.inlineNotice('蓝牙已关闭：请到 系统设置 → 蓝牙 打开后回到本页重试。', 'warning')
+      }
 
-        // #82-4：iOS 侧提示外设拨到苹果端；鸿蒙走安卓/通用 HID，反向提醒勿拨苹果端
-        Text('请确保 K3 开关在安卓/通用端，勿拨至苹果端。')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
-
-        if (this.lastError.length > 0) {
-          Column({ space: 3 }) {
-            Text(this.lastError)
-              .fontSize(10)
-              .fontColor($r('app.color.danger'))
-              .width('100%')
-            if (this.lastError.indexOf('蓝牙未开启') >= 0 || this.lastError.indexOf('2900003') >= 0) {
-              Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，请到 系统设置 → 应用 → 权限 中检查蓝牙权限。')
-                .fontSize(10)
-                .fontColor($r('app.color.text_tertiary'))
-                .width('100%')
+      UiButton({
+        label: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描附近的设备'),
+        // 已自动识别到 USB 幽眼时，USB 卡片才是主操作；蓝牙扫描降为次要按钮。
+        kind: this.usbHasDevice() ? 1 : 0,
+        showIcon: true,
+        icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.wifi'),
+        onTap: (): void => {
+          if (this.snap.connecting) {
+            // #25：连接中可直接取消，不必干等 15s 超时
+            this.session.disconnect();
+            return;
+          }
+          if (this.snap.scanning) {
+            this.session.stopScan();
+            return;
+          }
+          if (this.permState !== PermState.GRANTED) {
+            this.askPermission();
+            return;
+          }
+          if (!this.btOn) {
+            this.refreshBluetoothState();
+            if (!this.btOn) {
+              showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
+                AppConst.TOAST_DEFAULT_MS);
+              return;
             }
           }
-          .width('100%')
-          .padding(8)
-          .backgroundColor($r('app.color.bg_card_alt'))
-          .borderRadius($r('app.float.radius_chip'))
+          this.session.scan();
         }
-        // 未连接时的次级入口：设备测试不依赖连接（演示回放无需硬件）；预置可先浏览
-        Row({ space: 4 }) {
-          Text('按键测试')
-            .fontSize(12)
-            .fontColor($r('app.color.brand_text'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.pathStack.pushPath({ name: RouteName.INPUT });
-            })
-            .accessibilityText('打开按键测试')
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
-          Text('推荐配置')
-            .fontSize(12)
-            .fontColor($r('app.color.brand_text'))
-            .padding({ left: 8, right: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.pathStack.pushPath({ name: RouteName.PRESET });
-            })
-            .accessibilityText('打开推荐配置')
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
+      })
+      UiButton({
+        label: this.snap.lastDeviceId.length > 0 ? '重连上次设备' : '暂无上次设备',
+        kind: 1,
+        showIcon: true,
+        icon: $r('sys.symbol.arrow_clockwise'),
+        isEnabled: this.snap.lastDeviceId.length > 0,
+        onTap: (): void => {
+          this.session.connect(this.snap.lastDeviceId, this.snap.lastDeviceName);
+        }
+      })
+
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.info_circle'))
+          .fontSize(16)
+          .fontColor([$r('app.color.text_tertiary')])
+        Text('使用 K3 时，请确保物理开关拨在「安卓 / 通用」端，勿拨至苹果端。')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .lineHeight(18)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+
+      if (this.lastError.length > 0) {
+        Column({ space: 8 }) {
+          this.inlineNotice(this.lastError, 'danger')
+          if (this.lastError.indexOf('蓝牙未开启') >= 0 || this.lastError.indexOf('2900003') >= 0) {
+            Text('请到 系统设置 → 蓝牙 打开蓝牙后回到本页重试；若已开启仍失败，请到 系统设置 → 应用 → 权限 中检查蓝牙权限。')
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_secondary'))
+              .lineHeight(19)
+              .width('100%')
+          }
         }
         .width('100%')
       }
-      .width('100%')
     }
+    .width('100%')
+    .padding($r('app.float.card_padding'))
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius($r('app.float.radius_card'))
+    .border({ width: 1, color: $r('app.color.card_outline') })
   }
 
   @Builder
   connectedCard(): void {
-    SectionCard({ title: '我的键盘' }) {
-      Column({ space: 10 }) {
-        Row() {
-          Column({ space: 3 }) {
-            Text(this.snap.deviceName.length > 0 ? this.snap.deviceName : 'HandJoy 设备')
-              .fontSize(18)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_primary'))
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          Blank()
-          StatusChip({ text: '已连接', kind: 1 })
-          Text('断开')
-            .fontSize(12)
-            .fontColor($r('app.color.danger'))
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .constraintSize({ minHeight: $r('app.float.touch_min') })
-            .onClick(() => {
-              this.session.disconnect();
-            })
-            .accessibilityText('断开连接')
-            .accessibilityRole(AccessibilityRoleType.BUTTON)
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image(deviceModelImage(this.snap.capability.type,
+            this.snap.capability.label.length > 0 ? this.snap.capability.label : this.snap.deviceName))
+            .width(64)
+            .height(44)
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
+            .accessibilityText('当前设备外观')
         }
-        .width('100%')
-
-        // #86：连接态大卡只展示「设备名 + 已连接 + 当前生效方案」
-        Column({ space: 2 }) {
-          Text('当前生效方案')
-            .fontSize(10)
-            .fontColor($r('app.color.text_tertiary'))
-            .width('100%')
-          Text(this.currentPlanText())
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
+        .width(82)
+        .height(58)
+        .backgroundColor($r('app.color.device_plate'))
+        .borderRadius(12)
+        .clip(true)
+        Column({ space: 3 }) {
+          Row({ space: 4 }) {
+            Text('当前设备')
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_tertiary'))
+            Text('切换设备 ›')
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.brand_text'))
+              .padding({ left: 4, right: 4, top: 10, bottom: 10 })
+              .constraintSize({ minHeight: $r('app.float.touch_sm'), minWidth: 44 })
+              .textAlign(TextAlign.Center)
+              .focusable(true)
+              .tabIndex(0)
+              .onClick(() => {
+                this.openDeviceSwitcher();
+              })
+              .accessibilityText('切换设备：查看蓝牙与 USB 幽眼')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+          }
+          Text(this.snap.deviceName.length > 0 ? compactDeviceName(this.snap.deviceName) : 'HandJoy 设备')
+            .fontSize(21)
+            .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
-            .width('100%')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start)
-        .width('100%')
-        .padding(10)
-        .backgroundColor($r('app.color.bg_card_alt'))
-        .borderRadius($r('app.float.radius_chip'))
-
-        // #86：首次连接 3 步引导（可关闭，不挡主操作）
-        if (this.guideVisible) {
-          this.firstConnectGuide()
+        .layoutWeight(1)
+        Column({ space: 4 }) {
+          StatusChip({ text: '已连接', kind: 1 })
+          if (this.snap.rssi !== 0) {
+            Image(rssiImage(this.snap.rssi))
+              .width(18)
+              .height(18)
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+              .accessibilityText(rssiLabel(this.snap.rssi))
+          }
         }
-
-        // 连接后直出 4 个核心操作（顺序：选游戏 → 微调键位 → 测试 → 压枪与设备设置）
-        Row({ space: 10 }) {
-          ActionTile({
-            title: '选游戏 / 换方案',
-            desc: '推荐配置，一键写入键盘',
-            primary: true,
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.PRESET });
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '微调当前键位',
-            desc: '拖动按键位置',
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.EDITOR });
-            }
-          })
-            .layoutWeight(1)
-        }
-        .width('100%')
-
-        Row({ space: 10 }) {
-          ActionTile({
-            title: '测试按键反应',
-            desc: '按一下，看有没有反应',
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.INPUT });
-            }
-          })
-            .layoutWeight(1)
-          ActionTile({
-            title: '压枪与设备设置',
-            desc: '4 档压枪 · 设备详情',
-            onTap: (): void => {
-              this.pathStack.pushPath({ name: RouteName.DEVICE });
-            }
-          })
-            .layoutWeight(1)
-        }
-        .width('100%')
+        .alignItems(HorizontalAlign.End)
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Column({ space: 4 }) {
+        Text('当前生效方案')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+        Text(this.currentPlanText())
+          .fontSize(21)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .backgroundColor($r('app.color.bg_card_alt'))
+      .borderRadius($r('app.float.radius_card_sm'))
+
+      UiButton({
+        label: '选择方案 / 换游戏',
+        kind: 0,
+        showIcon: true,
+        icon: $r('sys.symbol.keyboard'),
+        onTap: (): void => {
+          this.pathStack.pushPath({ name: RouteName.PRESET });
+        }
+      })
+
+      Row() {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+            .fontSize(17)
+            .fontColor([$r('app.color.brand_text')])
+          Text('微调当前键位')
+            .fontSize($r('app.float.font_body'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(14)
+            .fontColor([$r('app.color.brand_text')])
+        }
+        .constraintSize({ minHeight: $r('app.float.touch_sm') })
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          this.pathStack.pushPath({ name: RouteName.EDITOR });
+        })
+        .accessibilityText('微调当前键位')
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        Blank()
+        Text('断开连接')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.danger'))
+          .padding({ left: 8, top: 12, bottom: 12 })
+          .constraintSize({ minHeight: $r('app.float.touch_sm') })
+          .onClick(() => {
+            this.session.disconnect();
+          })
+          .accessibilityText('断开连接')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
     }
+    .width('100%')
+    .padding($r('app.float.card_padding'))
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius($r('app.float.radius_card'))
+    .border({ width: 1, color: $r('app.color.card_outline') })
   }
 
   /** #86：首次连接 3 步上手（AppStorage 记住「不再提示」） */
   @Builder
   firstConnectGuide(): void {
-    Column({ space: 6 }) {
+    Column({ space: 10 }) {
       Row() {
-        Text('3 步上手')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.brand_text'))
+        Text('首次使用，按这 3 步完成')
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
         Blank()
         Text('不再提示')
-          .fontSize(11)
-          .fontColor($r('app.color.brand_text'))
-          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .padding({ left: 12, top: 10, bottom: 10 })
           .constraintSize({ minHeight: $r('app.float.touch_min') })
           .onClick(() => {
             this.dismissGuide();
@@ -658,21 +900,39 @@ struct Index {
           .accessibilityRole(AccessibilityRoleType.BUTTON)
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-      Text('① 连上键盘 → ② 选游戏 / 应用配置 → ③ 切回桌面开游戏')
-        .fontSize(12)
-        .fontColor($r('app.color.text_primary'))
-        .width('100%')
-        .lineHeight(19)
-      Text('配置写入键盘后，不用悬浮窗，也不用让 App 留在前台。')
-        .fontSize(10)
+      this.guideStep('1', '连接键盘：保持外设在手机附近')
+      this.guideStep('2', '选择方案并写入键盘')
+      this.guideStep('3', '切回桌面，打开游戏即可')
+      Text('写入后不需要保持 App 在前台运行。')
+        .fontSize($r('app.float.font_caption'))
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')
     }
     .width('100%')
-    .padding(10)
-    .backgroundColor($r('app.color.brand_soft'))
-    .borderRadius($r('app.float.radius_chip'))
+    .padding({ left: 16, right: 16, top: 12, bottom: 14 })
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius($r('app.float.radius_card'))
+    .border({ width: 1, color: $r('app.color.card_outline') })
+  }
+
+  @Builder
+  guideStep(num: string, text: string): void {
+    Row({ space: 10 }) {
+      Text(num)
+        .fontSize($r('app.float.font_body'))
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.brand_text'))
+        .width(20)
+      Text(text)
+        .fontSize($r('app.float.font_body'))
+        .fontColor($r('app.color.text_primary'))
+        .lineHeight(21)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
   }
 
   /** #86：#86 技术细节（RSSI / 设备地址 / 协议代际）仅专业模式显示 */
@@ -688,116 +948,146 @@ struct Index {
     }
   }
 
-  /** #86：使用必看 / 快捷键速查入口（显眼但克制：一行卡片，不抢主操作） */
-  /** 第八轮：USB 幽眼（D4 / K5 / K6 / New K5）入口；与 K3 BLE 独立 */
+  /** 连接区和主操作之后的工具区；未连接时仍保留离线可用的入口。 */
   @Builder
-  usbEntry(): void {
-    Row({ space: 10 }) {
-      Text('USB')
-        .fontSize(10)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.brand_text'))
-        .width(28)
-        .height(28)
-        .textAlign(TextAlign.Center)
-        .backgroundColor($r('app.color.brand_soft'))
-        .borderRadius(14)
-      Column({ space: 1 }) {
-        Text('USB 幽眼')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-        Text('D4 / K5 / K6 / New K5 · 有线连接与设置')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+  toolGrid(connected: boolean): void {
+    SectionCard({ title: '工具' }) {
+      Column() {
+        if (connected) {
+          ListRow({
+            icon: $r('sys.symbol.mouse'),
+            label: '按键测试',
+            caption: '按一下，查看按键是否正常上报',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.INPUT });
+            }
+          })
+          Divider().color($r('app.color.divider'))
+          ListRow({
+            icon: $r('sys.symbol.slider_horizontal_2'),
+            label: '压枪与设备设置',
+            caption: '调节压枪力度或查看设备信息',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.DEVICE });
+            }
+          })
+          Divider().color($r('app.color.divider'))
+        } else {
+          ListRow({
+            icon: $r('sys.symbol.keyboard'),
+            label: '推荐配置',
+            caption: '浏览游戏键位方案',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.PRESET });
+            }
+          })
+          Divider().color($r('app.color.divider'))
+          ListRow({
+            icon: $r('sys.symbol.mouse'),
+            label: '按键测试',
+            caption: '不连接也能先体验',
+            onTap: (): void => {
+              this.pathStack.pushPath({ name: RouteName.INPUT });
+            }
+          })
+          Divider().color($r('app.color.divider'))
+        }
+        ListRow({
+          icon: $r('sys.symbol.questionmark_circle'),
+          label: '使用必看',
+          caption: '物理开关、快捷键与连不上排查',
+          onTap: (): void => {
+            this.pathStack.pushPath({ name: RouteName.HELP });
+          }
+        })
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      Text('进入')
-        .fontSize(12)
-        .fontColor($r('app.color.brand_text'))
+      .width('100%')
     }
-    .width('100%')
-    .constraintSize({ minHeight: $r('app.float.touch_min') })
-    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-    .backgroundColor($r('app.color.bg_card'))
-    .borderRadius($r('app.float.radius_card'))
-    .onClick(() => {
-      this.pathStack.pushPath({ name: RouteName.YOUYAN });
-    })
-    .accessibilityText('打开 USB 幽眼页面')
-    .accessibilityRole(AccessibilityRoleType.BUTTON)
   }
 
+  /** 插上 USB 幽眼后首页自动出现：不再需要从「工具」里找单独的 USB 入口。 */
   @Builder
-  helpEntry(): void {
-    Row({ space: 10 }) {
-      Text('?')
-        .fontSize(14)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.brand_text'))
-        .width(28)
-        .height(28)
-        .textAlign(TextAlign.Center)
-        .backgroundColor($r('app.color.brand_soft'))
-        .borderRadius(14)
-      Column({ space: 1 }) {
-        Text('使用必看')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-        Text('物理开关 · 游戏内快捷键 · 连不上怎么办')
-          .fontSize(10)
-          .fontColor($r('app.color.text_tertiary'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      Text('查看')
-        .fontSize(12)
-        .fontColor($r('app.color.brand_text'))
+  usbDeviceCard(): void {
+    SectionCard({
+      title: 'USB 幽眼',
+      subtitle: this.usbSnap.connected ? 'USB 直连 · 已连接'
+        : (this.usbSnap.connecting ? 'USB 直连 · 正在连接' : 'USB 直连 · 已自动识别')
+    }) {
+      ListRow({
+        icon: $r('sys.symbol.link'),
+        label: this.usbModelName() + ' · ' + this.usbStateLabel(),
+        caption: this.usbSnap.connected ? 'USB 已连接，点击打开压枪与间隔设置'
+          : '检测到设备后先连 USB，无需等待蓝牙扫描',
+        onTap: (): void => {
+          this.openUsbSettings();
+        }
+      })
+      UiButton({
+        label: this.usbSnap.connected ? '打开 USB 设置'
+          : (this.usbSnap.connecting ? '正在连接 USB 幽眼…' : '连接 USB 幽眼'),
+        kind: this.usbSnap.connected ? 1 : 0,
+        isEnabled: !this.usbSnap.connecting,
+        showIcon: !this.usbSnap.connecting,
+        icon: this.usbSnap.connected ? $r('sys.symbol.gearshape') : $r('sys.symbol.link'),
+        onTap: (): void => {
+          if (this.usbSnap.connected) {
+            this.openUsbSettings();
+          } else {
+            this.connectUsbFromHome();
+          }
+        }
+      })
     }
-    .width('100%')
-    .constraintSize({ minHeight: $r('app.float.touch_min') })
-    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-    .backgroundColor($r('app.color.bg_card'))
-    .borderRadius($r('app.float.radius_card'))
-    .onClick(() => {
-      this.pathStack.pushPath({ name: RouteName.HELP });
-    })
-    .accessibilityText('打开使用必看与快捷键速查')
-    .accessibilityRole(AccessibilityRoleType.BUTTON)
   }
 
   @Builder
   scanCard(): void {
-    SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个键盘` }) {
+    SectionCard({ title: '附近设备', subtitle: `${this.scanItems.length} 个设备` }) {
       Column({ space: 8 }) {
         ForEach(this.scanItems, (item: HjScanItem) => {
-          Row({ space: 10 }) {
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              Image(deviceModelImageByName(item.name, item.model))
+                .width(52)
+                .height(34)
+                .objectFit(ImageFit.Contain)
+                .draggable(false)
+            }
+            .width(60)
+            .height(44)
+            .backgroundColor($r('app.color.device_plate'))
+            .borderRadius(10)
+            .clip(true)
             Column({ space: 2 }) {
               Text(item.name.length > 0 ? item.name : '未命名设备')
                 .fontSize(14)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(item.isHj ? $r('app.color.brand_text') : $r('app.color.text_primary'))
               // #86：设备地址 / 信号只在专业模式露出，默认只显示设备名
               if (this.snap.developerMode) {
                 Text(`${item.deviceId} · ${item.rssi} dBm${item.model.length > 0 ? ' · ' + item.model : ''}`)
-                  .fontSize(10)
+                  .fontSize($r('app.float.font_micro'))
                   .fontColor($r('app.color.text_tertiary'))
               }
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
+            if (item.rssi !== 0) {
+              Image(rssiImage(item.rssi))
+                .width(18)
+                .height(18)
+                .objectFit(ImageFit.Contain)
+                .draggable(false)
+                .accessibilityText(rssiLabel(item.rssi))
+            }
             Text('连接')
-              .fontSize(12)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.brand_text'))
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .backgroundColor($r('app.color.brand_soft'))
-              .borderRadius($r('app.float.radius_chip'))
+              .borderRadius($r('app.float.radius_button'))
               .constraintSize({ minHeight: $r('app.float.touch_min') })
               .onClick(() => {
                 SettingsStore.saveLastDevice(item.deviceId, item.name);
@@ -807,7 +1097,9 @@ struct Index {
               .accessibilityRole(AccessibilityRoleType.BUTTON)
           }
           .width('100%')
-          .padding({ top: 6, bottom: 6 })
+          .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_card_sm'))
         }, (item: HjScanItem) => item.deviceId)
 
         // 无结果空态（原版 ConnectQuestionActivity 状态 E）：
@@ -816,42 +1108,44 @@ struct Index {
         // 不要用 scanHit：真机实测「键盘以 HID 连过 → 扫不到、只能靠已配对列出」时，
         // 会出现列表有键盘却提示「没有搜索到设备」的自相矛盾。
         if (!this.snap.scanning && this.scanItems.length === 0 && this.snap.scanHit >= 0) {
-          Column({ space: 6 }) {
+          Column({ space: 8 }) {
             Text('没有搜索到设备')
-              .fontSize(14)
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_primary'))
               .width('100%')
             Text('有可能出现的问题：')
-              .fontSize(12)
+              .fontSize($r('app.float.font_body'))
               .fontColor($r('app.color.text_secondary'))
               .width('100%')
             // #82-4：iOS BLESearchAndConnectView 的 3 步连接排查（原文），放在扫描空态最前
             Text('先按这 3 步排查：')
-              .fontSize(12)
+              .fontSize($r('app.float.font_body'))
+              .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_secondary'))
               .width('100%')
               .margin({ top: 4 })
             ForEach(Index.iosScanTips(), (tip: string) => {
               Text(tip)
-                .fontSize(12)
+                .fontSize($r('app.float.font_body'))
                 .fontColor($r('app.color.text_secondary'))
+                .lineHeight(21)
                 .width('100%')
             }, (tip: string) => `ios-${tip}`)
-            Divider().color($r('app.color.divider'))
+            Divider().color($r('app.color.divider')).margin({ top: 4, bottom: 4 })
             ForEach(Index.scanTips(), (tip: string) => {
               Text(tip)
-                .fontSize(12)
+                .fontSize($r('app.float.font_body'))
                 .fontColor($r('app.color.text_secondary'))
+                .lineHeight(21)
                 .width('100%')
             }, (tip: string) => tip)
-            Text('重新搜索')
-              .fontSize(13)
-              .fontColor($r('app.color.brand_text'))
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .backgroundColor($r('app.color.brand_soft'))
-              .borderRadius($r('app.float.radius_chip'))
-              .constraintSize({ minHeight: $r('app.float.touch_min') })
-              .onClick(() => {
+            UiButton({
+              label: '重新搜索',
+              kind: 1,
+              showIcon: true,
+              icon: $r('sys.symbol.wifi'),
+              onTap: (): void => {
                 if (!this.btOn) {
                   this.refreshBluetoothState();
                   if (!this.btOn) {
@@ -861,13 +1155,14 @@ struct Index {
                   }
                 }
                 this.session.scan();
-              })
-              .accessibilityText('重新搜索设备')
-              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              }
+            })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding({ top: 4 })
+          .padding(16)
+          .backgroundColor($r('app.color.bg_card_alt'))
+          .borderRadius($r('app.float.radius_card_sm'))
         }
       }
       .width('100%')
@@ -899,21 +1194,30 @@ struct Index {
   @Builder
   privacySheet(): void {
     Column() {
-      Column({ space: 12 }) {
-        Text($r('app.string.privacy_title'))
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
+      Scroll() {
+        Column({ space: 16 }) {
+        Row({ space: 12 }) {
+          IconBadge({ icon: $r('sys.symbol.lock'), tone: 0, badgeSize: 44 })
+          Text($r('app.string.privacy_title'))
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_primary'))
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
         Text($r('app.string.privacy_content'))
-          .fontSize(12)
+          .fontSize($r('app.float.font_body'))
           .fontColor($r('app.color.text_secondary'))
-          .lineHeight(19)
+          .lineHeight(23)
         Row({ space: 10 }) {
           Button($r('app.string.privacy_exit'))
             .layoutWeight(1)
             .height($r('app.float.touch_min'))
+            .fontSize(15)
+            .borderRadius($r('app.float.radius_button'))
             .backgroundColor($r('app.color.btn_secondary_bg'))
-            .fontColor($r('app.color.text_secondary'))
+            .fontColor($r('app.color.text_primary'))
             .onClick(() => {
               const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
               ctx.terminateSelf();
@@ -921,27 +1225,33 @@ struct Index {
           Button($r('app.string.privacy_agree'))
             .layoutWeight(1)
             .height($r('app.float.touch_min'))
+            .fontSize(15)
+            .borderRadius($r('app.float.radius_button'))
             .backgroundColor($r('app.color.brand'))
             .fontColor($r('app.color.text_on_brand'))
             .onClick(() => {
               SettingsStore.setPrivacyAgreed(true);
               this.privacyAgreed = true;
               this.privacyVisible = false;
+              this.ensureUsbWatch();
               this.askPermission();
             })
         }
         .width('100%')
+        }
+        .width('100%')
+        .padding(24)
       }
       .width('100%')
-      .constraintSize({ maxWidth: 560 })
-      .padding(20)
+      .constraintSize({ maxWidth: 560, maxHeight: '88%' })
       .backgroundColor($r('app.color.bg_card'))
-      .borderRadius($r('app.float.radius_card'))
-      .margin({ left: 24, right: 24 })
+      .borderRadius(24)
+      .scrollBar(BarState.Off)
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
+    .padding({ left: 20, right: 20 })
     .backgroundColor($r('app.color.overlay_scrim'))
   }
 }
