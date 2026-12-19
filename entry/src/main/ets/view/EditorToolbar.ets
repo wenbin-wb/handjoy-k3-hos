@@ -64,6 +64,12 @@ export class EditorToolbarCallbacks {
   };
   onRedo: () => void = (): void => {
   };
+  /** #192：切换拖动磁吸（「保存 / 更多 → 拖动磁吸」）；开关与持久化在 EditorPage */
+  onToggleMagnet: () => void = (): void => {
+  };
+  /** #191：顶部状态栏改为只读展示（不再整条拦截画布）→ 完整状态查看入口放在菜单里 */
+  onShowStatus: () => void = (): void => {
+  };
 }
 
 @Component
@@ -88,6 +94,8 @@ export struct EditorToolbar {
   /** #147/#154：撤销/重做栈是否非空——为空时按钮置灰并 `.enabled(false)` 真正不可点 */
   @Prop canUndo: boolean = false;
   @Prop canRedo: boolean = false;
+  /** #192：拖动磁吸当前是否开启（决定菜单文案）；点击菜单项由 onToggleMagnet 切换 */
+  @Prop magnetEnabled: boolean = true;
   callbacks: EditorToolbarCallbacks = new EditorToolbarCallbacks();
   private panBaseX: number = 0;
   private panBaseY: number = 0;
@@ -392,8 +400,20 @@ export struct EditorToolbar {
           .onClick(() => {
             this.callbacks.onClearBg();
           })
+        // #192：#147 的拖动磁吸在 6vp 阈值下太「粘」，改成 3vp 并给一个可关闭入口
+        MenuItem({
+          content: '拖动磁吸：' + (this.magnetEnabled ? '已开启（点击关闭，自由拖动）' : '已关闭（点击开启，靠近自动对齐）')
+        })
+          .onClick(() => {
+            this.callbacks.onToggleMagnet();
+          })
       }
       MenuItemGroup({ header: '帮助与调试' }) {
+        // #191：状态栏整条不再可点（否则全宽拦截画布）→ 完整状态查看入口收到这里
+        MenuItem({ content: '查看状态详情（顶部提示全文）' })
+          .onClick(() => {
+            this.callbacks.onShowStatus();
+          })
         // #180：USB 模式也保留帮助入口（EditorHelpOverlay 会按 usbMode 调整章节顺序并过滤 K3 专属内容）
         MenuItem({ content: this.usbMode ? '使用帮助（USB 幽眼 / 排查）' : '使用帮助（快捷键 / 物理开关 / 排查）' })
           .onClick(() => {

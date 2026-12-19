@@ -7,7 +7,7 @@ catalog/
   index.json                 清单：schemaVersion / updatedAt / gamesHash / presetsHash / 数量
   games.json                 游戏目录（与 rawfile/games.json 字节一致）
   presets/index.json         预置摘要列表
-  presets/<id>.json          16 份预置（与 rawfile/presets/<id>.json 字节一致）
+  presets/<id>.json          10 份预置（与 rawfile/presets/<id>.json 字节一致）
 ```
 
 客户端三级兜底（实现见 `entry/src/main/ets/mapping/CatalogSync.ets`）：
@@ -40,14 +40,14 @@ catalog/
 - 每行 `device/ratio/title/{json}`；转换沿用 `mapping/PresetCodec.ets` 既有紧凑格式：
   `keys[]` 只保留 `id`(1..n) / `keyCode` / `type` / `x` / `y` / `endX` / `endY`，
   丢弃 `direction` / `mouse` / `attribute.onUp` / `devType` / `entity`。
-  **既有 5 份内置预置（pubgm/hyxd/cf/zjz/lx12）的 `keys` 与 `game/device/ratio/title` 逐项未变**，
-  只新增了展示元字段 `schemaVersion/id/gameId/author/description/tags`。
+  建层时既有的 5 份内置预置（pubgm/hyxd/cf/zjz/lx12；其中 pubgm/zjz/lx12 已按 #195 删除）的 `keys` 与
+  `game/device/ratio/title` 逐项未变，只新增了展示元字段 `schemaVersion/id/gameId/author/description/tags`。
 - `default.v`（版本号 7/9/10/15 等）与键位无关，未使用。
 
-### 去重口径（28 个包目录 → 8 个内容组 → 16 份预置）
+### 去重口径（原 28 个包目录 → 8 个内容组 → 16 份预置；#195 后 15 个包目录 → 5 个内容组 → 10 份预置）
 
 同一个内容组内，所有渠道包的 `default.d` 字节相同；每份 `.d` 的 `device=3` 与 `device=6` 两行
-`{json}` 逐字节相同（`16:9` 与 `18:9` 各 1 份键位），`lx12` 只有 `16:9`(device3) + `18:9`(device3/6)。
+`{json}` 逐字节相同（`16:9` 与 `18:9` 各 1 份键位）。
 因此每组只保留 **16:9**（`<prefix>`）与 **18:9**（`<prefix>_18x9`，title 为 `官方预设-全面屏手机`）
 各一份，`device` 取源行的 3；所有包名合并进 `games.json` 的 `androidPackages`。
 18:9 的 `pubgmhd_18x9` 里保留了一个源数据既有坐标 `x=5952`（超出 5760 约 3.3%，在
@@ -56,15 +56,15 @@ catalog/
 | gameId | 中文名（推断） | 包名 | 16:9 | 18:9 |
 |---|---|---|---|---|
 | `pubgmhd` | 和平精英 / PUBG Mobile | `com.tencent.tmgp.pubgmhd`、`com.tencent.ig`、`com.pubg.krmobile` | 23 键 | 23 键 |
-| `pubgm` | 绝地求生：全军出击 | `com.tencent.tmgp.pubgm` | 21 键 | 20 键 |
 | `hyxd` | 荒野行动 | `com.netease.hyxd` + 7 个渠道包 + `com.netease.rs`（待核实） | 19 键 | 19 键 |
-| `zjz` | 终结者2：审判日 | `com.netease.zjz` + 8 个渠道包 + `com.tencent.tmgp.yongyong.zjz` + `com.netease.chiji`（待核实） | 20 键 | 20 键 |
 | `cf` | 穿越火线：枪战王者 | `com.tencent.tmgp.cf` | 16 键 | 16 键 |
 | `mrzh` | 明日之后 | `com.netease.mrzh` | 14 键 | 14 键 |
 | `chicken` | 香肠派对 | `com.sofunny.Chicken` | 17 键 | 21 键 |
-| `lx12` | 量子特攻 | `com.netease.lx12` | 8 键 | 8 键 |
 
-合计 **8 款游戏 / 28 个安卓包名 / 16 份预置 / 279 个键位**。
+合计 **5 款游戏 / 15 个安卓包名 / 10 份预置 / 182 个键位**。
+
+> **#195（2026-12-19）**：`pubgm`（绝地求生：全军出击）、`zjz`（终结者2：审判日）、`lx12`（量子特攻）
+> 三款已停运游戏及其 6 份预置、13 个安卓包名（含 `com.netease.chiji`）已从 `catalog/` 与 `rawfile/` 删除。
 
 ### 中文名与别名的来源（重要：均为推断）
 
@@ -72,9 +72,8 @@ catalog/
   iOS 中文 `Localizable.strings` 只在一段说明文字里出现过「和平精英」四个字，没有绑定包名。
 - 所以 `games.json` 的 `name` / `aliases` / `category` 全部是按包名 + 公开常识给出的**推断**，每款游戏带
   `"nameInferred": true`（可选字段，缺省 false）。PresetPage 顶部也写明「游戏中文名按包名推断，仅供参考」。
-- 其中 `com.netease.rs` 与 `com.netease.chiji` 的 `default.d` 与主包逐字节一致，**按内容**暂归入 `hyxd` / `zjz`；
-  它们真实归属**未核实**。`com.tencent.tmgp.pubgm` 取名「绝地求生：全军出击」、`com.netease.lx12` 取名
-  「量子特攻」也都是推断。`hosBundles` / `launchLinks` 没有一手来源，留空数组（`canOpenLink` 不虚构成功）。
+- 其中 `com.netease.rs` 的 `default.d` 与 `hyxd` 主包逐字节一致，**按内容**暂归入 `hyxd`；真实归属**未核实**。
+  `hosBundles` / `launchLinks` 没有一手来源，留空数组（`canOpenLink` 不虚构成功）。
 - 以上推断如需更正，直接改 `games.json` 的 `name` / `aliases` 即可，不影响预置功能。
 
 ---
@@ -172,13 +171,13 @@ catalog/
 ```json
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-16",
-  "gamesVersion": "2026-12-16.1",
-  "presetsVersion": "2026-12-16.1",
+  "updatedAt": "2026-12-19",
+  "gamesVersion": "2026-12-19.1",
+  "presetsVersion": "2026-12-19.1",
   "gamesHash": "sha256(规范化 games.json JSON)",
   "presetsHash": "sha256(按 id 升序的『id:sha256(文件字节)换行』拼接)",
-  "gamesCount": 8,
-  "presetsCount": 16
+  "gamesCount": 5,
+  "presetsCount": 10
 }
 ```
 
