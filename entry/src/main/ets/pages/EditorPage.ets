@@ -114,6 +114,8 @@ export struct EditorPage {
   @State insetBottom: number = EditorSafeArea.MIN_VP;
   /** 空画布 3 步引导「不再提示」；EntryAbility.onCreate 先绑定 PersistentStorage 再灌入 AppStorage。 */
   @StorageLink('editorGuideDismissed') guideDismissed: boolean = false;
+  /** #192：拖动磁吸开关（默认开）。菜单「保存 / 更多 → 拖动磁吸」切换；restoreDragMagnetPref 里持久化 */
+  @State magnetEnabled: boolean = true;
   /** #86：「更多 → 使用帮助」浮层开关（页面内浮层，不新建路由） */
   @State helpVisible: boolean = false;
   @State savedList: Array<EditedMappingMeta> = [];
@@ -146,7 +148,8 @@ export struct EditorPage {
     new Map<string, EditorSubPointState>();
   private subPointCollector: SubPointCollector = new SubPointCollector();
   /**
-   * #147：母键↔子触点（分身点 / 「松」点）的归属连线（画布底层虚线）。
+   * #147：母键↔子触点的归属连线（画布底层虚线）。#193：只保留可见母键的 type10「松」点连线；
+   * 分身(type8) 的母键在画布上被隐藏（见 EditorKeyNode.visibility），不再为它画指向隐藏原点的线。
    * 由 syncLinkLines() 按 mapping.controls 重算，纳入 touch() 的统一刷新节奏，
    * 不随动画帧重绘；拖拽磁吸命中时的参考线走 guideLines（见下）。
    */
@@ -320,13 +323,26 @@ export struct EditorPage {
   /** 按画布范围夹紧工具栏偏移；位置变化会触发 NavDestination 子节点 onAreaChange，删除区随徽标自动更新。 */
   private moveToolbarTo(x: number, y: number): void {
     // #95：可用宽度 = 画布宽 - 左右安全区；工具栏实际宽度优先用 onWidthChange 实测值。
-    // 工具栏在 padding 后的内区居中 → 允许的左右位移上限 = (可用宽 - 工具栏宽) / 2。
+    // 工具栏在安全区内的可用宽里居中 → 允许的左右位移上限 = (可用宽 - 工具栏宽) / 2。
     const usableW: number = Math.max(0, this.canvasW - this.insetLeft - this.insetRight);
     const tw: number = this.toolbarWidth > 0 ? this.toolbarWidth : EditorPage.TOOLBAR_DRAG_GUARD_VP;
     const maxX: number = Math.max(0, (usableW - Math.min(tw, usableW)) / 2);
     const maxY: number = Math.max(0, this.canvasH - this.toolbarBaseTop() - EditorPage.TOOLBAR_BOTTOM_GUARD_VP);
     this.toolbarShiftX = this.clamp(x, -maxX, maxX);
     this.toolbarShiftY = this.clamp(y, 0, maxY);
+  }
+
+  /**
+   * #191：工具栏外层包装 Row 的 x（vp，画布局部）。包装 Row 不设宽度（自适应 EditorToolbar 的
+   * 实际内容宽，onWidthChange 再回填 toolbarWidth），所以这里按实测宽算「安全区内水平居中」：
+   * 与旧版 width('100%') + padding + justifyContent Center 的落点等价。不用 width('100%')
+   * 是因为全宽包装 + 默认 HitTestMode 会把工具栏左右空白处的下层画布按键一并拦住
+   * （顶部 Q 拖不动、右上角「～」点不到）。未测得宽度时沿用旧护栏估值。
+   */
+  private toolbarWrapLeft(): number {
+    const usableW: number = Math.max(0, this.canvasW - this.insetLeft - this.insetRight);
+    const tw: number = this.toolbarWidth > 0 ? this.toolbarWidth : EditorPage.TOOLBAR_DRAG_GUARD_VP;
+    return this.insetLeft + (usableW - tw) / 2 + this.toolbarShiftX;
   }
   /** 正在捕获的方向键槽位：0上 1左 2下 3右，-1 未捕获 */
   @State dirCaptureSlot: number = -1;
@@ -393,8 +409,15 @@ export struct EditorPage {
   private discardAutoOnExit: boolean = false;
   /** #181：滑杆连续拖动合并入栈标记（一次拖动只压一个快照；End/Click 复位）。 */
   private sliderUndoOpen: boolean = false;
-  /** #147：拖拽磁吸对齐命中阈值（vp）；命中后吸附到目标坐标并显示参考线 */
-  private static readonly MAGNET_THRESHOLD_VP: number = 6;
+  /**
+   * #147：拖拽磁吸对齐命中阈值（vp）；命中后吸附到目标坐标并显示参考线。
+   * #192：6 → 3vp。23 个控件时 6vp 几乎处处有参考点，用户「往左偏左、往右偏右」拖不到想要的点；
+   * 阈值减半（命中面积 1/4）明显降低「粘」感，同时保留对齐功能。想完全自由拖动可在
+   * 「保存 / 更多 → 拖动磁吸」临时关闭（magnetEnabled，持久化）。
+   */
+  private static readonly MAGNET_THRESHOLD_VP: number = 3;
+  /** #192：拖动磁吸开关的 AppStorage/PersistentStorage 键（EditorPage 自管；见 restoreDragMagnetPref） */
+  private static readonly MAGNET_STORAGE_KEY: string = 'editorDragMagnetEnabled';
   /** #147：初始错开偏移基准（vp）；canvasW/H 未测得时退化为设计坐标近似值 */
   private static readonly STAGGER_OFFSET_VP: number = 48;
   private static readonly STAGGER_FALLBACK_DESIGN: number = 160;
@@ -605,6 +628,8 @@ export struct EditorPage {
   async aboutToAppear(): Promise<void> {
     this.pageAlive = true;
     this.tier = BreakpointUtil.tier(this.getUIContext());
+    // #192：拖动磁吸开关（默认开）——先绑定持久化再读，避免 AppStorage 默认值覆盖磁盘上的持久值
+    this.restoreDragMagnetPref();
     // 引导状态已在 EntryAbility.onCreate 绑定 PersistentStorage，此时 @StorageLink 读到的是持久值。
     if (AppStorage.get<boolean>(EditorPage.GUIDE_KEY) === undefined) {
       AppStorage.setOrCreate<boolean>(EditorPage.GUIDE_KEY, false);
@@ -1278,16 +1303,22 @@ export struct EditorPage {
             hasMouse: this.mapping.mouse !== null,
             canUndo: this.canUndo,
             canRedo: this.canRedo,
+            magnetEnabled: this.magnetEnabled,
             callbacks: this.toolbarCb
           })
         }
-        .width('100%')
+        // #191：包装 Row 不设宽度 → 自适应工具栏自身宽度（不再 width('100%') 全宽居中）。
+        // 全宽包装 + 默认 HitTestMode 会在左右空白处拦住下层画布按键（顶部 Q 拖不动、～ 点不到）。
+        // 这里没有用 HitTestMode.None：None 会让「按钮的点击」也继续命中下层按键（拖按钮还可能
+        // 把下层按键拖走）。收紧到工具栏实际宽度后：按钮区仍由包装 Row 的默认模式挡住下层
+        // （保持改动前语义），工具栏之外的空白区不在包装矩形内 → 触摸测试直接落到 canvasArea。
+        // 注意：不能把 .width() 绑到 toolbarWidth——内容变宽（导入截图多出眼睛+滑杆）时旧宽度会
+        // 成为测量约束，onWidthChange 永远量不到新宽度（死锁）；故宽度 auto、只用 toolbarWidth 算 x。
         .justifyContent(FlexAlign.Center)
-        // #83：工具栏按 AvoidArea 左右内缩；顶部在原 33vp 与「安全区 + 28vp」取大，
-        // 避免挖孔/状态栏包住工具栏，也避免与下方状态摘要行叠字
-        .padding({ left: this.insetLeft, right: this.insetRight })
+        // #83：工具栏按 AvoidArea 左右内缩（在 toolbarWrapLeft() 里算）；顶部在原 33vp 与
+        // 「安全区 + 28vp」取大，避免挖孔/状态栏包住工具栏，也避免与下方状态摘要行叠字
         // 拖动把手移动工具栏：用 position 改变布局位置（而非单纯 translate），设备删除区 onAreaChange 会随之刷新。
-        .position({ x: this.toolbarShiftX, y: this.toolbarBaseTop() + this.toolbarShiftY })
+        .position({ x: this.toolbarWrapLeft(), y: this.toolbarBaseTop() + this.toolbarShiftY })
         // #86：首次未导入截图时的 3 步对齐卡片（放在面板/浮层之前 → 打开面板时自动被盖住）。
         // 卡片只占中间区域，外层用 HitTestMode.Transparent 让卡片外的点击继续落到画布。
         if (this.guideCardShowing()) {
@@ -1396,18 +1427,17 @@ export struct EditorPage {
             Text(this.summaryText())
               .fontSize(11)
               .fontColor($r('app.color.editor_text_strong'))
+              .hitTestBehavior(HitTestMode.None)
             Text(this.status)
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.editor_text_primary'))
               .layoutWeight(1)
-              // #183：长状态最多两行，不再一上来就被省略号吞掉；点一下仍可弹完整内容
+              // #183：长状态最多两行，不再一上来就被省略号吞掉
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .accessibilityText('状态：' + this.status + '，点击查看完整内容')
-              .accessibilityRole(AccessibilityRoleType.BUTTON)
-              .onClick(() => {
-                this.showStatusDialog();
-              })
+              // #191：整条状态栏不再拦截画布（见下）；完整状态入口在「保存 / 更多 → 查看状态详情」
+              .accessibilityText('状态：' + this.status)
+              .hitTestBehavior(HitTestMode.None)
           }
           .width('100%')
           // #83：状态/摘要行按 AvoidArea 左右与顶部内缩
@@ -1419,6 +1449,12 @@ export struct EditorPage {
             top: this.insetTop + 6,
             bottom: 6
           })
+          // #191：整条状态栏只做展示 → Row 及两个 Text 都设 HitTestMode.None。
+          // SDK：None = 自身不响应触摸测试，不阻塞子节点/兄弟节点/祖先节点 → 全宽底板不再
+          // 盖死顶部画布按键（如右上角放在状态区下面的「～」）。
+          // 原「点状态文字看全文」入口挪到「保存 / 更多 → 查看状态详情」：不在这里放可点小按钮，
+          // 否则按钮正好压住右上角的「～」，问题只解决一半。
+          .hitTestBehavior(HitTestMode.None)
         }
         // #15（独立验收严重项）：写入/读取键盘期间的全屏遮罩，阻断画布手势/工具栏/浮层点击，
         // 避免异步窗口内修改映射（写完后只按写入前捕获的指纹清 dirty，新编辑仍保持未保存）。
@@ -1672,6 +1708,14 @@ export struct EditorPage {
     cb.onClose = (): void => {
       this.requestClose();
     };
+    // #192：工具栏菜单「拖动磁吸」开关
+    cb.onToggleMagnet = (): void => {
+      this.toggleDragMagnet();
+    };
+    // #191：状态栏不再整条可点 → 完整状态查看入口移到「保存 / 更多 → 查看状态详情」
+    cb.onShowStatus = (): void => {
+      this.showStatusDialog();
+    };
   }
 
   /** 分身渲染用：按 uid 取键名 */
@@ -1762,7 +1806,7 @@ export struct EditorPage {
     }
     this.dragLastOffsetX = offsetX;
     this.dragLastOffsetY = offsetY;
-    // #175：子触点拖拽 move 只增量同步它自己的 vp 坐标 + 归属连线
+    // #175：子触点拖拽 move 只增量同步它自己的 vp 坐标 + （type10 时）归属连线
     this.syncDraggedSubPointState(st, c);
   }
 
@@ -2218,8 +2262,8 @@ export struct EditorPage {
       // 图标 = DragViewDor/DragViewMouse 的 getTheme().m（icon_shangxiazuoyou_gao / icon_shubiao），
       // 摇杆 = DragViewMotion 的 rs_mode_normal（右摇杆）/ ls_mode_normal（左摇杆）
 
-      // #147：母键↔子触点归属虚线 + 拖拽磁吸参考线——画在所有可交互节点之下（最底层），
-      // 不拦截手势（EditorLineLayer 内部 hitTestBehavior(HitTestMode.None)）。
+      // #147/#193：一键两击「松」点归属虚线（type8 分身不画）+ 拖拽磁吸参考线——
+      // 画在所有可交互节点之下（最底层），不拦截手势（EditorLineLayer 内部 hitTestBehavior(HitTestMode.None)）。
       EditorLineLayer({ lines: this.mergedCanvasLines })
         .width('100%')
         .height('100%')
@@ -3658,6 +3702,9 @@ export struct EditorPage {
 
   /**
    * 按 mapping.controls 重算母键↔子触点的归属虚线（画布最底层，见 canvasArea()）。
+   * #193：只画 type10（一键两击）母键可见时的母键↔蓝「松」点虚线。
+   * 分身(type8) 的母键是 state.hidden = true（画布上只剩 3 个分身）——原先对每个 c.points[j]
+   * 都以母键中心为起点拉线，3 条虚线全汇聚到看不见的原点，故删除该循环。
    * 只在 touch() 时重算（与 syncKeyStates 等同一节奏），不随手势逐帧新建 Canvas 重绘指令；
    * EditorLineLayer 内部只在收到新的 lines 数组引用时才清空重绘一次。
    */
@@ -3669,20 +3716,9 @@ export struct EditorPage {
       const highlight: boolean = this.selectedUid === c.uid;
       const cx: number = this.toVpX(c.x);
       const cy: number = this.toVpY(c.y);
-      if (c.type === 8) {
-        for (let j = 0; j < c.points.length; j++) {
-          const p: XyPoint = c.points[j];
-          const l: EditorLinkLine = new EditorLinkLine();
-          l.id = 'll-' + c.uid + '-p' + j;
-          l.kind = EditorLineKind.LINK;
-          l.x1 = cx;
-          l.y1 = cy;
-          l.x2 = this.toVpX(p.x);
-          l.y2 = this.toVpY(p.y);
-          l.highlight = highlight;
-          next.push(l);
-        }
-      } else if (c.type === 10 && c.endX >= 0) {
+      // #193：type8 分身不画归属虚线（母键隐藏，坐标不可见）；
+      // type10 一键两击保留母键↔蓝「松」点的线（母键可见）。
+      if (c.type === 10 && c.endX >= 0) {
         const l: EditorLinkLine = new EditorLinkLine();
         l.id = 'll-' + c.uid + '-end';
         l.kind = EditorLineKind.LINK;
@@ -3781,9 +3817,17 @@ export struct EditorPage {
    * 不排除自身会导致候选点永远包含「自己这一帧还没写回前的旧坐标」，产生假吸附。
    * 性能：仍然只在拖拽 move 回调里跑一次（不逐帧全量重建画布/不新增定时器），候选数量等于
    * 控件+摇杆+方向盘+视角总数，和原先按键拖拽时的规模一致。
+   * #192：阈值 6→3vp，且新增可关闭开关 magnetEnabled（「保存 / 更多 → 拖动磁吸」，持久化）。
    */
   private magnetSnapDesign(excludeControlUid: string, excludeMotionIndex: number, excludeDirection: boolean,
     excludeMouse: boolean, rawDesignX: number, rawDesignY: number): void {
+    // #192：关闭磁吸 → 不扫候选点、不出参考线，直接用原始手指落点（仍按画布范围夹紧）
+    if (!this.magnetEnabled) {
+      this.updateMagnetGuides(-1, -1);
+      this.magnetOutDesignX = this.clamp(rawDesignX, 0, EditorPage.DESIGN_W);
+      this.magnetOutDesignY = this.clamp(rawDesignY, 0, EditorPage.DESIGN_H);
+      return;
+    }
     const vx: number = this.toVpX(rawDesignX);
     const vy: number = this.toVpY(rawDesignY);
     // #175：不再每帧新建 xs/ys 数组；直接扫候选坐标并维护最近值（语义与原两趟扫描一致）
@@ -3860,6 +3904,40 @@ export struct EditorPage {
     this.updateMagnetGuides(bestVx, bestVy);
     this.magnetOutDesignX = this.clamp(this.vpToDesignX(outVx), 0, EditorPage.DESIGN_W);
     this.magnetOutDesignY = this.clamp(this.vpToDesignY(outVy), 0, EditorPage.DESIGN_H);
+  }
+
+  /**
+   * #192：恢复「拖动磁吸」开关（默认开）。这里按 PersistentStorage 文档的
+   * 「先 persistProp 再访问 AppStorage」顺序读取：本键故意不用 @StorageLink，否则
+   * AppStorage 会先被变量默认值 true 占位，persistProp 的「AppStorage 优先」规则
+   * 会拿默认值覆盖磁盘上的持久值。
+   */
+  private restoreDragMagnetPref(): void {
+    try {
+      PersistentStorage.persistProp<boolean>(EditorPage.MAGNET_STORAGE_KEY, true);
+      const saved: boolean | undefined = AppStorage.get<boolean>(EditorPage.MAGNET_STORAGE_KEY);
+      this.magnetEnabled = saved !== false;
+    } catch (e) {
+      AppLog.warn('ui', '读取拖动磁吸开关失败，按默认开启处理', e);
+    }
+  }
+
+  /** #192：工具栏「保存 / 更多 → 拖动磁吸」开关；写 AppStorage 后由 PersistentStorage 自动落盘 */
+  private toggleDragMagnet(): void {
+    this.setDragMagnet(!this.magnetEnabled);
+    this.status = this.magnetEnabled
+      ? '已开启拖动磁吸：拖动靠近参考点自动对齐'
+      : '已关闭拖动磁吸：拖动完全跟随手指位置';
+  }
+
+  /** #192：写开关状态（页面 @State 立即生效 + AppStorage 持久化；PersistentStorage 已由 restore 绑定） */
+  private setDragMagnet(on: boolean): void {
+    this.magnetEnabled = on;
+    try {
+      AppStorage.setOrCreate<boolean>(EditorPage.MAGNET_STORAGE_KEY, on);
+    } catch (e) {
+      AppLog.warn('ui', '保存拖动磁吸开关失败', e);
+    }
   }
 
   /** #175：磁吸参考线仅在「参考线内容真的变化」时才赋新引用；相同则完全不触发重绘 */
@@ -4076,7 +4154,7 @@ export struct EditorPage {
     this.status = '已重做';
   }
 
-  /** 顶部状态栏点击展开（#147）：长文案被 maxLines(1) 截断时，点一下看完整内容 */
+  /** 完整状态查看弹窗（#147；#191 起入口改为「保存 / 更多 → 查看状态详情」，顶部状态栏不再可点） */
   private showStatusDialog(): void {
     if (this.status.length === 0) {
       return;
@@ -4409,8 +4487,9 @@ export struct EditorPage {
         st.vpY = vy;
       }
     }
-    // 普通按键的关联连线不随坐标变；只有分身(type8) / 一键两击(type10) 的连线端点要跟着走
-    if (c.type === XyOp.TYPE_MUTIPOINT || c.type === XyOp.TYPE_DOUBLE_POINT) {
+    // 普通按键的关联连线不随坐标变；#193 起只有一键两击(type10) 的连线端点要跟着走
+    // （分身 type8 已不画归属虚线；仍调 syncLinkLines 会让它按内容比对后直接早退，无重绘开销）
+    if (c.type === XyOp.TYPE_DOUBLE_POINT) {
       this.syncLinkLines();
     }
   }
@@ -4436,7 +4515,7 @@ export struct EditorPage {
     }
   }
 
-  /** #175：子触点（分身/松点）拖拽 move 的轻量同步（视图坐标 + 归属连线） */
+  /** #175：子触点（分身/松点）拖拽 move 的轻量同步（视图坐标 + type10 归属连线） */
   private syncDraggedSubPointState(st: EditorSubPointState, c: EditControl): void {
     let x: number = c.endX;
     let y: number = c.endY;

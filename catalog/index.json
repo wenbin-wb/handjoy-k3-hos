@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-16",
-  "gamesVersion": "2026-12-16.1",
-  "presetsVersion": "2026-12-16.1",
-  "gamesHash": "9b7fc22686adaf23a7aecd9d1a2d0d73f6962fe4c600c94b92c38433650bff19",
-  "presetsHash": "5d8f4b9fcab6c7550aa62118549d04e8ab767f46806d3d0b457895c709364182",
-  "gamesCount": 8,
-  "presetsCount": 16
+  "updatedAt": "2026-12-19",
+  "gamesVersion": "2026-12-19.1",
+  "presetsVersion": "2026-12-19.1",
+  "gamesHash": "20b13111ea2f90d2bfc3a01459ddbc2dee05f0b7097ac554812fbfcc008d3535",
+  "presetsHash": "71696760c5eb7cd80b46f7b34c826a05d740074b18e7c5fdeaa998e7853adbd6",
+  "gamesCount": 5,
+  "presetsCount": 10
 }

@@ -600,6 +600,30 @@ export function runCatalogSelfTest(): Array<PresetTestItem> {
       `${CatalogModel.isSafePresetId('')}`);
   equal(items, '#84 SUPPORTED_SCHEMA_VERSION', '1', `${CatalogConst.SUPPORTED_SCHEMA_VERSION}`);
 
+  // #195 已停运目录：旧在线缓存/旧目录里的 3 款必须在 PresetPage 合并时过滤掉（不得复活）
+  equal(items, '#195 退役游戏 id：pubgm / zjz / lx12', 'true|true|true',
+    `${CatalogModel.isRetiredGameId('pubgm')}|${CatalogModel.isRetiredGameId('zjz')}|` +
+      `${CatalogModel.isRetiredGameId('lx12')}`);
+  equal(items, '#195 退役旧包名（含历史渠道包）', 'true|true|true',
+    `${CatalogModel.isRetiredGamePackage('com.tencent.tmgp.pubgm')}|` +
+      `${CatalogModel.isRetiredGamePackage('com.netease.zjz.vivo')}|` +
+      `${CatalogModel.isRetiredGamePackage('com.netease.lx12')}`);
+  const retiredGameA: CatalogGame = new CatalogGame();
+  retiredGameA.id = 'pubgm';
+  const retiredGameB: CatalogGame = new CatalogGame();
+  retiredGameB.id = 'legacy-renamed';
+  retiredGameB.androidPackages = ['com.netease.lx12'];
+  const keptGame: CatalogGame = new CatalogGame();
+  keptGame.id = 'pubgmhd';
+  keptGame.androidPackages = ['com.tencent.tmgp.pubgmhd'];
+  equal(items, '#195 isRetiredGame：id 或旧包名任一命中；保留游戏不误伤', 'true|true|false',
+    `${CatalogModel.isRetiredGame(retiredGameA)}|${CatalogModel.isRetiredGame(retiredGameB)}|` +
+      `${CatalogModel.isRetiredGame(keptGame)}`);
+  equal(items, '#195 isRetiredPreset：gameId / 旧包名任一命中；在线新增不误伤', 'true|true|false|false',
+    `${CatalogModel.isRetiredPreset('pubgm', '')}|${CatalogModel.isRetiredPreset('', 'com.netease.zjz')}|` +
+      `${CatalogModel.isRetiredPreset('pubgmhd', 'com.tencent.tmgp.pubgmhd')}|` +
+      `${CatalogModel.isRetiredPreset('newgame', 'com.example.newgame')}`);
+
   // 在线源顺序 / 自定义源归一化（纯逻辑，不联网）
   const defaultSources: Array<string> = CatalogSync.sources('');
   equal(items, '#84 默认源数量（Pages / jsDelivr / raw 三源）', '3',

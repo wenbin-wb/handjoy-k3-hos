@@ -297,6 +297,8 @@ export struct PresetPage {
    * 旧实现是「缓存优先」——与同一页的 `mergeMetas`（内置优先）方向相反：旧在线缓存会盖住
    * 新版内置游戏的名称/包名/预置关联，一级卡片计数与二级实际列表就对不上。统一为内置优先，
    * 在线新增游戏（内置没有的 id）仍会追加在末尾。
+   * #195：旧在线缓存里仍可能带着已停运的 3 款游戏（pubgm / zjz / lx12）→ 按 CatalogModel 的
+   * 退役判定跳过，避免更新内置目录后它们又从缓存「复活」。
    */
   private static mergeGames(builtin: Array<CatalogGame>, cached: Array<CatalogGame>): Array<CatalogGame> {
     if (cached.length === 0) {
@@ -307,6 +309,9 @@ export struct PresetPage {
       out.push(builtin[i]);
     }
     for (let i = 0; i < cached.length; i++) {
+      if (CatalogModel.isRetiredGame(cached[i])) {
+        continue;
+      }
       let found: boolean = false;
       for (let j = 0; j < builtin.length; j++) {
         if (cached[i].id === builtin[j].id) {
@@ -326,6 +331,7 @@ export struct PresetPage {
    * 原因（2026-12-18 修复）：旧在线缓存里的 16 份推荐配置只有紧凑 keys（无 direction/mouse），
    * 会覆盖新版内置 → 「推荐配置 → 写入」被 EditCodec.validate 拦下（type13 缺 mouse）。
    * 内置预置随 App 版本发布，已包含原始 direction/mouse，必须能盖住过期的同名在线缓存。
+   * #195：旧在线缓存里的 6 份已停运游戏预置（gameId / game 命中退役清单）跳过；其它在线新增预置照旧。
    */
   private static mergeMetas(builtin: Array<PresetMeta>, online: Array<PresetMeta>): Array<PresetMeta> {
     const out: Array<PresetMeta> = [];
@@ -333,6 +339,9 @@ export struct PresetPage {
       out.push(builtin[i]);
     }
     for (let i = 0; i < online.length; i++) {
+      if (CatalogModel.isRetiredPreset(online[i].gameId, online[i].game)) {
+        continue;
+      }
       let dup: boolean = false;
       for (let j = 0; j < builtin.length; j++) {
         if (online[i].name === builtin[j].name) {

@@ -23,6 +23,16 @@ export class CatalogConst {
   /** 预置来源：`PresetMeta.source` 取值 */
   static readonly SOURCE_BUILTIN: string = 'builtin';
   static readonly SOURCE_ONLINE: string = 'online';
+  // #195：已停运并下线的游戏（旧在线缓存/旧目录仍可能带回来 → PresetPage 合并前按此过滤）。
+  // 包名清单与 tools/build-catalog.py 的 RETIRED_PACKAGES 对齐（原 pubgm / zjz / lx12 的全部 androidPackages）。
+  static readonly RETIRED_GAME_IDS: Array<string> = ['pubgm', 'zjz', 'lx12'];
+  static readonly RETIRED_GAME_PACKAGES: Array<string> = [
+    'com.tencent.tmgp.pubgm',
+    'com.netease.zjz', 'com.netease.zjz.huawei', 'com.netease.zjz.m4399', 'com.netease.zjz.meizu',
+    'com.netease.zjz.mi', 'com.netease.zjz.qihoo', 'com.netease.zjz.uc', 'com.netease.zjz.vivo',
+    'com.netease.zjz.xiaomi', 'com.tencent.tmgp.yongyong.zjz', 'com.netease.chiji',
+    'com.netease.lx12'
+  ];
   // #156：补 24（TYPE_MACRO_STOP）/26（TYPE_FIREKEY_CHANGE）/27（TYPE_MOBA_CANCEL）三类，与协议层 #103 扩展的编码分支对齐
   // （真源见 protocol/XiaoyaoCodec.ets、protocol/EditModel.ets 的 #103 注释；此处未做跨层常量复用，
   // 以最小改动为先——后续如协议层导出统一类型常量，这里应改为引用）。
@@ -673,6 +683,54 @@ export class CatalogModel {
       }
     }
     return null;
+  }
+
+  // ------------------------------------------------------------ #195 已停运目录（退役过滤）
+
+  /** #195：是否已停运游戏 id（去空白、大小写不敏感） */
+  static isRetiredGameId(id: string): boolean {
+    const v: string = (id === undefined || id === null ? '' : id).trim().toLowerCase();
+    if (v.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < CatalogConst.RETIRED_GAME_IDS.length; i++) {
+      if (CatalogConst.RETIRED_GAME_IDS[i].toLowerCase() === v) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** #195：是否已停运游戏的历史安卓包名（含渠道包；去空白、大小写不敏感） */
+  static isRetiredGamePackage(pkg: string): boolean {
+    const v: string = (pkg === undefined || pkg === null ? '' : pkg).trim().toLowerCase();
+    if (v.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < CatalogConst.RETIRED_GAME_PACKAGES.length; i++) {
+      if (CatalogConst.RETIRED_GAME_PACKAGES[i].toLowerCase() === v) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** #195：游戏目录项是否属于已停运游戏（id 或任一安卓包名命中） */
+  static isRetiredGame(game: CatalogGame): boolean {
+    if (CatalogModel.isRetiredGameId(game.id)) {
+      return true;
+    }
+    for (let i = 0; i < game.androidPackages.length; i++) {
+      if (CatalogModel.isRetiredGamePackage(game.androidPackages[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** #195：预置是否属于已停运游戏（gameId 或 game 包名命中；旧缓存可能只带其中一个） */
+  static isRetiredPreset(gameId: string, game: string): boolean {
+    return CatalogModel.isRetiredGameId(gameId) || CatalogModel.isRetiredGamePackage(game);
   }
 
   /** 全部游戏 id（按 games 顺序） */

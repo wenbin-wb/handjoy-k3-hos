@@ -2,8 +2,8 @@
  * 内置预设库：从 `resources/rawfile/presets/<name>.json` 读取出厂预设。
  * 依赖显式传入 resourceManager（无 UI 耦合，非 UI 文件里不能用 getContext(this)）。
  *
- * 目录约定：`resources/rawfile/presets/<别名>.json`，<别名> 即 PresetMeta.name（如 pubgm / hyxd）。
- * 文件内容：`{"schemaVersion":1,"id":"pubgm","gameId":"pubgm","game":"<游戏包名>",
+ * 目录约定：`resources/rawfile/presets/<别名>.json`，<别名> 即 PresetMeta.name（如 pubgmhd / hyxd）。
+ * 文件内容：`{"schemaVersion":1,"id":"pubgmhd","gameId":"pubgmhd","game":"<游戏包名>",
  *   "device":3,"ratio":"16:9","title":"官方预设","keys":[...],"author":"官方","tags":["官方","16:9"]}`。
  *
  * #84：`resources/rawfile/games.json` 是游戏目录（中文名/别名/包名/推荐预置）；
@@ -23,7 +23,7 @@ export class PresetMeta {
   name: string = '';
   /** 预设标题（源 .d 第 3 段，如「官方预设」） */
   title: string = '';
-  /** 游戏包名（如 com.tencent.tmgp.pubgm） */
+  /** 游戏包名（如 com.tencent.tmgp.pubgmhd） */
   game: string = '';
   keyCount: number = 0;
   // ---- #84 目录扩展（旧调用方不用这些字段也完全兼容） ----
@@ -57,10 +57,10 @@ export class PresetLibrary {
   private static readonly SUFFIX: string = '.json';
   /** rawfile 根下的游戏目录 */
   static readonly GAMES_FILE: string = 'games.json';
-  /** getRawFileListSync 不可用/为空时的兜底清单（与本工程交付的 rawfile 保持一致，16 份） */
+  /** getRawFileListSync 不可用/为空时的兜底清单（与本工程交付的 rawfile 保持一致，10 份；#195 删除 3 款停运游戏） */
   private static readonly FALLBACK: Array<string> = [
-    'cf', 'cf_18x9', 'chicken', 'chicken_18x9', 'hyxd', 'hyxd_18x9', 'lx12', 'lx12_18x9',
-    'mrzh', 'mrzh_18x9', 'pubgm', 'pubgm_18x9', 'pubgmhd', 'pubgmhd_18x9', 'zjz', 'zjz_18x9'
+    'cf', 'cf_18x9', 'chicken', 'chicken_18x9', 'hyxd', 'hyxd_18x9',
+    'mrzh', 'mrzh_18x9', 'pubgmhd', 'pubgmhd_18x9'
   ];
 
   /** 列出内置预设摘要（按文件名升序；已按 games.json 关联游戏） */

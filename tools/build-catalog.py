@@ -6,7 +6,7 @@
   每行 `device/ratio/title/{json}`，一份出厂预置（.d 第 4 段是 ParamsBean JSON）。
 
 输出（全部入库）：
-  entry/src/main/resources/rawfile/presets/<id>.json      16 份去重后的内置预置（含元字段）
+  entry/src/main/resources/rawfile/presets/<id>.json      10 份去重后的内置预置（含元字段）
   entry/src/main/resources/rawfile/games.json             游戏目录（与 catalog/games.json 相同字节）
   catalog/index.json                                      清单（版本 / 数量 / 哈希）
   catalog/games.json
@@ -14,9 +14,11 @@
   catalog/presets/<id>.json                               与 rawfile/presets 相同字节
 
 去重口径：`.d` 里 device=3 与 device=6 的 `{json}` 逐字节相同（同一份键位），
-只保留 device=3 线；同一游戏不同渠道包（hyxd.* / zjz.* 等）的相同行只落一份预置，
-所有包名合并进 games.json 的 androidPackages。因此 28 个包名目录 → 8 个内容组 → 16 份预置
-（每组 16:9 与 18:9 各一份；lx12 原始 .d 也正好只有这两份）。
+只保留 device=3 线；同一游戏不同渠道包（hyxd.* 等）的相同行只落一份预置，
+所有包名合并进 games.json 的 androidPackages。因此 15 个包名目录 → 5 个内容组 → 10 份预置
+（每组 16:9 与 18:9 各一份）。
+#195 起 pubgm / zjz / lx12 三款已停运游戏及其 6 份预置已下线；对应包目录列入 RETIRED_PACKAGES，
+重新生成时会跳过（旧 touchdata 仍可能带有这些目录），避免把已删目录重新带回。
 
 用法：
   python3 tools/build-catalog.py --touchdata /path/to/re/android/apk/assets/touchdata
@@ -47,7 +49,7 @@ ALLOWED_DEVICES = range(1, 9)
 # 游戏 → 渠道包 / 中文名 / 别名。
 # 中文名与分类来自「包名 + 公开常识」的推断（本仓 Android 源码/资源里没有游戏中文名映射；
 # iOS 中文 strings 只出现过「和平精英」四个字、未绑定包名）。nameInferred=true 表示推断。
-# com.netease.rs / com.netease.chiji 的 .d 与主包逐字节一致，按内容归入对应游戏（归属待核实）。
+# com.netease.rs 的 .d 与 hyxd 主包逐字节一致，按内容归入 hyxd（归属待核实）。
 GAMES = [
     {
         "id": "pubgmhd",
@@ -57,15 +59,6 @@ GAMES = [
         "packages": ["com.tencent.tmgp.pubgmhd", "com.tencent.ig", "com.pubg.krmobile"],
         "primary": "com.tencent.tmgp.pubgmhd",
         "presetPrefix": "pubgmhd",
-    },
-    {
-        "id": "pubgm",
-        "name": "绝地求生：全军出击",
-        "aliases": ["全军出击", "绝地求生", "PUBG", "吃鸡"],
-        "category": "fps",
-        "packages": ["com.tencent.tmgp.pubgm"],
-        "primary": "com.tencent.tmgp.pubgm",
-        "presetPrefix": "pubgm",
     },
     {
         "id": "hyxd",
@@ -79,20 +72,6 @@ GAMES = [
         ],
         "primary": "com.netease.hyxd",
         "presetPrefix": "hyxd",
-    },
-    {
-        "id": "zjz",
-        "name": "终结者2：审判日",
-        "aliases": ["终结者2", "终结者", "审判日", "吃鸡"],
-        "category": "fps",
-        "packages": [
-            "com.netease.zjz", "com.netease.zjz.huawei", "com.netease.zjz.m4399",
-            "com.netease.zjz.meizu", "com.netease.zjz.mi", "com.netease.zjz.qihoo",
-            "com.netease.zjz.uc", "com.netease.zjz.vivo", "com.netease.zjz.xiaomi",
-            "com.tencent.tmgp.yongyong.zjz", "com.netease.chiji",
-        ],
-        "primary": "com.netease.zjz",
-        "presetPrefix": "zjz",
     },
     {
         "id": "cf",
@@ -121,16 +100,17 @@ GAMES = [
         "primary": "com.sofunny.Chicken",
         "presetPrefix": "chicken",
     },
-    {
-        "id": "lx12",
-        "name": "量子特攻",
-        "aliases": ["量子", "量子特攻"],
-        "category": "fps",
-        "packages": ["com.netease.lx12"],
-        "primary": "com.netease.lx12",
-        "presetPrefix": "lx12",
-    },
 ]
+
+# #195：已停运并下线的游戏包名（原 pubgm / zjz / lx12 三款的全部 androidPackages）。
+# 旧 APK 的 touchdata 目录里仍可能带着这些包目录；重新生成时必须忽略，避免已删目录被生成回来。
+RETIRED_PACKAGES = {
+    "com.tencent.tmgp.pubgm",
+    "com.netease.zjz", "com.netease.zjz.huawei", "com.netease.zjz.m4399", "com.netease.zjz.meizu",
+    "com.netease.zjz.mi", "com.netease.zjz.qihoo", "com.netease.zjz.uc", "com.netease.zjz.vivo",
+    "com.netease.zjz.xiaomi", "com.tencent.tmgp.yongyong.zjz", "com.netease.chiji",
+    "com.netease.lx12",
+}
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -226,6 +206,11 @@ def compact_non_key_controls(obj):
 
 def build(touchdata: str, date: str):
     dmap = load_d_lines(touchdata)
+    overlap = RETIRED_PACKAGES & {pkg for g in GAMES for pkg in g["packages"]}
+    if overlap:
+        raise SystemExit("已停运游戏包名仍列在 GAMES 中: " + ", ".join(sorted(overlap)))
+    for pkg in RETIRED_PACKAGES:
+        dmap.pop(pkg, None)
     all_dirs = set(dmap)
     configured = []
     for g in GAMES:

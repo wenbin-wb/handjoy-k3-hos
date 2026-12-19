@@ -4,6 +4,8 @@
 > 上游规格：`docs/03-mapping-model.md`（映射 JSON schema 与引擎逆向）。本文只讲**已实现的数据层**，不重复引擎细节。
 > 样本来源：`re/android/apk/assets/touchdata/<包名>/default.d`（28 个游戏目录、111 行出厂预设；经 2026-12-17 校验，`1.30.3.3326` 与 `1.30.2.1839` 逐文件 MD5 完全一致）。
 > 文档日期：2026-12-12。
+>
+> **现行口径（2026-12-19，#195）**：内置目录为 **5 款游戏 / 10 份预置 / 182 个键位** —— `pubgmhd`、`hyxd`、`cf`、`mrzh`、`chicken`（各 16:9 + 18:9）。`pubgm`（绝地求生：全军出击）、`zjz`（终结者2：审判日）、`lx12`（量子特攻）三款已停运游戏及其 6 份预置已删除。本文 §4、§7、§9 中「5 个 / 84 键 / 20 条断言」及 pubgm/lx12/zjz 样本是 2026-12-12 建层时的历史记录，不再代表现行内置目录；当前目录、计数与哈希以 `catalog/README.md` 为准。
 
 ---
 
@@ -11,8 +13,8 @@
 
 | 项 | 结果 |
 |---|---|
-| 交付代码 | 4 个 `.ets`（`mapping/` 目录）+ 5 个内置预设 JSON（`rawfile/presets/`）+ 本文 |
-| 内置预设 | **5 个**（pubgm / hyxd / cf / zjz / lx12），共 84 个键位，`keyCode`/`type`/`x`/`y`/`endX`/`endY` 与源文件**逐项一致** |
+| 交付代码 | `mapping/` 目录（`CatalogModel` / `CatalogSync` / `PresetLibrary` 等）+ 10 份内置预设 JSON（`rawfile/presets/`）+ 本文 |
+| 内置预设 | **10 个**（pubgmhd / hyxd / cf / mrzh / chicken 各 16:9 + 18:9），共 182 个键位（2026-12-19 #195 后；建层时为 5 个 / 84 键） |
 | 无损度 | 对真实 `.d` 行做到**解析 → 序列化逐字节还原**（`direction`/`mouse`/`endX` 哨兵/未知字段全部保留） |
 | 自检 | 33 条断言（`runPresetSelfTest()`，2026-12-15 扩充 3 段/选行/缺省值一致性）+ 可选 `runPresetLibrarySelfTest(rm)`；Node 24 跑**工程源码本身**实测 **33/33 全通过** |
 | 构建 | `cd .; devecocli build` **通过**（exit 0，详见 §9） |
@@ -30,7 +32,8 @@ entry/src/main/ets/mapping/
   PresetSelfTest.ets   断言集（runPresetSelfTest / runPresetLibrarySelfTest）
 
 entry/src/main/resources/rawfile/presets/
-  pubgm.json  hyxd.json  cf.json  zjz.json  lx12.json
+  pubgmhd.json  pubgmhd_18x9.json  hyxd.json  hyxd_18x9.json  cf.json  cf_18x9.json
+  mrzh.json  mrzh_18x9.json  chicken.json  chicken_18x9.json
 
 docs/09-mapping-presets.md   本文
 ```
@@ -109,7 +112,7 @@ export class PresetMeta { name; title; game; keyCount }
 
 | 行为 | 说明 |
 |---|---|
-| 枚举 | `rm.getRawFileListSync('presets')` → 过滤 `.json` → 去掉后缀作为 `name`，升序。目录不存在/空目录抛异常时回落到内置清单（`pubgm/hyxd/cf/zjz/lx12`）并 `hilog.warn` |
+| 枚举 | `rm.getRawFileListSync('presets')` → 过滤 `.json` → 去掉后缀作为 `name`，升序。目录不存在/空目录抛异常时回落到内置清单（`pubgmhd/hyxd/cf/mrzh/chicken` 的 16:9 + 18:9 共 10 份）并 `hilog.warn` |
 | 加载 | `rm.getRawFileContentSync('presets/<name>.json')` → `util.TextDecoder('utf-8')` 解码 → 去 BOM → `parseJsonString` |
 | 安全 | `name` 只允许 `[A-Za-z0-9._-]`，杜绝 `../` 路径穿越 |
 | 错误 | 读失败/解析失败：`loadBuiltin` 返回 `ok=false` + `error`；`listBuiltin` 跳过该条但记 `hilog` 日志（不静默吞） |
@@ -133,33 +136,40 @@ export class PresetMeta { name; title; game; keyCount }
 
 ## 4. 内置预设清单
 
-均为 `device=3` / `ratio=16:9` / `title=官方预设` 那一行（各文件第 1 行）。
+现行 10 份预置均为 `device=3`，每个游戏 16:9（`title=官方预设`）与 18:9（`title=官方预设-全面屏手机`）各一份。
 
-| 文件 | `game`（包名） | 键位数 | 出现 type | 源文件 |
-|---|---|---|---|---|
-| `pubgm.json` | `com.tencent.tmgp.pubgm` | 21 | 1, 10, 13 | `re/android/apk/assets/touchdata/com.tencent.tmgp.pubgm/default.d` 第 1 行 |
-| `hyxd.json` | `com.netease.hyxd` | 19 | 1, 10, 13 | `.../com.netease.hyxd/default.d` 第 1 行 |
-| `cf.json` | `com.tencent.tmgp.cf` | 16 | 1, 10 | `.../com.tencent.tmgp.cf/default.d` 第 1 行 |
-| `zjz.json` | `com.netease.zjz` | 20 | 1, 10, 13 | `.../com.netease.zjz/default.d` 第 1 行 |
-| `lx12.json` | `com.netease.lx12` | 8 | 1 | `.../com.netease.lx12/default.d` 第 1 行 |
+| 文件 | `game`（包名） | 键位数 | 出现 type |
+|---|---|---|---|
+| `pubgmhd.json` | `com.tencent.tmgp.pubgmhd` | 23 | 1, 10, 13 |
+| `pubgmhd_18x9.json` | `com.tencent.tmgp.pubgmhd` | 23 | 1, 10, 13 |
+| `hyxd.json` | `com.netease.hyxd` | 19 | 1, 10, 13 |
+| `hyxd_18x9.json` | `com.netease.hyxd` | 19 | 1, 10, 13 |
+| `cf.json` | `com.tencent.tmgp.cf` | 16 | 1, 10 |
+| `cf_18x9.json` | `com.tencent.tmgp.cf` | 16 | 1, 10 |
+| `mrzh.json` | `com.netease.mrzh` | 14 | 1, 13 |
+| `mrzh_18x9.json` | `com.netease.mrzh` | 14 | 1, 13 |
+| `chicken.json` | `com.sofunny.Chicken` | 17 | 1, 13 |
+| `chicken_18x9.json` | `com.sofunny.Chicken` | 21 | 1, 13 |
+
+源 `.d`：`re/android/apk/assets/touchdata/<主包>/default.d` 的 16:9 / 18:9 行（`device=3`）。
 
 文件格式（纯 JSON，UTF-8 无 BOM）：
 
 ```json
 {
-  "game": "com.netease.lx12",
+  "game": "com.netease.hyxd",
   "device": 3,
   "ratio": "16:9",
   "title": "官方预设",
   "keys": [
-    { "id": 1, "keyCode": 134, "type": 1, "x": 4266, "y": 2817, "endX": -101, "endY": 0 }
+    { "id": 1, "keyCode": 78, "type": 1, "x": 5535, "y": 153, "endX": -101, "endY": 0 }
   ]
 }
 ```
 
 **转换规则（只保留必要字段）**：丢弃 `direction` / `mouse` / `attribute.onUp` / `devType` / `entity`；保留 `keyCode`(=keyRaw) / `onDown.type` / `onDown.x` / `onDown.y` / `onDown.endX` / `onDown.endY`；`id` 回填 1..n；坐标**原样**保留。
 
-**逐项一致性校验**（脚本比对 5 个文件 × 84 键的 `(keyCode,type,x,y,endX,endY)` 与源 `.d`）：
+**逐项一致性校验（#9 建层时的 5 个文件 × 84 键，历史记录）**（脚本比对 `(keyCode,type,x,y,endX,endY)` 与源 `.d`）：
 
 ```
 pubgm  keys=21  meta=True keys逐项一致=True id序列=True
@@ -183,7 +193,7 @@ type 分布: {1: 76, 13: 3, 10: 5} | x 216 .. 5643 | y 72 .. 3087
 5. 若别名不在 `PresetLibrary.FALLBACK` 里也没关系——`listBuiltin` 走 `getRawFileListSync` 自动发现；**只有**目录读不到时才用 FALLBACK，此时需同步该清单。
 6. 重新 `devecocli build`，跑 `runPresetLibrarySelfTest(rm)` 验证。
 
-`<别名>` 建议用游戏短名（`pubgm`/`hyxd`/`cf`/`zjz`/`lx12`），它只作为 `PresetMeta.name` 与文件名，**不影响** `preset.game`（包名在 JSON 里）。
+`<别名>` 建议用游戏短名（`pubgmhd`/`hyxd`/`cf`/`mrzh`/`chicken`），它只作为 `PresetMeta.name` 与文件名，**不影响** `preset.game`（包名在 JSON 里）。
 
 ---
 
@@ -350,3 +360,25 @@ devecocli build
 | 自检 | `PresetSelfTest` 补 3 段解析/回写、缺省一致性（与 bridge 同输入对比）、多行选行、`ratioOfScreen`；`XyPresetBridgeTest` 补多行/3 段/选行/逐字节往返；`XyPresetBridgeTest` 的往返由「键数守恒」改为「decode→encode 逐字节相等」 | — |
 
 > 已知边界：`aky.a(Context, ParamsBean)` 的屏幕边缘坐标平移（`aai.a/i/h`）与 `custom.d`/`default.d` 文件读取属于 Android 侧文件/上下文逻辑，本仓未移植（预设加载入口由调用方传入文本；`custom.d` 目前没有落盘读写入口，仅解析支持）。
+
+---
+
+## 12. 2026-12-19 下线已停运游戏（#195）
+
+- 删除 3 款已停运游戏（`pubgm` 绝地求生：全军出击、`zjz` 终结者2：审判日、`lx12` 量子特攻）及 6 份预置：
+  `catalog/games.json` 与 `entry/src/main/resources/rawfile/games.json` 的对应条目、`catalog/presets/` 与
+  `entry/src/main/resources/rawfile/presets/` 的 `pubgm*.json` / `zjz*.json` / `lx12*.json`、`catalog/presets/index.json` 的摘要。
+- 保留 5 款：`pubgmhd` 和平精英 / PUBG Mobile、`hyxd` 荒野行动、`cf` 穿越火线、`mrzh` 明日之后、`chicken` 香肠派对
+  → **5 款游戏 / 15 个安卓包名 / 10 份预置 / 182 个键位**。
+- `catalog/index.json`：`updatedAt=2026-12-19`、`gamesVersion=presetsVersion=2026-12-19.1`、`gamesCount=5`、`presetsCount=10`，
+  `gamesHash` / `presetsHash` 按 `tools/build-catalog.py` 口径复算（`tools/validate-catalog.py` 校验 `ALL OK`）。
+- `PresetLibrary.FALLBACK` 同步为 10 份（不再含已删文件名）；`tools/build-catalog.py` 的 `GAMES` 表同步删去 3 款，
+  并新增 `RETIRED_PACKAGES`（13 个包名）在重新生成时忽略旧 touchdata 的对应目录，避免把已删游戏带回来。
+- 兼容：`EditMapping.game` 仍保留原包名（如 `com.netease.lx12`）。`savedGameIdFor` 对该包名查不到游戏 → 归入
+  「未归类我的配置」（`EditStore.list()` 不按目录过滤，存档不会消失）；`canonicalGamePackage` 对合法包名原样保留，
+  不丢归属信息。用户可在「更改所属游戏」里重新归到保留的游戏。
+- 旧在线缓存兼容：`CatalogConst.RETIRED_GAME_IDS` / `RETIRED_GAME_PACKAGES` 提供退役判定
+  （`CatalogModel.isRetiredGameId` / `isRetiredGamePackage` / `isRetiredGame` / `isRetiredPreset`，与
+  `tools/build-catalog.py` 的 `RETIRED_PACKAGES` 对齐）。`PresetPage.mergeGames` 跳过退役缓存游戏（id 或任一旧包名命中），
+  `mergeMetas` 跳过 `gameId` / `game` 命中退役清单的在线预置；其它在线新增游戏/预置仍按原逻辑追加（内置优先）。
+  `runCatalogSelfTest` 新增 4 条断言（`node tools/run-selftest.mjs`：833/833）。

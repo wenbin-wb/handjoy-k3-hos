@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-16",
+  "updatedAt": "2026-12-19",
   "games": [
     {
       "id": "pubgmhd",
@@ -33,29 +33,6 @@
       "nameInferred": true
     },
     {
-      "id": "pubgm",
-      "name": "绝地求生：全军出击",
-      "aliases": [
-        "全军出击",
-        "绝地求生",
-        "PUBG",
-        "吃鸡"
-      ],
-      "category": "fps",
-      "androidPackages": [
-        "com.tencent.tmgp.pubgm"
-      ],
-      "hosBundles": [],
-      "launchLinks": [],
-      "defaultRatio": "16:9",
-      "defaultPresetId": "pubgm",
-      "presetIds": [
-        "pubgm",
-        "pubgm_18x9"
-      ],
-      "nameInferred": true
-    },
-    {
       "id": "hyxd",
       "name": "荒野行动",
       "aliases": [
@@ -82,39 +59,6 @@
       "presetIds": [
         "hyxd",
         "hyxd_18x9"
-      ],
-      "nameInferred": true
-    },
-    {
-      "id": "zjz",
-      "name": "终结者2：审判日",
-      "aliases": [
-        "终结者2",
-        "终结者",
-        "审判日",
-        "吃鸡"
-      ],
-      "category": "fps",
-      "androidPackages": [
-        "com.netease.zjz",
-        "com.netease.zjz.huawei",
-        "com.netease.zjz.m4399",
-        "com.netease.zjz.meizu",
-        "com.netease.zjz.mi",
-        "com.netease.zjz.qihoo",
-        "com.netease.zjz.uc",
-        "com.netease.zjz.vivo",
-        "com.netease.zjz.xiaomi",
-        "com.tencent.tmgp.yongyong.zjz",
-        "com.netease.chiji"
-      ],
-      "hosBundles": [],
-      "launchLinks": [],
-      "defaultRatio": "16:9",
-      "defaultPresetId": "zjz",
-      "presetIds": [
-        "zjz",
-        "zjz_18x9"
       ],
       "nameInferred": true
     },
@@ -181,27 +125,6 @@
       "presetIds": [
         "chicken",
         "chicken_18x9"
-      ],
-      "nameInferred": true
-    },
-    {
-      "id": "lx12",
-      "name": "量子特攻",
-      "aliases": [
-        "量子",
-        "量子特攻"
-      ],
-      "category": "fps",
-      "androidPackages": [
-        "com.netease.lx12"
-      ],
-      "hosBundles": [],
-      "launchLinks": [],
-      "defaultRatio": "16:9",
-      "defaultPresetId": "lx12",
-      "presetIds": [
-        "lx12",
-        "lx12_18x9"
       ],
       "nameInferred": true
     }

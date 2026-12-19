@@ -6,6 +6,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [43-round7-editor-ux-fixes.md](43-round7-editor-ux-fixes.md) | 第七轮用户反馈的编辑器体验修复（#191–#195）：顶部遮挡/磁吸/分身虚线/帮助/停运游戏 |
 | [42-round6-ux-audit-fixes.md](42-round6-ux-audit-fixes.md) | 第六轮体验/UI/交互深挖审计（#169–#186）：18 项修复、复核与 backlog |
 | [41-round5-audit-fixes.md](41-round5-audit-fixes.md) | 第五轮自查审计新 issue（#150–#167）修复汇总：协议/安全/设备/编辑器/方案库逐条修复与测试补充 |
 | [40-round4-all-fixes.md](40-round4-all-fixes.md) | 第四轮深度审核全部 issue（#99–#143、#90）修复汇总：逐条状态、复核阻断项、验证数字与已知残留 |

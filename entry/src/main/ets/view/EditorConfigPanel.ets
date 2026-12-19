@@ -438,6 +438,14 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
         }
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 6 })
+        // #192：把「1vp 步进」写出来（原先只有四个按钮的 accessibilityText 提到 1vp），
+        // 并告诉用户拖动磁吸可在「保存 / 更多」关闭（拖不准时的另一条路）。
+        Text('选中后可用四向微调按钮 1vp 步进；想完全按手指落点拖动，可在「保存 / 更多」里关闭拖动磁吸。')
+          .fontSize(11)
+          .fontColor($r('app.color.editor_text_soft'))
+          .width('100%')
+          .padding({ left: 8, right: 8, bottom: 6 })
+          .accessibilityText('提示：选中后可用四向微调按钮，每次 1vp 步进；拖动磁吸可在保存更多菜单里关闭')
       }
       // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
       Scroll() {
@@ -616,11 +624,12 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             }
             .width('100%')
             // iOS Localizable 的完整版建议（去掉 Android 原文里重复的「跳跃」并补全清单）；K3 上可见
-            Text('如果遇到因为某个按键导致视角无法转动、鼠标失灵，启用防失灵\n' +
+            // #194：只在确实出现视角转不动 / 鼠标失灵时才开；建议文字放大到 font_caption（12fp）方便阅读。
+            Text('只在出现视角转不动/鼠标失灵时开启：如果某个按键导致视角无法转动、鼠标失灵，再给该键启用防失灵。\n' +
               '防失灵设置建议：\n' +
               '禁止开启：开火、跳跃、卧倒、小眼睛、人物移动\n' +
               '需要开启：开门、拾取、开镜、驾驶、下车、武器1/2/3/4、自动/半自动、手雷、医疗道具')
-              .fontSize(10)
+              .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           }
