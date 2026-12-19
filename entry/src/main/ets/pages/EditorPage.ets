@@ -1333,6 +1333,9 @@ export struct EditorPage {
           .justifyContent(FlexAlign.Center)
           .padding({ left: this.insetLeft + 12, right: this.insetRight + 12 })
           .position({ x: 0, y: this.canvasH - this.insetBottom - 60 })
+          // #187（真机验证）：外层 Row 占满全宽，透明区域在 Default 模式会拦截下层按键
+          // （左下 Tab 等点不中）。Transparent 让自身/子节点响应的同时不阻塞兄弟节点（画布按键）。
+          .hitTestBehavior(HitTestMode.Transparent)
         }
         if (this.panelTab > 0) {
           this.panelOverlay()
