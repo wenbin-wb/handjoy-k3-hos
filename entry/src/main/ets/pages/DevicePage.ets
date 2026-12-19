@@ -21,6 +21,8 @@ import { showToast } from '../view/Toast';
 import { RecoilEditDialog } from '../view/Dialogs';
 import { UsbDevicePanel } from '../view/UsbDevicePanel';
 import { UiButton } from '../view/DesignComponents';
+import { common } from '@kit.AbilityKit';
+import { PermissionUtil, PermRequestResult } from '../common/PermissionUtil';
 
 @Component
 export struct DevicePage {
@@ -181,21 +183,54 @@ export struct DevicePage {
     this.keymapHint = '请依次按下 7 个要绑定的键（同一键不会重复计数）';
   }
 
+  /**
+   * #177：设备页「重新连接」按需申请蓝牙权限，授权成功后自动续跑这次连接。
+   * 与首页的 requestBlePermissionThen 同一口径：区分本次拒绝 / 系统不再弹窗 / 无效请求。
+   */
+  private reconnectBleWithPermission(): void {
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const deviceId: string = this.snap.deviceId;
+    const deviceName: string = this.snap.deviceName;
+    if (PermissionUtil.isGranted(ctx)) {
+      this.hub.connectBle(deviceId, deviceName);
+      return;
+    }
+    PermissionUtil.request(ctx).then((res: PermRequestResult): void => {
+      if (res.granted) {
+        this.hub.connectBle(deviceId, deviceName);
+        return;
+      }
+      if (res.invalid) {
+        showToast(this.getUIContext(), '蓝牙权限申请无效：请到 系统设置 → 应用 → 权限 中检查后重试',
+          AppConst.TOAST_LONG_MS);
+      } else if (!res.dialogShown) {
+        showToast(this.getUIContext(), '蓝牙权限已被拒绝且不再弹窗：请到 系统设置 → 应用 → 权限 中开启',
+          AppConst.TOAST_LONG_MS);
+      } else {
+        showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', AppConst.TOAST_DEFAULT_MS);
+      }
+    }).catch((e: Object): void => {
+      AppLog.warn('perm', '蓝牙权限申请流程异常', e);
+    });
+  }
+
   private confirmWriteKeymap(): void {
     try {
       this.getUIContext().showAlertDialog({
         title: `写入键位槽 ${this.targetSlot}`,
         message: `将把 ${this.cjzcNames(this.capturedKeys)} 写入设备槽位 ${this.targetSlot}（覆盖原值）。是否继续？`,
+        // #169：写入会覆盖设备槽位原值 → 取消放 primary 并默认聚焦，危险动作放 secondary（危险色）。
         primaryButton: {
+          value: '取消',
+          defaultFocus: true,
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
           value: '写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doWriteKeymap();
-          }
-        },
-        secondaryButton: {
-          value: '取消',
-          action: (): void => {
           }
         }
       });
@@ -688,7 +723,7 @@ export struct DevicePage {
                 if (this.snap.connected) {
                   this.hub.disconnect();
                 } else {
-                  this.hub.connectBle(this.snap.deviceId, this.snap.deviceName);
+                  this.reconnectBleWithPermission();
                 }
               }
             })
@@ -705,7 +740,7 @@ export struct DevicePage {
                 if (this.snap.connected) {
                   this.hub.disconnect();
                 } else {
-                  this.hub.connectBle(this.snap.deviceId, this.snap.deviceName);
+                  this.reconnectBleWithPermission();
                 }
               }
             })
@@ -1011,16 +1046,18 @@ export struct DevicePage {
         title: '复制键盘存档到当前压枪档',
         message: `将把键盘存档 ${sourceIdx + 1} 的力度（${vals[sourceIdx]}）复制到压枪档 ${target + 1}` +
           `（当前 ${vals[target]}），会覆盖压枪档 ${target + 1} 当前力度并写回键盘。是否继续？`,
+        // #169：复制会覆盖压枪档并写回键盘 → 取消放 primary 并默认聚焦，危险动作放 secondary（危险色）。
         primaryButton: {
+          value: '取消',
+          defaultFocus: true,
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
           value: '复制并写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doCopyRecoil(sourceIdx);
-          }
-        },
-        secondaryButton: {
-          value: '取消',
-          action: (): void => {
           }
         }
       });

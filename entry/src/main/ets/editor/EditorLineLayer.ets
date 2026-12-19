@@ -34,6 +34,8 @@ export struct EditorLineLayer {
   @Prop @Watch('onLinesChanged') lines: Array<EditorLinkLine> = [];
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
+  /** #175：上一次真正绘制的内容签名（含画布尺寸）；新数组引用但内容相同则跳过清空重画 */
+  private lastDrawKey: string = '';
 
   /**
    * #164：Canvas 2D 的 strokeStyle 只接受字面量颜色字符串，不能直接传 $r() 资源对象；
@@ -55,6 +57,8 @@ export struct EditorLineLayer {
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
       .onReady(() => {
+        // 画布（重新）就绪时内容可能已被清空：强制下一次 redraw 真正绘制
+        this.lastDrawKey = '';
         this.redraw();
       })
   }
@@ -63,12 +67,30 @@ export struct EditorLineLayer {
     this.redraw();
   }
 
+  /** #175：一次 O(线条数) 的字符串签名，用于判断「新数组引用、但绘制内容没变」的冗余重绘 */
+  private drawKey(): string {
+    const ctx: CanvasRenderingContext2D = this.ctx;
+    let key: string = ctx.width + 'x' + ctx.height + ':';
+    const items: Array<EditorLinkLine> = this.lines;
+    for (let i = 0; i < items.length; i++) {
+      const l: EditorLinkLine = items[i];
+      key += l.id + ',' + l.kind + ',' + l.x1 + ',' + l.y1 + ',' + l.x2 + ',' + l.y2 + ',' +
+        (l.highlight ? '1' : '0') + ';';
+    }
+    return key;
+  }
+
   /** 整张画布只在 lines 变化时清空重绘一次；线条数量通常个位数，开销可忽略。 */
   private redraw(): void {
     const ctx: CanvasRenderingContext2D = this.ctx;
     if (ctx.width <= 0 || ctx.height <= 0) {
       return;
     }
+    const key: string = this.drawKey();
+    if (key === this.lastDrawKey) {
+      return;
+    }
+    this.lastDrawKey = key;
     ctx.clearRect(0, 0, ctx.width, ctx.height);
     const items: Array<EditorLinkLine> = this.lines;
     for (let i = 0; i < items.length; i++) {

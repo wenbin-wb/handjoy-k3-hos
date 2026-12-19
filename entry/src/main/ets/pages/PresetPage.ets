@@ -114,7 +114,6 @@ export struct PresetPage {
   @State detailSheetVisible: boolean = false;
   @State otherCount: number = 0;
   @State otherExpanded: boolean = false;
-  @State visibleCount: number = 0;
   /** 两级 IA：'' = 选游戏（一级）；'__ungrouped__' = 未归类我的配置；其他 = 当前游戏 id（二级） */
   @State activeGameId: string = '';
   @State activeGameName: string = '';
@@ -128,6 +127,8 @@ export struct PresetPage {
   @State gamePickerVisible: boolean = false;
   @State gamePickerConfigName: string = '';
   @State gamePickerCurrentId: string = '';
+  /** #182：本次「更改所属游戏」是从「我的配置」详情里打开的 → 取消时恢复详情；避免两层底部面板叠着渲染 */
+  private gamePickerFromSavedDetail: boolean = false;
   private static readonly DETAIL_KEY_PREVIEW: number = 12;
   /** #125 B：旧版本给无 game 字段导入写的哨兵值（不是包名；归一为空串） */
   private static readonly LEGACY_IMPORTED_GAME: string = 'imported';
@@ -369,7 +370,6 @@ export struct PresetPage {
       this.gameOtherPresets = [];
       this.gameSaved = [];
       this.otherCount = 0;
-      this.visibleCount = 0;
       return;
     }
 
@@ -402,22 +402,12 @@ export struct PresetPage {
     this.gameOtherPresets = others;
     this.otherCount = others.length;
     this.gameSaved = mine;
-    this.visibleCount = applicable.length;
-  }
-
-  /** 按当前设备型号筛选的提示（未连接时说明显示全部） */
-  private deviceFilterHint(): string {
-    if (!this.hubSnap.connected || this.hubSnap.capability.presetFamily < 0) {
-      return '连接设备后可按型号筛选：当前显示全部官方预设';
-    }
-    return `已按当前设备 ${this.hubSnap.modelLabel} 筛选：${this.visibleCount} 个适用` +
-      (this.otherCount > 0 ? `，另有 ${this.otherCount} 个其他机型方案` : '');
   }
 
   /**
-   * 「官方预设」卡片副标题（#133 ④）：未连接/未知机型时 `isMappingApplicable` 恒为 true，
-   * `gamePresets` 等于全部方案——此时不能再说「N 个适用」，否则与 `deviceFilterHint` 的
-   * 「连接设备后可按型号筛选」自相矛盾。
+   * 「官方预设」卡片副标题（#133 ④ / #184）：未连接/未知机型时 `isMappingApplicable` 恒为 true，
+   * `gamePresets` 等于全部方案——此时不能再说「N 个适用」，改用单行副标题标注「未按当前设备筛选」；
+   * 连接后显示适用/总数。原 Section 内重复的规则说明与筛选提示已删（#184 文案墙）。
    */
   private officialSubtitle(): string {
     const total: number = this.gamePresets.length + this.gameOtherPresets.length;
@@ -617,7 +607,19 @@ export struct PresetPage {
     }
     this.gamePickerConfigName = meta.name;
     this.gamePickerCurrentId = this.savedGameIdFor(meta, this.games);
+    // #182：picker 与「我的配置」详情共用同一个底部 Stack；先收起详情，取消时再恢复，避免双把手/双 X 叠层。
+    this.savedDetailVisible = false;
+    this.gamePickerFromSavedDetail = true;
     this.gamePickerVisible = true;
+  }
+
+  /** #182：关闭「更改所属游戏」面板；若来自「我的配置」详情则恢复详情（返回层级与视觉都只有一层）。 */
+  private closeGamePicker(): void {
+    this.gamePickerVisible = false;
+    if (this.gamePickerFromSavedDetail) {
+      this.gamePickerFromSavedDetail = false;
+      this.savedDetailVisible = true;
+    }
   }
 
   /** 选一个游戏（null = 未归类）作为该本地配置的归属，写回 EditStore 并刷新二级列表。 */
@@ -630,6 +632,7 @@ export struct PresetPage {
       AppLog.warn('ui', '读取本地配置失败', e);
     }
     this.gamePickerVisible = false;
+    this.gamePickerFromSavedDetail = false;
     if (m === null) {
       showToast(this.getUIContext(), '读取本地配置失败，可能已被删除', AppConst.TOAST_DEFAULT_MS);
       return;
@@ -815,7 +818,11 @@ export struct PresetPage {
     showToast(this.getUIContext(), `已复制为新配置「${newName}」`, AppConst.TOAST_LONG_MS);
   }
 
-  /** 删除前的二次确认（默认焦点是取消，避免误删）。 */
+  /**
+   * 删除前的二次确认。
+   * #169：AlertDialog 获焦时 Enter 默认触发 primaryButton → 把「取消」放 primary 并设默认焦点，
+   * 危险动作放 secondary 且着 danger 色，避免外接键盘按 Enter 直接删除本地配置。
+   */
   private confirmDeleteSaved(meta: EditedMappingMeta): void {
     if (this.blockWhileApplying()) {
       return;
@@ -827,15 +834,16 @@ export struct PresetPage {
         title: '删除这份配置？',
         message: `将删除我的配置「${label}」。只删本机存档，不会改动设备里已写入的键位，也无法恢复。`,
         primaryButton: {
+          value: '取消',
+          defaultFocus: true,
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
           value: '删除',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.deleteSaved(name);
-          }
-        },
-        secondaryButton: {
-          value: '取消',
-          action: (): void => {
           }
         }
       });
@@ -1315,7 +1323,8 @@ export struct PresetPage {
         }
       }
     }
-    .title($r('app.string.nav_preset'))
+    // #184：二级页导航标题用当前游戏名，返回一级后恢复「选择方案」
+    .title(this.activeGameId.length > 0 ? this.activeGameName : $r('app.string.nav_preset'))
     .onReady((ctx: NavDestinationContext) => {
       this.pathStack = ctx.pathStack;
     })
@@ -1350,7 +1359,7 @@ export struct PresetPage {
         return true;
       }
       if (this.gamePickerVisible) {
-        this.gamePickerVisible = false;
+        this.closeGamePicker();
         return true;
       }
       if (this.savedShareVisible) {
@@ -1769,17 +1778,6 @@ export struct PresetPage {
       subtitle: this.officialSubtitle()
     }) {
       Column({ space: 8 }) {
-        Text('官方预设不能直接修改。点「复制并微调」会先复制到「我的配置」，之后改的只是你的副本。')
-          .fontSize($r('app.float.font_caption'))
-          .fontColor($r('app.color.text_tertiary'))
-          .lineHeight(18)
-          .width('100%')
-        Text(this.deviceFilterHint())
-          .fontSize($r('app.float.font_caption'))
-          .fontColor(this.hubSnap.connected ? $r('app.color.brand_text') : $r('app.color.text_tertiary'))
-          .lineHeight(18)
-          .width('100%')
-
         if (this.gamePresets.length === 0) {
           EmptyTip('当前设备没有适用的官方预设；可在下方查看其他机型方案')
         } else {
@@ -1933,22 +1931,15 @@ export struct PresetPage {
   @Builder
   myConfigSection(): void {
     SectionCard({
-      title: this.activeGameId === UNGROUPED_GAME_ID ? '未归类列表' : '我的配置 · 这个游戏',
+      // #184：未归类页的大标题已是「未归类我的配置」，Section 标题不再重复「未归类列表」
+      title: this.activeGameId === UNGROUPED_GAME_ID ? '我的配置' : '我的配置 · 这个游戏',
       subtitle: `${this.gameSaved.length} 个`
     }) {
       Column({ space: 8 }) {
-        Text(this.activeGameId === UNGROUPED_GAME_ID
-          ? '这些配置还没有绑定游戏。点开任意一项 →「更改所属游戏」即可归队。'
-          : `只显示属于「${this.activeGameName}」的我的配置，其它游戏的配置不会混进来。`)
-          .fontSize($r('app.float.font_caption'))
-          .fontColor($r('app.color.text_tertiary'))
-          .lineHeight(18)
-          .width('100%')
-
         if (this.gameSaved.length === 0) {
           EmptyTip(this.activeGameId === UNGROUPED_GAME_ID
-            ? '没有未归类的配置。'
-            : '这个游戏还没有我的配置：在上方官方预设点「复制并微调」，就会出现在这里。')
+            ? '没有未归类的配置'
+            : '还没有我的配置')
         } else {
           ForEach(this.gameSaved, (meta: EditedMappingMeta) => {
             Row({ space: 6 }) {
@@ -2058,7 +2049,7 @@ export struct PresetPage {
         .height('100%')
         .backgroundColor($r('app.color.overlay_scrim'))
         .onClick(() => {
-          this.gamePickerVisible = false;
+          this.closeGamePicker();
         })
 
       Column() {
@@ -2081,7 +2072,7 @@ export struct PresetPage {
             .focusable(true)
             .tabIndex(0)
             .onClick(() => {
-              this.gamePickerVisible = false;
+              this.closeGamePicker();
             })
             .accessibilityText('关闭所属游戏选择')
             .accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -2991,7 +2982,7 @@ export struct PresetPage {
   /**
    * 统一的「应用/写入」记录标签格式（#133 ⑤）：`游戏 · 标题（比例）`。
    * 行内写入（官方预设列表）、详情页写入、我的配置写入此前各用一套拼法，
-   * 首页「当前生效方案」直接原样展示 → 同一份方案从不同入口写入显示不同标签。统一走这里。
+   * 首页「上次由本应用写入」直接原样展示 → 同一份方案从不同入口写入显示不同标签。统一走这里。
    */
   private static applyLabel(title: string, gameName: string, ratio: string): string {
     const base: string = gameName.length > 0 ? `${gameName} · ${title}` : title;
@@ -3208,16 +3199,18 @@ export struct PresetPage {
       this.getUIContext().showAlertDialog({
         title: usb ? '发送到 USB 幽眼' : '写入键盘',
         message: message,
+        // #169：覆盖写入是破坏性动作 → 取消放 primary 并默认聚焦，写入放 secondary（危险色）。
         primaryButton: {
+          value: '取消',
+          defaultFocus: true,
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
           value: usb ? '覆盖并发送' : '覆盖并写入',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doApply(mapping, label, targetToken);
-          }
-        },
-        secondaryButton: {
-          value: '取消',
-          action: (): void => {
           }
         }
       });

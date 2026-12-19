@@ -99,4 +99,10 @@ export class StoreKey {
 export class AppStorageKey {
   static readonly LAYOUT_OVERRIDE: string = 'layout_override';
   static readonly LAYOUT_OVERRIDE_SEQ: string = 'layout_override_seq';
+  /**
+   * #171：设置页「重置本地设置」完成后递增的跨页重置信号（非持久化）。
+   * Index 用 @StorageProp 监听后重读 privacy_agreed 并重新弹出隐私声明——
+   * 普通模式下 developerMode 由 false 仍为 false，不会触发 Hub 状态里的开发者模式变化分支。
+   */
+  static readonly RESET_SEQ: string = 'reset_seq';
 }

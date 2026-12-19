@@ -6,6 +6,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [42-round6-ux-audit-fixes.md](42-round6-ux-audit-fixes.md) | 第六轮体验/UI/交互深挖审计（#169–#186）：18 项修复、复核与 backlog |
 | [41-round5-audit-fixes.md](41-round5-audit-fixes.md) | 第五轮自查审计新 issue（#150–#167）修复汇总：协议/安全/设备/编辑器/方案库逐条修复与测试补充 |
 | [40-round4-all-fixes.md](40-round4-all-fixes.md) | 第四轮深度审核全部 issue（#99–#143、#90）修复汇总：逐条状态、复核阻断项、验证数字与已知残留 |
 | [39-round4-eng-fixes.md](39-round4-eng-fixes.md) | 第四轮工程/安全/性能/文档修复：#135 CatalogSync 异步 IO、#137 URL/响应体上限、#138 backgroundModes、#139 哈希/无头自检、#140 日志脱敏、#142 文档更正（含未做/转交清单） |

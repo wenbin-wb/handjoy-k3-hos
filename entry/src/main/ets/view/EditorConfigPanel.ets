@@ -99,14 +99,14 @@ export class EditorConfigPanelHost {
   /** 摇杆「设置」：进入疾跑锁定键捕获 */
   onLockCapture: () => void = (): void => {
   };
-  /** 视角「鼠标速度」滑杆：写 mouse.moveSpeed 并 touch */
-  onMoveSpeedChange: (v: number) => void = (v: number): void => {
+  /** 视角「鼠标速度」滑杆：写 mouse.moveSpeed 并 touch；mode = SliderChangeMode（#181 合并拖动快照用） */
+  onMoveSpeedChange: (v: number, mode: number) => void = (v: number, mode: number): void => {
   };
   /** 普通按键三态/两态（防失灵/鼠标保护）：写 upmouse 并 touch */
   onUpmouse: (v: number) => void = (v: number): void => {
   };
-  /** 连续点击「速度设置」滑杆：写 freq 并 touch */
-  onFreqChange: (v: number) => void = (v: number): void => {
+  /** 连续点击「速度设置」滑杆：写 freq 并 touch；mode = SliderChangeMode（#181 合并拖动快照用） */
+  onFreqChange: (v: number, mode: number) => void = (v: number, mode: number): void => {
   };
   /** 连续点击「设置按键」：切换开关键捕获态并更新状态栏提示 */
   onToggleRepeatCapture: () => void = (): void => {
@@ -579,9 +579,12 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
             Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
             Slider({ value: params.moveSpeed, min: 1, max: 255, step: 1, style: SliderStyle.OutSet })
               .layoutWeight(1)
+              .selectedColor($r('app.color.editor_accent'))
+              .trackColor($r('app.color.editor_divider'))
+              .blockColor($r('app.color.editor_text_primary'))
               .accessibilityText('鼠标速度，当前 ' + params.moveSpeed)
-              .onChange((v: number) => {
-                params.host.onMoveSpeedChange(v);
+              .onChange((v: number, mode: SliderChangeMode) => {
+                params.host.onMoveSpeedChange(v, mode);
               })
             Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
           }
@@ -630,9 +633,12 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               Slider({ value: params.freqDisplay, min: 1, max: 10, step: 1,
                 style: SliderStyle.OutSet })
                 .layoutWeight(1)
+                .selectedColor($r('app.color.editor_accent'))
+                .trackColor($r('app.color.editor_divider'))
+                .blockColor($r('app.color.editor_text_primary'))
                 .accessibilityText('连续点击速度，当前 ' + params.freqDisplay)
-                .onChange((v: number) => {
-                  params.host.onFreqChange(v);
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  params.host.onFreqChange(v, mode);
                 })
               Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
             }

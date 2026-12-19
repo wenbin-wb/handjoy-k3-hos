@@ -49,6 +49,20 @@ export struct SaveDataPanel {
     this.fileName = this.initialName;
   }
 
+  /** #173：输入的名字是否已存在「别的」本地存档（不含当前进入时的存档名） */
+  private hasOtherSameName(): boolean {
+    const n: string = this.fileName.trim();
+    if (n.length === 0 || n === this.initialName) {
+      return false;
+    }
+    for (let i = 0; i < this.savedList.length; i++) {
+      if (this.savedList[i].name === n) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   build() {
     Row() {
       // ---- 左栏（weight 3）：文件名 + 已有数据列表 ----
@@ -63,6 +77,8 @@ export struct SaveDataPanel {
             .layoutWeight(1)
             .height($r('app.float.touch_min'))
             .fontSize(13)
+            // #179：与编辑器主题色一致（默认系统蓝光标换主题色）
+            .caretColor($r('app.color.editor_accent'))
             .accessibilityText('存档文件名')
             .backgroundColor($r('app.color.editor_input_bg'))
             .fontColor(Color.White)
@@ -78,6 +94,12 @@ export struct SaveDataPanel {
           Text(`已填入当前存档「${this.initialName}」；直接点「保存」将覆盖它`)
             .fontSize(10)
             .fontColor($r('app.color.editor_text_hint'))
+            .width('100%')
+        }
+        if (this.hasOtherSameName()) {
+          Text(`已存在同名存档「${this.fileName.trim()}」，点「保存」会先确认是否覆盖`)
+            .fontSize(10)
+            .fontColor($r('app.color.editor_text_danger'))
             .width('100%')
         }
 
@@ -153,6 +175,8 @@ export struct SaveDataPanel {
           .layoutWeight(1)
           .width('100%')
           .fontSize(12)
+          // #179：与编辑器主题色一致（默认系统蓝光标换主题色）
+          .caretColor($r('app.color.editor_accent'))
           .accessibilityText('存档描述')
           .backgroundColor($r('app.color.editor_input_bg'))
           .fontColor(Color.White)

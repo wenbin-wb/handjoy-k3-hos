@@ -84,6 +84,23 @@ function toDiagCheck(name: string, expected: string, actual: string, pass: boole
   return c;
 }
 
+/** #176：一个同步自检组（组间让出事件循环，避免 733 项自检把 loading 动画冻住） */
+class DiagRunStep {
+  title: string = '';
+  run: () => void = (): void => {};
+
+  constructor(title: string, run: () => void) {
+    this.title = title;
+    this.run = run;
+  }
+}
+
+/** #176：组间让出事件循环的宏任务延迟；0ms 即可让 UI 刷新 loading 动画并处理点击 */
+const SELF_TEST_YIELD_MS: number = 0;
+
+/** #176：loading 初始文案（开始/重跑时复位，随后逐组更新为「正在运行自检 n/8 组：…」） */
+const SELF_TEST_START_TEXT: string = '正在运行自检…';
+
 @Component
 export struct DiagnosePage {
   @State tier: number = ScreenTier.COMPACT;
@@ -104,6 +121,10 @@ export struct DiagnosePage {
   @State groups: Array<DiagGroup> = [];
   /** #34：自检延后到首帧之后执行，并显示 loading，避免进页面卡首帧 */
   @State selfTestLoading: boolean = true;
+  /** #176：loading 文案随自检分组推进（如「正在运行自检 3/8 组：…」），让用户看到进度 */
+  @State selfTestProgress: string = SELF_TEST_START_TEXT;
+  /** #176：自检运行代次；「重新运行」或离页会递增，旧一轮在 await 之后据此自弃，避免覆盖新一轮结果 */
+  private selfTestRunId: number = 0;
   private selfTestTimer: number = -1;
   /** 页面是否仍在前台：异步自检结束后据此丢弃过期结果（#73） */
   private isActive: boolean = false;
@@ -117,11 +138,13 @@ export struct DiagnosePage {
 
   aboutToAppear(): void {
     this.isActive = true;
+    this.selfTestRunId++;
     this.tier = BreakpointUtil.tier(this.getUIContext());
     this.logs = AppLog.snapshot().reverse();
     AppLog.subscribe(this.logCb);
     // #34：先让首帧渲染 LoadingRow，再在下一轮事件循环跑全量自检
     this.selfTestLoading = true;
+    this.selfTestProgress = SELF_TEST_START_TEXT;
     this.selfTestTimer = setTimeout(() => {
       this.selfTestTimer = -1;
       this.startSelfTest(false);
@@ -130,6 +153,7 @@ export struct DiagnosePage {
 
   aboutToDisappear(): void {
     this.isActive = false;
+    this.selfTestRunId++;
     AppLog.unsubscribe(this.logCb);
     if (this.selfTestTimer !== -1) {
       clearTimeout(this.selfTestTimer);
@@ -157,9 +181,12 @@ export struct DiagnosePage {
    * await runLibrarySelfTest 后 presetItems 才会包含内置预置资源项（45 项而非 34 项）。
    */
   private startSelfTest(showDoneToast: boolean): void {
+    this.selfTestRunId++;
+    const runId: number = this.selfTestRunId;
     this.selfTestLoading = true;
-    this.runAll().then((): void => {
-      if (!this.isActive) {
+    this.selfTestProgress = SELF_TEST_START_TEXT;
+    this.runAll(runId).then((): void => {
+      if (!this.isCurrentRun(runId)) {
         return;
       }
       this.selfTestLoading = false;
@@ -170,33 +197,97 @@ export struct DiagnosePage {
       }
     }).catch((e: Object): void => {
       AppLog.warn('biz', '自检运行失败', e);
-      if (this.isActive) {
+      if (this.isCurrentRun(runId)) {
         this.selfTestLoading = false;
       }
     });
   }
 
-  private async runAll(): Promise<void> {
+  /** #176：本轮自检是否仍应写状态（页面仍在前台，且没有被「重新运行自检」取代） */
+  private isCurrentRun(runId: number): boolean {
+    return this.isActive && runId === this.selfTestRunId;
+  }
+
+  /**
+   * #176：原实现一口气同步跑完 8 组共 733 项自检（约 0.95s），期间 UI 线程被占满，
+   * loading 动画冻住、点击无响应。现改为「一组 → 更新进度 → 让出事件循环（宏任务）→ 下一组」，
+   * 每组前后都检查 isActive 与本轮 runId；组顺序、结果与汇总逻辑保持不变。
+   */
+  /** 更新自检进度文案（封装 @State 赋值，循环体内调用避免 lint 的 state-in-loop 提示） */
+  private updateSelfTestProgress(text: string): void {
+    this.selfTestProgress = text;
+  }
+
+  private async runAll(runId: number): Promise<void> {
     const type: number = this.session.snapshot().capability.type;
-    this.report = HjSelfTest.run(type);
-    this.presetItems = runPresetSelfTest();
-    this.xyItems = runXiaoyaoSelfTest();
-    this.bridgeItems = runXyBridgeTest();
-    this.macroItems = runMacroSelfTest();
-    this.editItems = runEditSelfTest();
-    this.youyanItems = runYouyanSelfTest();
-    this.deviceHubItems = runDeviceHubSelfTest();
+    const steps: Array<DiagRunStep> = this.buildSyncSteps(type);
+    for (let i = 0; i < steps.length; i++) {
+      if (!this.isCurrentRun(runId)) {
+        return;
+      }
+      // 通过小方法写 @State，避免在循环体内直接访问状态变量（lint 性能提示）
+      this.updateSelfTestProgress(`正在运行自检 ${i + 1}/${steps.length} 组：${steps[i].title}`);
+      // 先让出再执行：既给 loading 首次显示，也让「重新运行自检」的 loading 先画出来。
+      await this.yieldToNextRound();
+      if (!this.isCurrentRun(runId)) {
+        return;
+      }
+      steps[i].run();
+    }
+    if (!this.isCurrentRun(runId)) {
+      return;
+    }
+    this.selfTestProgress = `已完成 ${steps.length}/${steps.length} 组自检，正在整理结果…`;
     this.rebuildGroups();
-    await this.runLibrarySelfTest();
+    await this.runLibrarySelfTest(runId);
+  }
+
+  /** #176：8 个同步自检组，严格保持原有执行顺序（与 rebuildGroups 的卡片顺序一致）。 */
+  private buildSyncSteps(type: number): Array<DiagRunStep> {
+    const steps: Array<DiagRunStep> = [];
+    steps.push(new DiagRunStep('协议自检', (): void => {
+      this.report = HjSelfTest.run(type);
+    }));
+    steps.push(new DiagRunStep('映射预置自检', (): void => {
+      this.presetItems = runPresetSelfTest();
+    }));
+    steps.push(new DiagRunStep('逍遥模式编码自检', (): void => {
+      this.xyItems = runXiaoyaoSelfTest();
+    }));
+    steps.push(new DiagRunStep('预置→设备编码自检', (): void => {
+      this.bridgeItems = runXyBridgeTest();
+    }));
+    steps.push(new DiagRunStep('宏编码自检', (): void => {
+      this.macroItems = runMacroSelfTest();
+    }));
+    steps.push(new DiagRunStep('映射编辑器自检', (): void => {
+      this.editItems = runEditSelfTest();
+    }));
+    steps.push(new DiagRunStep('幽眼 USB 协议自检', (): void => {
+      this.youyanItems = runYouyanSelfTest();
+    }));
+    steps.push(new DiagRunStep('统一设备能力矩阵自检', (): void => {
+      this.deviceHubItems = runDeviceHubSelfTest();
+    }));
+    return steps;
+  }
+
+  /** #176：setTimeout(0) 宏任务让出事件循环（仅 await Promise.resolve() 是微任务，刷不到 UI 帧）。 */
+  private yieldToNextRound(): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      setTimeout((): void => {
+        resolve();
+      }, SELF_TEST_YIELD_MS);
+    });
   }
 
   /** 异步补充「内置预置资源可读性」自检（isActive 守卫：离页后不写已销毁组件的状态） */
-  private async runLibrarySelfTest(): Promise<void> {
+  private async runLibrarySelfTest(runId: number): Promise<void> {
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const rm: resourceManager.ResourceManager = ctx.resourceManager;
       const items: Array<PresetTestItem> = await runPresetLibrarySelfTest(rm);
-      if (!this.isActive) {
+      if (!this.isCurrentRun(runId)) {
         return;
       }
       this.presetItems = this.presetItems.concat(items);
@@ -317,7 +408,7 @@ export struct DiagnosePage {
     }) {
       Column({ space: 8 }) {
         if (this.selfTestLoading) {
-          LoadingRow('正在运行自检…')
+          LoadingRow(this.selfTestProgress)
         }
         Text(`共 ${this.totalCount()} 项 · 通过 ${this.passedCount()} · 失败 ${this.failedCount()}`)
           .fontSize($r('app.float.font_section'))

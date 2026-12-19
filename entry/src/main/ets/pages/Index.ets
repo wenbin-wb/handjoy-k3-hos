@@ -11,7 +11,7 @@ import { YouyanSnapshot } from '../ble/YouyanSession';
 import { ActiveDeviceSnapshot, DeviceHub, DeviceListener, LinkKind } from '../common/DeviceHub';
 import { RouteName, AppConst, StoreKey } from '../common/AppConst';
 import { SettingsStore } from '../common/SettingsStore';
-import { PermissionUtil, PermState } from '../common/PermissionUtil';
+import { PermissionUtil, PermState, PermRequestResult } from '../common/PermissionUtil';
 import { BreakpointUtil, ScreenTier } from '../common/BreakpointUtil';
 import { SectionCard, StatusChip, InfoRow } from '../view/Widgets';
 import { IconBadge, ListRow, UiButton } from '../view/DesignComponents';
@@ -38,7 +38,6 @@ import { KeepAlive } from '../service/KeepAlive';
 function homeGuideKeyFor(kind: LinkKind): string {
   return kind === LinkKind.USB ? StoreKey.HOME_GUIDE_DISMISSED_USB : StoreKey.HOME_GUIDE_DISMISSED_BLE;
 }
-const FALLBACK_PLAN_NAME: string = '配置 1（常用 / 自动）';
 
 @Entry
 @Component
@@ -51,13 +50,18 @@ struct Index {
   @StorageProp('last_applied_preset') appliedSignal: string = '';
   /** #129⑤：设置页切换布局档位后递增的序号（AppStorage 非持久化键）→ 首页立即重算 tier */
   @StorageProp('layout_override_seq') @Watch('onLayoutOverrideSeq') layoutOverrideSeq: number = 0;
+  /**
+   * #171：设置页「重置本地设置」后递增的跨页信号（同 AppStorageKey.RESET_SEQ='reset_seq'）。
+   * 普通模式下 developerMode 仍为 false，onState 不会走 syncFromSettings，故单独监听重读隐私同意。
+   */
+  @StorageProp('reset_seq') @Watch('onResetSeq') resetSeq: number = 0;
   /** #129④：上次扫描时间（HH:mm）；扫描结果清空后空态仍能显示 */
   @State lastScanTime: string = '';
   @State snap: ConnSnapshot = new ConnSnapshot();
   @State scanItems: Array<HjScanItem> = [];
   @State privacyVisible: boolean = false;
   @State privacyAgreed: boolean = false;
-  /** 蓝牙权限：PermState.UNKNOWN/GRANTED/DENIED */
+  /** 蓝牙权限：PermState.UNKNOWN/GRANTED/DENIED/BLOCKED（已拒绝且系统不再弹窗） */
   @State permState: number = PermState.UNKNOWN;
   /** 最近一次连接/扫描错误（#25：蓝牙未开等给出持续引导而非一闪而过的 toast） */
   @State lastError: string = '';
@@ -65,6 +69,8 @@ struct Index {
   private errorDismissed: string = '';
   /** #116：上次同步的开发者模式；onState 只在它变化时才做偏好/权限同步 */
   private lastDevMode: boolean = false;
+  /** #177：系统授权框申请中 → 忽略连点，避免重复弹窗 */
+  private permRequesting: boolean = false;
   /** #86：蓝牙开关状态（关闭时才显示引导条） */
   @State btOn: boolean = true;
   /** #86：首次连接 3 步引导（可关闭，不挡主操作） */
@@ -95,7 +101,7 @@ struct Index {
 
   aboutToAppear(): void {
     this.tier = BreakpointUtil.tier(this.getUIContext());
-    // #94：当前生效方案已按设备维度存 SettingsStore；AppStorage 的 last_applied_preset 仅作写入信号。
+    // #94/#178：「上次由本应用写入」已按设备维度存 SettingsStore；AppStorage 的 last_applied_preset 仅作刷新信号。
     // 引导标记的持久化已在 EntryAbility.onCreate 完成（含旧 key 迁移），这里只读取。
     // #160：尚未连接设备（hubSnap.kind=NONE）时按 BLE key 兜底初始化；真正展示的引导内容
     // 在 syncGuide() 里按连接成功后的实际 kind 重新读取对应 key，兜底值不影响最终显示。
@@ -197,7 +203,12 @@ struct Index {
   /** 查询当前蓝牙权限状态 */
   private refreshPermission(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.permState = PermissionUtil.isGranted(ctx) ? PermState.GRANTED : PermState.DENIED;
+    if (PermissionUtil.isGranted(ctx)) {
+      this.permState = PermState.GRANTED;
+    } else if (this.permState !== PermState.BLOCKED) {
+      // #177：BLOCKED（已拒绝且系统不再弹窗）在本次进程内保持，用于展示「去系统设置」引导
+      this.permState = PermState.DENIED;
+    }
     this.refreshBluetoothState();
   }
 
@@ -210,15 +221,105 @@ struct Index {
     }
   }
 
-  /** 申请蓝牙权限（用户主动触发或首次扫描前） */
+  /**
+   * #177：按需申请蓝牙权限并解析 authResults / dialogShownResults：
+   * 区分本次拒绝（可再申请）与系统不再弹窗（只能去系统设置开启）。
+   */
   private async askPermission(): Promise<boolean> {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const ok: boolean = await PermissionUtil.request(ctx);
-    this.permState = ok ? PermState.GRANTED : PermState.DENIED;
-    if (!ok) {
-      showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', AppConst.TOAST_DEFAULT_MS);
+    const res: PermRequestResult = await PermissionUtil.request(ctx);
+    if (res.granted) {
+      this.permState = PermState.GRANTED;
+      return true;
     }
-    return ok;
+    if (res.invalid) {
+      this.permState = PermState.DENIED;
+      showToast(this.getUIContext(), '蓝牙权限申请无效：请到 系统设置 → 应用 → 权限 中检查后重试',
+        AppConst.TOAST_LONG_MS);
+      return false;
+    }
+    if (!res.dialogShown) {
+      // authResults=-1 且 dialogShownResults=false：用户此前拒绝且系统不再弹授权框
+      this.permState = PermState.BLOCKED;
+      this.showPermissionBlockedDialog();
+      return false;
+    }
+    this.permState = PermState.DENIED;
+    showToast(this.getUIContext(), '未授予蓝牙权限：请到 设置 → 应用 → 权限 中开启', AppConst.TOAST_DEFAULT_MS);
+    return false;
+  }
+
+  /**
+   * #177：系统不再弹蓝牙授权框 → 说明原因并给「去系统设置」入口
+   * （requestPermissionOnSetting）。取消放 primary 并默认聚焦（#169 同口径，Enter 不误触）。
+   */
+  private showPermissionBlockedDialog(): void {
+    try {
+      this.getUIContext().showAlertDialog({
+        title: '蓝牙权限已被拒绝',
+        message: '系统不再弹出蓝牙授权框。\n\n请到系统设置中开启「附近设备」权限后再扫描；' +
+          '也可以在 设置 → 应用 → 权限 中手动开启。',
+        primaryButton: {
+          value: '取消',
+          defaultFocus: true,
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
+          value: '去系统设置',
+          fontColor: $r('app.color.brand_text'),
+          action: (): void => {
+            this.openPermissionSettings();
+          }
+        }
+      });
+    } catch (e) {
+      AppLog.warn('perm', '蓝牙权限引导弹窗打开失败', e);
+      showToast(this.getUIContext(), '蓝牙权限已被拒绝且不再弹窗：请到 系统设置 → 应用 → 权限 中开启',
+        AppConst.TOAST_LONG_MS);
+    }
+  }
+
+  /**
+   * #177：按需申请蓝牙权限，await 授权成功后自动续跑刚才点击的扫描/连接。
+   * 权限已授予则直接续跑；申请中忽略连点，避免重复拉起系统授权框。
+   */
+  private requestBlePermissionThen(next: () => void): void {
+    if (this.permRequesting) {
+      return;
+    }
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (PermissionUtil.isGranted(ctx)) {
+      this.permState = PermState.GRANTED;
+      next();
+      return;
+    }
+    this.permRequesting = true;
+    this.askPermission().then((ok: boolean): void => {
+      this.permRequesting = false;
+      if (ok) {
+        next();
+      }
+    }).catch((e: Object): void => {
+      this.permRequesting = false;
+      AppLog.warn('perm', '蓝牙权限申请流程异常', e);
+    });
+  }
+
+  /** #177：已拒绝且系统不再弹授权框 → 用官方 requestPermissionOnSetting 引导去系统设置开启 */
+  private async openPermissionSettings(): Promise<void> {
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const ok: boolean = await PermissionUtil.requestOnSetting(ctx);
+    if (ok) {
+      this.permState = PermState.GRANTED;
+      showToast(this.getUIContext(), '蓝牙权限已开启，请重新点扫描', AppConst.TOAST_DEFAULT_MS);
+      return;
+    }
+    if (PermissionUtil.isGranted(ctx)) {
+      this.permState = PermState.GRANTED;
+      return;
+    }
+    showToast(this.getUIContext(), '蓝牙权限仍未开启：请到 系统设置 → 应用 → 权限 中开启', AppConst.TOAST_LONG_MS);
   }
 
   aboutToDisappear(): void {
@@ -270,6 +371,17 @@ struct Index {
     this.tier = BreakpointUtil.tier(this.getUIContext());
   }
 
+  /**
+   * #171：设置页「重置本地设置」完成后（AppStorage.reset_seq 递增）→ 重读隐私同意等状态。
+   * 普通模式下 developerMode 仍为 false，onState 不会走 syncFromSettings，此前重置后不弹隐私声明。
+   */
+  private onResetSeq(): void {
+    this.hubSnap = this.hub.snapshot();
+    this.snap = this.hubSnap.ble;
+    this.usbSnap = this.hubSnap.usb;
+    this.syncFromSettings();
+  }
+
   private static clockText(d: Date): string {
     const hh: string = d.getHours().toString().padStart(2, '0');
     const mm: string = d.getMinutes().toString().padStart(2, '0');
@@ -306,16 +418,8 @@ struct Index {
     if (this.snap.connecting) {
       return;
     }
-    if (this.permState !== PermState.GRANTED) {
-      this.askPermission();
-      return;
-    }
-    if (!this.btOn) {
-      showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
-        AppConst.TOAST_DEFAULT_MS);
-      return;
-    }
-    this.hub.scan();
+    // #177：按需申请权限，授权成功后自动续跑这次扫描
+    this.startBleScan();
   }
 
   private usbModelName(): string {
@@ -330,6 +434,29 @@ struct Index {
   private openDeviceSettings(): void {
     this.deviceSwitcherVisible = false;
     this.pathStack.pushPath({ name: RouteName.DEVICE });
+  }
+
+  /**
+   * #178：切换设备面板里的显式「设为当前设备」——只切换 active，不关闭面板、不跳页。
+   * hub.switchActive emitState → hubSnap 更新 → 面板 chip 与首页设备卡一起刷新。
+   */
+  private async setActiveDevice(kind: LinkKind): Promise<void> {
+    try {
+      await this.hub.switchActive(kind);
+      this.hubSnap = this.hub.snapshot();
+      this.snap = this.hubSnap.ble;
+      this.usbSnap = this.hubSnap.usb;
+      if (this.hubSnap.kind === kind) {
+        const name: string = kind === LinkKind.USB ? this.usbModelName() : compactDeviceName(this.hubSnap.name);
+        showToast(this.getUIContext(), `已将当前设备切换为 ${name}`, AppConst.TOAST_DEFAULT_MS);
+      } else {
+        showToast(this.getUIContext(), '暂时无法切换当前设备（可能正在写入设备），请稍后再试',
+          AppConst.TOAST_LONG_MS);
+      }
+    } catch (e) {
+      AppLog.warn('ui', '切换当前设备失败', e);
+      showToast(this.getUIContext(), '切换当前设备失败，请重试', AppConst.TOAST_DEFAULT_MS);
+    }
   }
 
   /**
@@ -438,8 +565,15 @@ struct Index {
     }
   }
 
-  /** 扫描结果点「连接」：当前已有设备时先提示会切换（USB 与蓝牙可并存，不强行断开）。 */
+  /** 扫描结果点「连接」：先按需确认蓝牙权限（#177），授权成功后自动续跑连接流程。 */
   private connectScanItem(item: HjScanItem): void {
+    this.requestBlePermissionThen((): void => {
+      this.confirmConnectScanItem(item);
+    });
+  }
+
+  /** 扫描结果点「连接」的实际流程：当前已有设备时先提示会切换（USB 与蓝牙可并存，不强行断开）。 */
+  private confirmConnectScanItem(item: HjScanItem): void {
     const doConnect = (): void => {
       SettingsStore.saveLastDevice(item.deviceId, item.name);
       this.deviceSwitcherVisible = false;
@@ -515,8 +649,8 @@ struct Index {
   }
 
   /**
-   * #94：当前生效方案，按当前设备维度读取（BLE deviceId / USB type_serial），K3 与 D4 不串显。
-   * USB 没有「配置 1/2」概念：无记录时显示「暂无记录」而不是 K3 的兜底文案。
+   * #94/#178：上次由本应用写入的方案，按当前设备维度读取（BLE deviceId / USB type_serial），K3 与 D4 不串显。
+   * 这是 App 写入记录、不是设备回读；无记录一律显示「未记录」，不再用「配置 1」兜底。
    */
   private currentPlanText(): string {
     // 读取 @StorageProp 建立刷新依赖（这个全局值是写入信号，本身可能来自另一台设备，不能直接展示）
@@ -527,10 +661,16 @@ struct Index {
         return name;
       }
     }
-    if (this.hubSnap.isUsb()) {
-      return '暂无记录（可在下方选择方案写入）';
+    return '未记录';
+  }
+
+  /** #178：上次由本应用写入的本地时间文本（无记录为空串） */
+  private currentPlanTimeText(): string {
+    const signal: string = this.appliedSignal;
+    if (signal.length >= 0) {
+      return this.hub.currentAppliedPlanTimeText();
     }
-    return FALLBACK_PLAN_NAME;
+    return '';
   }
 
   /**
@@ -645,10 +785,11 @@ struct Index {
             this.deviceSwitcherVisible = false;
           },
           onOpenBleInfo: (): void => {
-            if (this.hubSnap.kind !== LinkKind.BLE) {
-              this.hub.switchActive(LinkKind.BLE);
-            }
+            // #178：纯导航，不再隐式 switchActive
             this.openDeviceSettings();
+          },
+          onSetActiveBle: (): void => {
+            this.setActiveDevice(LinkKind.BLE);
           },
           scanItems: this.scanItems,
           bleScanHit: this.snap.scanHit,
@@ -660,9 +801,7 @@ struct Index {
           },
           onOpenUsb: (): void => {
             if (this.hubSnap.usbConnected) {
-              if (this.hubSnap.kind !== LinkKind.USB) {
-                this.hub.switchActive(LinkKind.USB);
-              }
+              // #178：纯导航，不再隐式 switchActive
               this.openDeviceSettings();
             } else if (this.hubSnap.usbDetected) {
               this.deviceSwitcherVisible = false;
@@ -671,6 +810,9 @@ struct Index {
               this.hub.refreshUsbAccessory();
               showToast(this.getUIContext(), '未检测到 USB 幽眼，请插好数据线后重试', AppConst.TOAST_DEFAULT_MS);
             }
+          },
+          onSetActiveUsb: (): void => {
+            this.setActiveDevice(LinkKind.USB);
           }
         })
       }
@@ -755,6 +897,9 @@ struct Index {
     if (!this.btOn && !this.usbHasDevice()) {
       return '蓝牙已关闭，请先在系统设置里打开蓝牙';
     }
+    if (this.permState === PermState.BLOCKED && !this.usbHasDevice()) {
+      return '蓝牙权限已被拒绝且不再弹窗，请点上方「去系统设置」开启';
+    }
     if (this.permState !== PermState.GRANTED && !this.usbHasDevice()) {
       return '需要蓝牙权限后才能扫描附近的设备';
     }
@@ -772,18 +917,24 @@ struct Index {
       this.hub.stopScan();
       return;
     }
-    if (!this.blePrecheckOk()) {
-      return;
-    }
-    this.hub.scan();
+    this.startBleScan();
   }
 
-  /** #94：蓝牙连接/扫描前的统一预检（权限 + 蓝牙开关）——「重连上次设备」同样要走这里。 */
-  private blePrecheckOk(): boolean {
-    if (this.permState !== PermState.GRANTED) {
-      this.askPermission();
-      return false;
-    }
+  /**
+   * #177：蓝牙扫描统一入口——按需申请权限，await 授权成功后自动续跑刚才点的扫描。
+   * 蓝牙开关预检放在授权回调里做，避免还没授权就先弹「蓝牙已关闭」。
+   */
+  private startBleScan(): void {
+    this.requestBlePermissionThen((): void => {
+      if (!this.btReadyForBle()) {
+        return;
+      }
+      this.hub.scan();
+    });
+  }
+
+  /** #94/#177：蓝牙开关预检（权限申请由 requestBlePermissionThen 负责）；返回 false 时已给出提示。 */
+  private btReadyForBle(): boolean {
     if (!this.btOn) {
       this.refreshBluetoothState();
       if (!this.btOn) {
@@ -794,7 +945,7 @@ struct Index {
     return true;
   }
 
-  /** #94：重连上次设备不能绕过权限与蓝牙开关前置检查（旧实现直接 connectBle 撞底层失败）。 */
+  /** #94/#177：重连上次设备不能绕过权限与蓝牙开关前置检查；授权成功后自动继续连接。 */
   private reconnectLastDevice(): void {
     if (this.snap.connecting || this.snap.scanning) {
       return;
@@ -802,10 +953,14 @@ struct Index {
     if (this.snap.lastDeviceId.length === 0) {
       return;
     }
-    if (!this.blePrecheckOk()) {
-      return;
-    }
-    this.hub.connectBle(this.snap.lastDeviceId, this.snap.lastDeviceName);
+    const deviceId: string = this.snap.lastDeviceId;
+    const deviceName: string = this.snap.lastDeviceName;
+    this.requestBlePermissionThen((): void => {
+      if (!this.btReadyForBle()) {
+        return;
+      }
+      this.hub.connectBle(deviceId, deviceName);
+    });
   }
 
   /** 轻量内联提示条：错误与提醒共用，避免裸文字漂在页面底部。 */
@@ -913,13 +1068,15 @@ struct Index {
               .fontSize($r('app.float.font_body'))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
-            Text('授权后才能搜索附近的键盘')
+            Text(this.permState === PermState.BLOCKED
+              ? '已拒绝且系统不再弹窗，请到系统设置中开启'
+              : '授权后才能搜索附近的键盘')
               .fontSize($r('app.float.font_caption'))
               .fontColor($r('app.color.text_secondary'))
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
-          Text('授权')
+          Text(this.permState === PermState.BLOCKED ? '去系统设置' : '授权')
             .fontSize($r('app.float.font_body'))
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.brand_text'))
@@ -929,10 +1086,14 @@ struct Index {
             .tabIndex(0)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
             .onClick(() => {
-              this.askPermission();
+              if (this.permState === PermState.BLOCKED) {
+                this.openPermissionSettings();
+              } else {
+                this.askPermission();
+              }
             })
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .accessibilityText('申请蓝牙权限')
+            .accessibilityText(this.permState === PermState.BLOCKED ? '去系统设置开启蓝牙权限' : '申请蓝牙权限')
         }
         .width('100%')
         .padding({ left: 14, right: 6, top: 10, bottom: 10 })
@@ -959,7 +1120,7 @@ struct Index {
           label: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '改连蓝牙设备'),
           kind: 1,
           showIcon: true,
-          icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.wifi'),
+          icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.bluetooth'),
           onTap: (): void => {
             this.toggleBleScan();
           }
@@ -969,7 +1130,7 @@ struct Index {
           label: this.snap.connecting ? '取消连接' : (this.snap.scanning ? '停止扫描' : '扫描附近的设备'),
           kind: 0,
           showIcon: true,
-          icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.wifi'),
+          icon: this.snap.connecting || this.snap.scanning ? $r('sys.symbol.xmark') : $r('sys.symbol.bluetooth'),
           onTap: (): void => {
             this.toggleBleScan();
           }
@@ -1125,7 +1286,7 @@ struct Index {
       .alignItems(VerticalAlign.Center)
 
       Column({ space: 4 }) {
-        Text('当前生效方案')
+        Text('上次由本应用写入')
           .fontSize($r('app.float.font_caption'))
           .fontColor($r('app.color.text_tertiary'))
         Text(this.currentPlanText())
@@ -1135,6 +1296,19 @@ struct Index {
           .width('100%')
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.currentPlanText() !== '未记录') {
+          Text(this.currentPlanTimeText().length > 0
+            ? `写入时间 ${this.currentPlanTimeText()}`
+            : '写入时间未记录')
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+        }
+        Text('仅记录本应用最近一次写入，不是设备回读；在键盘上切档不会同步这里。')
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .lineHeight(16)
       }
       .alignItems(HorizontalAlign.Start)
       .width('100%')
@@ -1454,17 +1628,10 @@ struct Index {
               label: '重新搜索',
               kind: 1,
               showIcon: true,
-              icon: $r('sys.symbol.wifi'),
+              icon: $r('sys.symbol.bluetooth'),
               onTap: (): void => {
-                if (!this.btOn) {
-                  this.refreshBluetoothState();
-                  if (!this.btOn) {
-                    showToast(this.getUIContext(), '蓝牙已关闭：请到 系统设置 → 蓝牙 打开后重试',
-                      AppConst.TOAST_DEFAULT_MS);
-                    return;
-                  }
-                }
-                this.hub.scan();
+                // #177：重新搜索同样走按需授权 + 蓝牙开关预检；授权成功后自动续跑扫描
+                this.startBleScan();
               }
             })
           }
@@ -1538,7 +1705,9 @@ struct Index {
               // #94：重置清空隐私同意后曾停止保活；重新同意隐私再恢复（按偏好开关）。
               KeepAlive.setEnabled(SettingsStore.getKeepAlive());
               KeepAlive.start();
-              this.askPermission();
+              // #177：同意隐私本身不立即申请蓝牙权限；扫描/连接时再按需申请。
+              // 这里只刷新权限状态（不弹窗），已有权限时权限提示卡会随之消失。
+              this.refreshPermission();
             })
         }
         .width('100%')

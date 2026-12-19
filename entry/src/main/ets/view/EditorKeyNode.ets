@@ -102,14 +102,18 @@ export struct EditorKeyNode {
         .objectFit(ImageFit.Contain)
         .draggable(false)
       Text(editorKeyName(this.state.keyRaw))
-        .fontSize(10)
+        // #183：10fp 白字叠在 50% 黑底图（alpha 128）上最差约 3.95:1；抬到 11fp 并加深色文字阴影提升可读性
+        .fontSize(11)
         .fontColor(Color.White)
         .fontWeight(FontWeight.Bold)
+        .textShadow({ radius: 3, color: $r('app.color.editor_toolbar_bg'), offsetX: 0, offsetY: 1 })
         .maxLines(1)
         .textAlign(TextAlign.Center)
     }
     .width(EDITOR_KEY_SIZE_VP)
     .height(EDITOR_KEY_SIZE_VP)
+    // #183：视觉尺寸保持 40vp（与安卓 dp 尺寸/画布中心坐标一致），仅把可点热区向四周各扩 2vp 到 44vp 触控基线
+    .responseRegion({ x: -2, y: -2, width: 44, height: 44 })
     // 按下反馈（DragViewItem.b(boolean)：物理按下 alpha 0.5，编辑时实时可见）
     .opacity(this.state.pressed ? 0.5 : (this.state.capturing ? 0.7 : 1))
     .scale({ x: this.state.selected ? 1.15 : 1, y: this.state.selected ? 1.15 : 1 })

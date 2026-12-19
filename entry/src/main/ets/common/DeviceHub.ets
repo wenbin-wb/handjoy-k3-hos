@@ -1595,7 +1595,13 @@ export class DeviceHub {
     return SettingsStore.getDeviceMirrorName(this.mirrorKeyFor(snap));
   }
 
-  /** #94：当前生效方案的设备维度 key（BLE 用 deviceId，USB 用 type_serial；避免 K3/D4 串显） */
+  /**
+   * #178：写入时间戳的后缀。复用 SettingsStore 已有的按设备 key 的 get/set 接口存本地时间文本
+   * （SettingsStore 不在本次写作用域内，故不改它新增专用 API）。
+   */
+  private static readonly APPLIED_AT_SUFFIX: string = '__applied_at';
+
+  /** #94：上次写入记录的设备维度 key（BLE 用 deviceId，USB 用 type_serial；避免 K3/D4 串显） */
   private appliedPlanKeyFor(snap: ActiveDeviceSnapshot): string {
     if (snap.kind === LinkKind.BLE) {
       const id: string = snap.ble.deviceId.length > 0 ? snap.ble.deviceId : snap.name;
@@ -1608,8 +1614,9 @@ export class DeviceHub {
   }
 
   /**
-   * #94：当前设备的「当前生效方案」名称。按设备维度存储（K3 写 A / D4 写 B 互不影响）；
-   * 空串 = 该设备从未记录过 → 首页按连接方式给兜底文案（USB 不能套用 K3 的「配置 1」）。
+   * #94/#178：该设备「上次由本应用写入」的方案名称（按设备维度存储，K3 写 A / D4 写 B 互不影响）。
+   * 这是本 App 的写入记录、不是设备回读：在键盘上用 Win+Alt 切档或别的设备写入都不会更新它。
+   * 空串 = 该设备从未由本应用写入过 → 首页显示「未记录」，不再伪造「配置 1」。
    */
   currentAppliedPlanName(): string {
     const snap: ActiveDeviceSnapshot = this.current;
@@ -1620,7 +1627,22 @@ export class DeviceHub {
   }
 
   /**
-   * 写入成功后记录当前设备的「当前生效方案」。
+   * #178：该设备上次由本应用写入的本地时间文本（YYYY-MM-DD HH:mm；无记录为空串）。
+   */
+  currentAppliedPlanTimeText(): string {
+    const snap: ActiveDeviceSnapshot = this.current;
+    if (!snap.connected) {
+      return '';
+    }
+    const key: string = this.appliedPlanKeyFor(snap);
+    if (key.length === 0) {
+      return '';
+    }
+    return SettingsStore.getLastAppliedPresetNameFor(key + DeviceHub.APPLIED_AT_SUFFIX);
+  }
+
+  /**
+   * 写入成功后记录该设备「上次由本应用写入」的方案名与本地时间（#178）。
    * AppStorage 的全局键仅为首页提供「刚发生过写入」的刷新信号；展示值始终按设备 key 从 store 读。
    */
   rememberAppliedPlan(label: string): void {
@@ -1628,10 +1650,14 @@ export class DeviceHub {
       const key: string = this.appliedPlanKeyFor(this.current);
       if (key.length > 0) {
         SettingsStore.setLastAppliedPresetNameFor(key, label);
+        const d: Date = new Date();
+        const stamp: string = `${d.getFullYear()}-${DeviceHub.pad2(d.getMonth() + 1)}-${DeviceHub.pad2(d.getDate())} ` +
+          `${DeviceHub.pad2(d.getHours())}:${DeviceHub.pad2(d.getMinutes())}`;
+        SettingsStore.setLastAppliedPresetNameFor(key + DeviceHub.APPLIED_AT_SUFFIX, stamp);
       }
       AppStorage.setOrCreate<string>('last_applied_preset', label);
     } catch (e) {
-      AppLog.warn('ui', '记录当前生效方案失败', e);
+      AppLog.warn('ui', '记录上次由本应用写入的方案失败', e);
     }
   }
 

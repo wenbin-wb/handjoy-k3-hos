@@ -196,7 +196,7 @@ export struct EditorToolbar {
         }
       ])
 
-      // #147：轻量撤销/重做——只记录「拖动结束」与「增删控件」两类操作，不做到像素级每次拖动都入栈。
+      // #147/#181：撤销/重做——拖动/增删/改类型/方向键/滑杆等修改 mapping 的操作按一次操作入栈，不做逐帧入栈。
       // #154b：空栈时真正禁用（.enabled），不再只变灰仍可点；#164：补 focusable/tabIndex 支持 Tab/无障碍遍历。
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.arrow_counterclockwise'))
@@ -210,7 +210,7 @@ export struct EditorToolbar {
       .enabled(this.canUndo)
       .focusable(true)
       .tabIndex(0)
-      .accessibilityText('撤销上一步拖动或增删操作')
+      .accessibilityText('撤销上一步编辑（拖动 / 属性修改 / 增删控件）')
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => {
         this.callbacks.onUndo();
@@ -268,7 +268,8 @@ export struct EditorToolbar {
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
       .accessibilityText('保存 / 更多：写入键盘、切换数据、按键宏、恢复默认、保存到本地、使用帮助')
       .accessibilityRole(AccessibilityRoleType.BUTTON)
-      .bindMenu(this.menuItems())
+      // #185：用 MenuItemGroup 分组（写入设备 / 数据与恢复 / 截图与显示 / 帮助与调试），不再 13 项平铺
+      .bindMenu(this.saveMenuBuilder)
 
       // 导入了对齐截图后：眼睛图标显隐 + 透明度滑杆。不导入截图时整段不出现。
       if (this.showBg) {
@@ -324,56 +325,92 @@ export struct EditorToolbar {
     })
   }
 
-  /** 「保存 / 更多」菜单项：BLE 有 A/M 两套配置；USB 只有一份映射（无回读）。 */
-  private menuItems(): Array<MenuElement> {
-    const items: Array<MenuElement> = [];
-    if (this.currentSavedName.length > 0) {
-      items.push({
-        value: `保存当前存档（覆盖「${this.currentSavedName}」）`,
-        action: (): void => { this.callbacks.onSaveCurrentArchive(); }
-      });
+  /**
+   * #185：「保存 / 更多」自定义分组菜单（MenuItemGroup）。
+   * 原先是 bindMenu(Array<MenuElement>) 单层平铺 11–13 项，「技术信息 / 演示按键」夹在中间；
+   * 现在按「写入设备 → 数据与恢复 → 截图与显示 → 帮助与调试」分组，所有入口都保留。
+   */
+  @Builder
+  saveMenuBuilder(): void {
+    Menu() {
+      MenuItemGroup({ header: '写入设备' }) {
+        if (this.currentSavedName.length > 0) {
+          MenuItem({ content: `保存当前存档（覆盖「${this.currentSavedName}」）` })
+            .onClick(() => {
+              this.callbacks.onSaveCurrentArchive();
+            })
+        }
+        if (this.usbMode) {
+          MenuItem({ content: '发送到 USB 幽眼（无回读，写后自动存本地副本）' })
+            .onClick(() => {
+              this.callbacks.onSaveExternal(1);
+            })
+        } else {
+          MenuItem({ content: '保存到键盘 · 配置 1（常用 / 自动）｜Win+Alt+1' })
+            .onClick(() => {
+              this.callbacks.onSaveExternal(1);
+            })
+          MenuItem({ content: '保存到键盘 · 配置 2（备用 / 手动）｜Win+Alt+2' })
+            .onClick(() => {
+              this.callbacks.onSaveExternal(2);
+            })
+        }
+        MenuItem({ content: '保存到本地' })
+          .onClick(() => {
+            this.callbacks.onSaveLocal();
+          })
+      }
+      MenuItemGroup({ header: '数据与恢复' }) {
+        MenuItem({ content: this.usbMode ? '切换数据（本地存档）' : '切换数据（配置 1 / 2 / 本地存档）' })
+          .onClick(() => {
+            this.callbacks.onSwitchData();
+          })
+        MenuItem({ content: '按键宏（宏库与绑定）' })
+          .onClick(() => {
+            this.callbacks.onMacro();
+          })
+        MenuItem({ content: '恢复默认' })
+          .onClick(() => {
+            this.callbacks.onRestoreDefault();
+          })
+        MenuItem({ content: '恢复自动存档' })
+          .onClick(() => {
+            this.callbacks.onRestoreAuto();
+          })
+        MenuItem({ content: '设置游戏编号显示名（不改变「我的配置」归属）' })
+          .onClick(() => {
+            this.callbacks.onGameName();
+          })
+      }
+      MenuItemGroup({ header: '截图与显示' }) {
+        MenuItem({ content: '导入游戏截图' })
+          .onClick(() => {
+            this.callbacks.onImportBg();
+          })
+        // #122D：清除当前游戏的对齐截图——没有截图时也显示，点击会提示「没有可清除的截图」
+        MenuItem({ content: '清除对齐截图' })
+          .onClick(() => {
+            this.callbacks.onClearBg();
+          })
+      }
+      MenuItemGroup({ header: '帮助与调试' }) {
+        // #180：USB 模式也保留帮助入口（EditorHelpOverlay 会按 usbMode 调整章节顺序并过滤 K3 专属内容）
+        MenuItem({ content: this.usbMode ? '使用帮助（USB 幽眼 / 排查）' : '使用帮助（快捷键 / 物理开关 / 排查）' })
+          .onClick(() => {
+            this.callbacks.onHelp();
+          })
+        // #185：技术信息 / 演示按键是调试项 → 下沉到专业模式（入口仍在，普通玩家不被它们干扰）
+        if (this.developerMode) {
+          MenuItem({ content: '技术信息（包名 / 分辨率，排查用）' })
+            .onClick(() => {
+              this.callbacks.onShowPkgInfo();
+            })
+          MenuItem({ content: '演示按键（无键盘时验证）' })
+            .onClick(() => {
+              this.callbacks.onDemo();
+            })
+        }
+      }
     }
-    items.push({
-      value: this.usbMode ? '切换数据（本地存档）' : '切换数据（配置 1 / 2 / 本地存档）',
-      action: (): void => { this.callbacks.onSwitchData(); }
-    });
-    items.push({
-      value: '按键宏（宏库与绑定）',
-      action: (): void => { this.callbacks.onMacro(); }
-    });
-    items.push({
-      value: this.usbMode
-        ? '发送到 USB 幽眼（无回读，写后自动存本地副本）'
-        : '保存到键盘 · 配置 1（常用 / 自动）｜Win+Alt+1',
-      action: (): void => { this.callbacks.onSaveExternal(1); }
-    });
-    if (!this.usbMode) {
-      items.push({
-        value: '保存到键盘 · 配置 2（备用 / 手动）｜Win+Alt+2',
-        action: (): void => { this.callbacks.onSaveExternal(2); }
-      });
-    }
-    items.push({ value: '恢复默认', action: (): void => { this.callbacks.onRestoreDefault(); } });
-    items.push({ value: '保存到本地', action: (): void => { this.callbacks.onSaveLocal(); } });
-    items.push({ value: '恢复自动存档', action: (): void => { this.callbacks.onRestoreAuto(); } });
-    items.push({
-      value: '设置游戏编号显示名（不改变「我的配置」归属）',
-      action: (): void => { this.callbacks.onGameName(); }
-    });
-    // #122D：清除当前游戏的对齐截图——没有截图时也显示，点击会提示「没有可清除的截图」
-    items.push({
-      value: '清除对齐截图',
-      action: (): void => { this.callbacks.onClearBg(); }
-    });
-    items.push({
-      value: '技术信息（包名 / 分辨率，排查用）',
-      action: (): void => { this.callbacks.onShowPkgInfo(); }
-    });
-    items.push({ value: '演示按键（无键盘时验证）', action: (): void => { this.callbacks.onDemo(); } });
-    // K3 专属帮助内容（物理开关 / 配置 2 / Win+Alt 快捷键）在 USB 模式下不适用 → 不展示入口。
-    if (!this.usbMode) {
-      items.push({ value: '使用帮助（快捷键 / 物理开关 / 排查）', action: (): void => { this.callbacks.onHelp(); } });
-    }
-    return items;
   }
 }

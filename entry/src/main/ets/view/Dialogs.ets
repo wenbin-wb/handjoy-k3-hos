@@ -39,6 +39,9 @@ export struct RecoilEditDialog {
         style: SliderStyle.OutSet
       })
         .width('100%')
+        .selectedColor($r('app.color.brand'))
+        .trackColor($r('app.color.divider'))
+        .blockColor($r('app.color.brand'))
         .onChange((v: number) => {
           this.value = Math.round(v);
         })
@@ -101,6 +104,7 @@ export struct GameNameDialog {
         .fontSize($r('app.float.font_body'))
         .backgroundColor($r('app.color.bg_card_alt'))
         .borderRadius($r('app.float.radius_button'))
+        .accessibilityText('游戏显示名称')
         .onChange((v: string) => {
           this.name = v;
           this.errorText = '';
@@ -197,6 +201,7 @@ export struct RenameMappingDialog {
         .fontSize($r('app.float.font_body'))
         .backgroundColor($r('app.color.bg_card_alt'))
         .borderRadius($r('app.float.radius_button'))
+        .accessibilityText('配置名称')
         .onChange((v: string) => {
           this.name = v;
           this.errorText = '';
@@ -291,6 +296,7 @@ export struct SaveGuideDialog {
         .borderRadius($r('app.float.radius_card_sm'))
       Row({ space: 8 }) {
         Toggle({ type: ToggleType.Checkbox, isOn: this.noMore })
+          .selectedColor($r('app.color.brand'))
           .accessibilityText('不再提醒：保存成功后不再弹出此引导')
           .onChange((on: boolean) => {
             this.noMore = on;
