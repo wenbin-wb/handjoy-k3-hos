@@ -237,6 +237,8 @@ export struct SettingsPage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.autoReconnect })
+            .selectedColor($r('app.color.brand'))
+            .switchPointColor($r('app.color.text_on_brand'))
             .onChange((on: boolean) => {
               this.autoReconnect = on;
               SettingsStore.setAutoReconnect(on);
@@ -261,6 +263,8 @@ export struct SettingsPage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.keepAlive })
+            .selectedColor($r('app.color.brand'))
+            .switchPointColor($r('app.color.text_on_brand'))
             .onChange((on: boolean) => {
               this.keepAlive = on;
               SettingsStore.setKeepAlive(on);
@@ -519,6 +523,8 @@ export struct SettingsPage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.developerMode })
+            .selectedColor($r('app.color.brand'))
+            .switchPointColor($r('app.color.text_on_brand'))
             .onChange((on: boolean) => {
               this.developerMode = on;
               DeviceHub.get().setDeveloperMode(on);
@@ -658,17 +664,20 @@ export struct SettingsPage {
           '• 在线目录缓存（含同步元数据）\n' +
           '• 诊断日志（内存与已导出文件）\n' +
           '重置后将立即重新展示隐私声明要求同意。是否继续？',
+        // #169：AlertDialog 获焦时 Enter 默认触发 primaryButton。把「取消」放 primary 并设默认焦点，
+        // 危险动作放 secondary 且着 danger 色，避免外接键盘按 Enter 直接重置。
         primaryButton: {
+          value: '取消',
+          defaultFocus: true,
+          action: (): void => {
+            // 取消不删除任何内容
+          }
+        },
+        secondaryButton: {
           value: '重置',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.doReset();
-          }
-        },
-        secondaryButton: {
-          value: '取消',
-          action: (): void => {
-            // 取消不删除任何内容
           }
         }
       });
@@ -681,7 +690,7 @@ export struct SettingsPage {
     // #28：本地设置全部清空（隐私/游戏名/备份/上次设备/外观/型号…），并同步运行时状态；
     // #57：本地映射存档/自动存档也删除 —— 确认弹窗已写明会删除的存档数量（不可恢复）。
     SettingsStore.clearAll();
-    // #86：清掉首页「当前生效方案」的进程内缓存，重置后不再显示旧方案
+    // #86/#178：清掉首页「上次由本应用写入」的进程内刷新信号，重置后不再显示旧写入记录
     AppStorage.setOrCreate<string>(LAST_APPLIED_PRESET_KEY, '');
     // ux 中-8：重置本地设置也要清引导标记；两键已绑定 PersistentStorage，setOrCreate 会同步清持久值。
     AppStorage.setOrCreate<boolean>(HOME_GUIDE_KEY, false);
@@ -736,6 +745,10 @@ export struct SettingsPage {
     AppLog.clear();
     AppLog.info('ui', `重置本地设置完成：存档 ${removedCount} 份、对齐截图 ${bgRemoved} 张、` +
       `诊断日志 ${logsRemoved} 份、在线目录缓存${cacheCleared ? '已清空' : '清空未完全成功'}`);
+    // #171：普通模式下 developerMode 由 false→false，Index 的 onState 不会走 syncFromSettings →
+    // 递增跨页重置信号，让 Index 立即重读 privacy_agreed 并重新弹出隐私声明。
+    const prevResetSeq: number = AppStorage.get<number>(AppStorageKey.RESET_SEQ) ?? 0;
+    AppStorage.setOrCreate<number>(AppStorageKey.RESET_SEQ, prevResetSeq + 1);
     const cacheText: string = cacheCleared ? '在线目录缓存与诊断日志已清' : '在线目录缓存清空未完全成功，请稍后重试';
     showToast(this.getUIContext(),
       `已重置：删除 ${removedCount} 份存档、${bgRemoved} 张对齐截图，${cacheText}；请重新同意隐私声明`,

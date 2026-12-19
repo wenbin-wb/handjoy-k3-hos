@@ -16,6 +16,8 @@
  */
 
 export class EditorHelpOverlayParams {
+  /** #180：USB 幽眼模式 → 章节重排为「USB 连接/发送 → 游戏内用法 → 排查」，过滤 K3 专属章节 */
+  usbMode: boolean = false;
   /** 页面算好的四边安全内缩（vp，已含最小 12vp）；#147 迁移后主要用 insetBottom（底部导航条） */
   insetLeft: number = 0;
   insetTop: number = 0;
@@ -29,7 +31,7 @@ export class EditorHelpOverlayParams {
 export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
   Column({ space: 8 }) {
     Row() {
-      Text('使用帮助 · K3 快捷键速查')
+      Text(p.usbMode ? '使用帮助 · USB 幽眼速查' : '使用帮助 · K3 快捷键速查')
         .fontSize(17)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.editor_text_primary'))
@@ -51,57 +53,97 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
 
     Scroll() {
       Column({ space: 6 }) {
-        Text('① 物理开关')
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.editor_text_strong'))
-          .width('100%')
-        Text('请把 K3 侧边开关拨到「安卓端」（不要拨到苹果端）。')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_primary'))
-          .width('100%')
+        if (p.usbMode) {
+          Text('① USB 幽眼：连接与发送')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('用数据线直连手机，首次会弹系统 USB 授权（请允许）。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+          Text('点「保存 / 更多 → 发送到 USB 幽眼」发送当前键位。USB 无回读（无 ACK），发送成功只代表已发送，' +
+            '请到游戏里验证。发送成功会自动在手机里保存一份本地副本，回首页点「微调当前键位」可接着改。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
 
-        Text('② 保存后怎么玩 · USB 幽眼')
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.editor_text_strong'))
-          .width('100%')
-        Text('点「保存 / 更多 → 保存到键盘」把配置写入 K3 后，直接切到桌面打开游戏即可开玩。' +
-          '不需要悬浮窗，也不需要让这个 App 保持在前台。')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_primary'))
-          .width('100%')
-        Text('USB 幽眼（D4 / K5 / K6）：用数据线直连，首次会弹系统 USB 授权（请允许）；' +
-          'USB 无回读（无 ACK），发送成功只代表已发送，请到游戏里验证。写入成功会自动保存本地副本，' +
-          '回首页点「微调当前键位」可接着改。')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_primary'))
-          .width('100%')
+          Text('② 游戏内怎么用')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('键位发送成功后，直接切到游戏即可开玩，不需要悬浮窗，也不需要让这个 App 保持在前台。' +
+            'USB 幽眼只有一份映射，没有配置 1 / 配置 2 两套可切换。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
 
-        Text('③ 游戏内快捷键')
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.editor_text_strong'))
-          .width('100%')
-        Text('· Win + Alt + 1 / 2：切换「配置 1（常用 / 自动）」和「配置 2（备用 / 手动）」两套键位。\n' +
-          '· Win / Ctrl + 1 / 2 / 3 / 4：切换 4 档压枪力度（力度可在设备页调节；辅助射击按键配置暂未开放）。\n' +
-          '· 开关键 / 终止键：按你在键位配置里设置的键生效（没设置就不生效）。')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_primary'))
-          .width('100%')
+          Text('③ 按键没反应？按顺序排查')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('1. 确认数据线连接牢靠，且系统 USB 授权已允许；\n' +
+            '2. 到「按键测试」页按一下，确认硬件有反应；\n' +
+            '3. 回到编辑器，重新点「保存 / 更多 → 发送到 USB 幽眼」发送一遍。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+        } else {
+          Text('① 物理开关')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('请把 K3 侧边开关拨到「安卓端」（不要拨到苹果端）。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
 
-        Text('④ 按键没反应？按顺序排查')
-          .fontSize(13)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.editor_text_strong'))
-          .width('100%')
-        Text('1. 检查 K3 物理开关是否拨在安卓端；\n' +
-          '2. 到「按键测试」页按一下，确认键盘硬件有反应；\n' +
-          '3. 回到编辑器用「保存 / 更多 → 恢复默认 / 恢复自动存档」恢复，' +
-          '或重新点「保存 / 更多 → 保存到键盘」写一遍。')
-          .fontSize(12)
-          .fontColor($r('app.color.editor_text_primary'))
-          .width('100%')
+          Text('② 保存后怎么玩 · USB 幽眼')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('点「保存 / 更多 → 保存到键盘」把配置写入 K3 后，直接切到桌面打开游戏即可开玩。' +
+            '不需要悬浮窗，也不需要让这个 App 保持在前台。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+          Text('USB 幽眼（D4 / K5 / K6）：用数据线直连，首次会弹系统 USB 授权（请允许）；' +
+            'USB 无回读（无 ACK），发送成功只代表已发送，请到游戏里验证。写入成功会自动保存本地副本，' +
+            '回首页点「微调当前键位」可接着改。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+
+          Text('③ 游戏内快捷键')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('· Win + Alt + 1 / 2：切换「配置 1（常用 / 自动）」和「配置 2（备用 / 手动）」两套键位。\n' +
+            '· Win / Ctrl + 1 / 2 / 3 / 4：切换 4 档压枪力度（力度可在设备页调节；辅助射击按键配置暂未开放）。\n' +
+            '· 开关键 / 终止键：按你在键位配置里设置的键生效（没设置就不生效）。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+
+          Text('④ 按键没反应？按顺序排查')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.editor_text_strong'))
+            .width('100%')
+          Text('1. 检查 K3 物理开关是否拨在安卓端；\n' +
+            '2. 到「按键测试」页按一下，确认键盘硬件有反应；\n' +
+            '3. 回到编辑器用「保存 / 更多 → 恢复默认 / 恢复自动存档」恢复，' +
+            '或重新点「保存 / 更多 → 保存到键盘」写一遍。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+        }
 
         Text('编辑器小贴士')
           .fontSize(13)
@@ -115,11 +157,13 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
           .fontColor($r('app.color.editor_text_primary'))
           .width('100%')
 
-        Text('排障名词：配置 1 就是原来的 A 空间（自动存档），配置 2 就是 M 空间（手动存档）。' +
-          '两套共用同一个键盘写入通道，写入时只选配置，不会改到另一套。')
-          .fontSize(11)
-          .fontColor($r('app.color.editor_text_tertiary'))
-          .width('100%')
+        if (!p.usbMode) {
+          Text('排障名词：配置 1 就是原来的 A 空间（自动存档），配置 2 就是 M 空间（手动存档）。' +
+            '两套共用同一个键盘写入通道，写入时只选配置，不会改到另一套。')
+            .fontSize(11)
+            .fontColor($r('app.color.editor_text_tertiary'))
+            .width('100%')
+        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

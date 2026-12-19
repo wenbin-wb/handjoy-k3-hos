@@ -37,6 +37,11 @@ export struct DeviceSwitcherSheet {
   };
   onOpenUsb: () => void = (): void => {
   };
+  /** #178：非当前设备卡的显式「设为当前设备」——只切换 active，留在面板并刷新 chip/toast */
+  onSetActiveBle: () => void = (): void => {
+  };
+  onSetActiveUsb: () => void = (): void => {
+  };
   /** #108：扫描结果行点「连接」——面板保持打开，连接/切换确认由调用方处理 */
   onConnectScan: (item: HjScanItem) => void = (): void => {
   };
@@ -209,6 +214,18 @@ export struct DeviceSwitcherSheet {
                 .lineHeight(19)
                 .width('100%')
 
+              if (this.bleConnected && this.activeKind !== 1) {
+                UiButton({
+                  label: '设为当前设备',
+                  kind: 0,
+                  showIcon: true,
+                  icon: $r('sys.symbol.checkmark_circle'),
+                  onTap: (): void => {
+                    this.onSetActiveBle();
+                  }
+                })
+              }
+              if (!(this.bleConnected && this.activeKind !== 1)) {
               UiButton({
                 label: this.bleConnected ? '设备信息'
                   : (this.bleConnecting ? '正在连接…' : this.bleScanLabel()),
@@ -224,6 +241,7 @@ export struct DeviceSwitcherSheet {
                   }
                 }
               })
+              }
               if (this.bleConnected) {
                 // #108：已连接蓝牙时也能扫描并切到另一台蓝牙设备（此前面板只有「设备信息」没有扫描入口）
                 UiButton({
@@ -333,6 +351,18 @@ export struct DeviceSwitcherSheet {
                 .lineHeight(19)
                 .width('100%')
 
+              if (this.usbConnected && this.activeKind !== 2) {
+                UiButton({
+                  label: '设为当前设备',
+                  kind: 0,
+                  showIcon: true,
+                  icon: $r('sys.symbol.checkmark_circle'),
+                  onTap: (): void => {
+                    this.onSetActiveUsb();
+                  }
+                })
+              }
+              if (!(this.usbConnected && this.activeKind !== 2)) {
               UiButton({
                 label: this.usbConnected ? '设备设置'
                   : (this.usbConnecting ? '正在连接 USB 幽眼…'
@@ -344,6 +374,7 @@ export struct DeviceSwitcherSheet {
                   this.onOpenUsb();
                 }
               })
+              }
             }
             .width('100%')
             .padding(14)

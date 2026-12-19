@@ -87,3 +87,45 @@ export function EditorGuideCard(p: EditorGuideCardParams) {
   .borderRadius(14)
   .border({ width: 1, color: $r('app.color.editor_highlight') })
 }
+
+/**
+ * #180：已有控件的配置（复制微调 / 本地存档 / 设备回读）在未导入截图时显示的轻量提示条。
+ * 不冻结画布、不阻挡拖拽；只占底部一条，带「导入截图 / 不再提示」两个可点入口。
+ */
+@Builder
+export function EditorGuideBanner(p: EditorGuideCardParams) {
+  Row({ space: 8 }) {
+    Text('还没导入对齐截图：可继续编辑；点图片按钮导入后更容易对准。')
+      .fontSize(11)
+      .fontColor($r('app.color.editor_text_primary'))
+      .layoutWeight(1)
+      .maxLines(2)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Button('导入截图')
+      .height($r('app.float.touch_min'))
+      .fontSize(11)
+      .backgroundColor($r('app.color.editor_accent'))
+      .fontColor(Color.White)
+      .accessibilityText('导入对齐截图')
+      .onClick(() => {
+        p.onPick();
+      })
+    Text('不再提示')
+      .fontSize(11)
+      .fontColor($r('app.color.editor_text_soft'))
+      .padding({ left: 8, right: 8 })
+      .constraintSize({ minHeight: $r('app.float.touch_min'), minWidth: $r('app.float.touch_min') })
+      .textAlign(TextAlign.Center)
+      .accessibilityText('不再提示对齐引导')
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onClick(() => {
+        p.onDismiss();
+      })
+  }
+  .width('100%')
+  .constraintSize({ maxWidth: 640 })
+  .padding({ left: 12, right: 4, top: 2, bottom: 2 })
+  .backgroundColor($r('app.color.editor_toolbar_bg'))
+  .borderRadius(10)
+  .border({ width: 1, color: $r('app.color.editor_divider') })
+}

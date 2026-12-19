@@ -145,15 +145,15 @@ export struct EditorMacroPanel {
           (boundCount > 0 ? `，并把 ${boundCount} 个绑定它的按键解绑` : '') + '，删除后无法恢复。',
         autoCancel: true,
         primaryButton: {
+          value: '取消',
+          action: (): void => {
+          }
+        },
+        secondaryButton: {
           value: '删除',
           fontColor: $r('app.color.danger'),
           action: (): void => {
             this.callbacks.onDeleteMacro(m.macroId);
-          }
-        },
-        secondaryButton: {
-          value: '取消',
-          action: (): void => {
           }
         }
       });
@@ -189,6 +189,8 @@ export struct EditorMacroPanel {
         .height($r('app.float.touch_min'))
         .fontSize(12)
         .layoutWeight(1)
+        // #179：默认系统蓝光标换编辑器主题色
+        .caretColor($r('app.color.editor_accent'))
         .fontColor($r('app.color.editor_text_primary'))
         .backgroundColor($r('app.color.editor_input_bg'))
         .placeholderColor($r('app.color.editor_placeholder'))
@@ -443,6 +445,8 @@ export struct EditorMacroPanel {
                     .height($r('app.float.touch_min'))
                     .fontSize(13)
                     .layoutWeight(1)
+                    // #179：默认系统蓝光标换编辑器主题色
+                    .caretColor($r('app.color.editor_accent'))
                     .fontColor($r('app.color.editor_text_primary'))
                     .backgroundColor($r('app.color.editor_input_bg'))
                     .placeholderColor($r('app.color.editor_placeholder'))

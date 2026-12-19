@@ -628,15 +628,18 @@ export struct UsbDevicePanel {
         message: `将把本地配置「${displayName}」的映射和按键宏写入 ${this.modelName()}。\n\n` +
           '这会覆盖设备当前的映射。USB 写入没有回读校验，发送成功也不代表已经在游戏中生效；' +
           '写完后请进入游戏验证。写成功会自动保存一份「当前设备」本地副本。',
+        // #169：写入会覆盖幽眼当前映射 → 取消放 primary 并默认聚焦，危险动作放 secondary（危险色）。
         primaryButton: {
-          value: '确认写入',
+          value: '取消',
+          defaultFocus: true,
           action: (): void => {
-            this.doWriteMapping(meta, targetToken);
           }
         },
         secondaryButton: {
-          value: '取消',
+          value: '确认写入',
+          fontColor: $r('app.color.danger'),
           action: (): void => {
+            this.doWriteMapping(meta, targetToken);
           }
         }
       });
@@ -675,7 +678,7 @@ export struct UsbDevicePanel {
         this.toastLong(result.message);
       }
       if (result.ok) {
-        // #93：写入成功要同步首页「当前生效方案」（与 PresetPage / EditorPage 同一设备维度入口）
+        // #93/#178：写入成功要同步首页「上次由本应用写入」（与 PresetPage / EditorPage 同一设备维度入口）
         const label: string = `${meta.title.length > 0 ? meta.title : meta.name} · ${this.modelName()}`;
         this.hub.rememberAppliedPlan(label);
         this.loadSaved();
