@@ -6,6 +6,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [44-round8-type20-shot-assist.md](44-round8-type20-shot-assist.md) | 第八轮 #199：辅助射击（type20）按键类型入口与 4 档 support 力度面板 |
 | [43-round7-editor-ux-fixes.md](43-round7-editor-ux-fixes.md) | 第七轮用户反馈的编辑器体验修复（#191–#195）：顶部遮挡/磁吸/分身虚线/帮助/停运游戏 |
 | [42-round6-ux-audit-fixes.md](42-round6-ux-audit-fixes.md) | 第六轮体验/UI/交互深挖审计（#169–#186）：18 项修复、复核与 backlog |
 | [41-round5-audit-fixes.md](41-round5-audit-fixes.md) | 第五轮自查审计新 issue（#150–#167）修复汇总：协议/安全/设备/编辑器/方案库逐条修复与测试补充 |

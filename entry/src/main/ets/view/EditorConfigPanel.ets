@@ -20,7 +20,13 @@
  * 颜色统一走 editor_* 令牌（支持浅色/深色与跟随系统）。
  */
 import { XyOp } from '../protocol/XiaoyaoCodec';
-import { CfgItem } from '../editor/EditorConfigTable';
+import {
+  CfgItem,
+  SHOT_ASSIST_FREQ_MAX,
+  SHOT_ASSIST_FREQ_MIN,
+  SUPPORT_MAX,
+  SUPPORT_MIN
+} from '../editor/EditorConfigTable';
 import { editorKeyImage, editorKeyName } from './EditorKeyNode';
 import { SegBtn, DirKeyCell } from './EditorWidgets';
 
@@ -107,6 +113,12 @@ export class EditorConfigPanelHost {
   };
   /** 连续点击「速度设置」滑杆：写 freq 并 touch；mode = SliderChangeMode（#181 合并拖动快照用） */
   onFreqChange: (v: number, mode: number) => void = (v: number, mode: number): void => {
+  };
+  /** #199：辅助射击「配置 1~4」：切换当前编辑的力度档（0..3，纯界面态） */
+  onSupportLevel: (level: number) => void = (level: number): void => {
+  };
+  /** #199：辅助射击「力度」滑杆：写 support1..4 并 touch；mode = SliderChangeMode（#181 合并拖动快照用） */
+  onSupportChange: (v: number, mode: number) => void = (v: number, mode: number): void => {
   };
   /** 连续点击「设置按键」：切换开关键捕获态并更新状态栏提示 */
   onToggleRepeatCapture: () => void = (): void => {
@@ -205,6 +217,12 @@ export class EditorConfigPanelParams {
   upmouse: number = 0;
   /** 连续点击速度显示值（freq < 1 兜底 5） */
   freqDisplay: number = 5;
+  /** #199：辅助射击（type20）当前编辑的力度档 0..3（对应 support1..4） */
+  supportLevel: number = 0;
+  /** #199：辅助射击当前档力度 0..100 */
+  supportValue: number = 0;
+  /** #199：辅助射击 4 档力度快照（面板「当前 4 档」摘要用） */
+  supportValues: Array<number> = [0, 0, 0, 0];
   /** 连续点击开关键正在捕获 */
   repeatCapture: boolean = false;
   /** 连续点击开关键显示文字（cfgRepeatSwitchText） */
@@ -774,6 +792,86 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           }
+          // ---- 辅助射击 / 压枪（DragViewConfigKeyShotAssistUtman，1.30.3.3326）----
+          // 左栏「辅助射击」(22) → setType(20)；4 个 tab = 配置 1..4 → attribute.support1..4；
+          // 「力度」滑杆 min 0 max 100；「连点速度」freq 1..10（与连续点击共用 onFreqChange 回调）。
+          // 新版 KeyBean 已无 per-key switchKey（XiaoyaoCodec #101 不再写该尾），不做「临时关闭压枪键」捕获。
+          else if (params.currentType === XyOp.TYPE_FIREKEY_SUPPORT && !params.unsupportedType) {
+            Text('辅助射击（压枪）')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Color.White)
+              .width('100%')
+            Text('按住这个键时，按下面选中的这一档力度自动压枪。4 档可在游戏里用 Win / Ctrl + 1~4 随时切换；数值越大压枪越强。')
+              .fontSize(11)
+              .fontColor($r('app.color.editor_text_soft'))
+              .width('100%')
+            Text('配置 1~4：').fontSize(12).fontColor(Color.White).width('100%')
+            Row({ space: 6 }) {
+              SegBtn({ label: '配置 1', on: params.supportLevel === 0, onTap: (): void => {
+                params.host.onSupportLevel(0);
+              }})
+              SegBtn({ label: '配置 2', on: params.supportLevel === 1, onTap: (): void => {
+                params.host.onSupportLevel(1);
+              }})
+              SegBtn({ label: '配置 3', on: params.supportLevel === 2, onTap: (): void => {
+                params.host.onSupportLevel(2);
+              }})
+              SegBtn({ label: '配置 4', on: params.supportLevel === 3, onTap: (): void => {
+                params.host.onSupportLevel(3);
+              }})
+            }
+            .width('100%')
+            Row({ space: 8 }) {
+              Text('力度').fontSize(11).fontColor($r('app.color.editor_text_soft'))
+              Slider({ value: params.supportValue, min: SUPPORT_MIN, max: SUPPORT_MAX, step: 1,
+                style: SliderStyle.OutSet })
+                .layoutWeight(1)
+                .selectedColor($r('app.color.editor_accent'))
+                .trackColor($r('app.color.editor_divider'))
+                .blockColor($r('app.color.editor_text_primary'))
+                .accessibilityText(`辅助射击配置 ${params.supportLevel + 1} 的力度，当前 ${params.supportValue}`)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  params.host.onSupportChange(v, mode);
+                })
+              Text('大').fontSize(11).fontColor($r('app.color.editor_text_soft'))
+            }
+            .width('100%')
+            Text(`配置 ${params.supportLevel + 1} 当前力度：${params.supportValue}（0–100，越大压枪越强）`)
+              .fontSize(11)
+              .fontColor($r('app.color.editor_highlight'))
+              .width('100%')
+              .accessibilityText(`辅助射击配置 ${params.supportLevel + 1} 当前力度 ${params.supportValue}，满分 100`)
+            Text(`当前 4 档：${params.supportValues[0]} / ${params.supportValues[1]} / ` +
+              `${params.supportValues[2]} / ${params.supportValues[3]}`)
+              .fontSize(10)
+              .fontColor($r('app.color.editor_text_tertiary'))
+              .width('100%')
+            Text('连点速度：').fontSize(12).fontColor(Color.White).width('100%')
+            Row({ space: 8 }) {
+              Text('慢').fontSize(11).fontColor($r('app.color.editor_text_soft'))
+              Slider({ value: params.freqDisplay, min: SHOT_ASSIST_FREQ_MIN, max: SHOT_ASSIST_FREQ_MAX, step: 1,
+                style: SliderStyle.OutSet })
+                .layoutWeight(1)
+                .selectedColor($r('app.color.editor_accent'))
+                .trackColor($r('app.color.editor_divider'))
+                .blockColor($r('app.color.editor_text_primary'))
+                .accessibilityText('辅助射击连点速度，当前 ' + params.freqDisplay)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  params.host.onFreqChange(v, mode);
+                })
+              Text('快').fontSize(11).fontColor($r('app.color.editor_text_soft'))
+            }
+            .width('100%')
+            Text(`当前连点速度：${params.freqDisplay}（1~10）`)
+              .fontSize(11)
+              .fontColor($r('app.color.editor_highlight'))
+              .width('100%')
+            Text('改完点「完成」，再点工具栏「保存 / 更多 → 保存到键盘」写入键盘才生效。')
+              .fontSize(10)
+              .fontColor($r('app.color.editor_text_soft'))
+              .width('100%')
+          }
           // 按键宏（type23）：#82 起可在工具栏「按键宏」宏面板里编辑动作、重新绑定/解绑；
           // 保存到外设时映射写入成功后逐个写 0x2100（回读的槽位索引也能原样写回）
           else if (params.currentType === XyOp.TYPE_MACRO_UTMAN) {
@@ -784,12 +882,14 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               .fontColor($r('app.color.editor_text_soft'))
               .width('100%')
           }
-          // 压枪 4 档说明。新基准 Android 的部分 K3 键码会显示「辅助射击(22/type20)」，
-          // 本应用尚未实现该属性面板，不能提示玩家去不存在的入口；力度仍在设备页/游戏快捷键调节。
-          Text('压枪 4 档：游戏内按 Win / Ctrl + 1~4 切换；力度在设备页调节。')
-            .fontSize(10)
-            .fontColor($r('app.color.editor_text_tertiary'))
-            .width('100%')
+          // #199：辅助射击入口已补齐——鼠标键在左栏可把类型改成「辅助射击」并在右侧调 4 档力度。
+          if (params.currentType !== XyOp.TYPE_FIREKEY_SUPPORT) {
+            Text('压枪（辅助射击）：点开火键（鼠标键）→ 左栏「辅助射击」→「配置 1~4」调力度 → 保存到键盘；' +
+              '游戏内 Win / Ctrl + 1~4 切换 4 档。')
+              .fontSize(10)
+              .fontColor($r('app.color.editor_text_tertiary'))
+              .width('100%')
+          }
         }
         }
         .width('100%')

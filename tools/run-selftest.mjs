@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 无头自检入口（#139B）：把 entry/src/main/ets 下 {protocol,mapping,common,ble,service}
+ * 无头自检入口（#139B）：把 entry/src/main/ets 下 {protocol,mapping,common,ble,service,editor}
  * 的 ArkTS 源复制到临时目录，`.ets → .ts`，给 `@kit.*` 生成空桩，补相对 import 的 `.ts`
  * 扩展名，然后用 Node 的类型剥离运行纯逻辑自检（不依赖 DevEco / 真机 / 模拟器）。
  *
@@ -24,7 +24,7 @@ const __filename = fileURLToPath(import.meta.url);
 const TOOLS_DIR = dirname(__filename);
 const REPO = resolve(TOOLS_DIR, '..');
 const ETS_ROOT = join(REPO, 'entry', 'src', 'main', 'ets');
-const COPY_DIRS = ['protocol', 'mapping', 'common', 'ble', 'service'];
+const COPY_DIRS = ['protocol', 'mapping', 'common', 'ble', 'service', 'editor'];
 /** Node 22.7+ 支持 --experimental-transform-types；低于该版本直接判「不支持」退出码 2。 */
 const MIN_NODE_MAJOR = 22;
 const MIN_NODE_MINOR = 7;
@@ -38,6 +38,7 @@ const GROUPS = [
   { name: 'Macro', file: 'protocol/MacroSelfTest.ets', fn: 'runMacroSelfTest' },
   { name: 'Youyan', file: 'protocol/YouyanSelfTest.ets', fn: 'runYouyanSelfTest' },
   { name: 'Edit', file: 'protocol/EditSelfTest.ets', fn: 'runEditSelfTest' },
+  { name: 'EditorConfigTable', file: 'editor/EditorConfigTableSelfTest.ets', fn: 'runEditorConfigTableSelfTest' },
   { name: 'XyPresetBridge', file: 'protocol/XyPresetBridgeTest.ets', fn: 'runXyBridgeTest' },
   { name: 'Preset', file: 'mapping/PresetSelfTest.ets', fn: 'runPresetSelfTest' },
   { name: 'Catalog', file: 'mapping/PresetSelfTest.ets', fn: 'runCatalogSelfTest' },
