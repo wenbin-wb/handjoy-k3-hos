@@ -126,7 +126,7 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
             .fontColor($r('app.color.editor_text_strong'))
             .width('100%')
           Text('· Win + Alt + 1 / 2：切换「配置 1（常用 / 自动）」和「配置 2（备用 / 手动）」两套键位。\n' +
-            '· Win / Ctrl + 1 / 2 / 3 / 4：切换 4 档压枪力度（力度可在设备页调节；辅助射击按键配置暂未开放）。\n' +
+            '· Win / Ctrl + 1 / 2 / 3 / 4：切换 4 档压枪力度（先把开火键所在鼠标键改成「辅助射击」，见下面「压枪怎么开」）。\n' +
             '· 开关键 / 终止键：按你在键位配置里设置的键生效（没设置就不生效）。')
             .fontSize(12)
             .fontColor($r('app.color.editor_text_primary'))
@@ -164,7 +164,29 @@ export function EditorHelpOverlay(p: EditorHelpOverlayParams) {
           .fontColor($r('app.color.editor_text_primary'))
           .width('100%')
 
-        Text(p.usbMode ? '⑤ 防止吃鸡类游戏视觉失灵（防失灵）' : '⑥ 防止吃鸡类游戏视觉失灵（防失灵）')
+        Text(p.usbMode ? '⑤ 压枪怎么开（辅助射击）' : '⑥ 压枪怎么开（辅助射击）')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.editor_text_strong'))
+          .width('100%')
+        if (p.usbMode) {
+          Text('USB 幽眼（D4 / K5 / K6）的压枪不在编辑器里设：请在设备页「压枪（辅助射击）」里调 4 档力度。' +
+            '下面这套「辅助射击」按键类型只用于蓝牙 K3 的逍遥映射。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+        } else {
+          Text('① 在画布上点一下开火键（鼠标键：左/中/右键、侧键 25~29 / 34~38 才有「辅助射击」选项）；\n' +
+            '② 左栏点「辅助射击」（在「按下抬起点击」之后）——把该键改成辅助射击类型；\n' +
+            '③ 右栏「配置 1~4」选一档，拖「力度」滑杆（0~100，数值越大压枪越强）；连点速度 1~10 可选；\n' +
+            '④ 点「完成」→「保存 / 更多 → 保存到键盘」；\n' +
+            '⑤ 游戏里按住开火键就会按该档力度压枪，Win / Ctrl + 1~4 切 4 档。')
+            .fontSize(12)
+            .fontColor($r('app.color.editor_text_primary'))
+            .width('100%')
+        }
+
+        Text(p.usbMode ? '⑥ 防止吃鸡类游戏视觉失灵（防失灵）' : '⑦ 防止吃鸡类游戏视觉失灵（防失灵）')
           .fontSize(13)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.editor_text_strong'))

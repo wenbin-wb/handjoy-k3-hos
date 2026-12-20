@@ -75,13 +75,21 @@ import { showToast } from '../view/Toast';
 import { EditorGuideBanner, EditorGuideCard } from '../view/EditorGuideCard';
 import { EditorHelpOverlay } from '../view/EditorHelpOverlay';
 import {
+  adoptRecoilSupportIfEmpty,
   CfgItem,
   CfgKind,
-  CFG_ITEM_TYPES,
   cfgDocByKindAndSel,
   cfgItemsByKind,
   cfgKindBySelection,
-  cfgSelIndexByKind
+  cfgSelIndexByKind,
+  cfgTypeByItemKey,
+  setSupportValueAt,
+  SHOT_ASSIST_FREQ_DEFAULT,
+  SUPPORT_MAX,
+  SUPPORT_MIN,
+  supportValueAt,
+  supportValuesOf,
+  SUPPORT_LEVEL_COUNT
 } from '../editor/EditorConfigTable';
 
 
@@ -209,6 +217,8 @@ export struct EditorPage {
   /** 上次读取的设备映射（用于对比）。
    * 浮动面板：0=无 1=属性 2=列表 3=存档 */
   @State panelTab: number = 0;
+  /** #199：辅助射击（type20）当前在编辑的力度档 0..3（对应 support1..4） */
+  @State cfgSupportLevel: number = 0;
   /** #82：按键宏面板（独立整屏浮层；与 panelTab 互斥：打开前 panelTab 置 0） */
   @State macroPanelOpen: boolean = false;
   /** #82：宏面板当前选中宏 id（0 = 无） */
@@ -2128,6 +2138,9 @@ export struct EditorPage {
           moveSpeed: this.cfgMoveSpeed(),
           upmouse: this.currentUpmouse(),
           freqDisplay: this.renderTick >= 0 && this.cfgFreq() >= 1 ? this.cfgFreq() : 5,
+          supportLevel: this.cfgSupportLevel,
+          supportValue: this.cfgSupportValue(),
+          supportValues: this.cfgSupportValues(),
           repeatCapture: this.repeatCapture,
           repeatSwitchLabel: this.cfgRepeatSwitchText(),
           pointCount: this.currentPointCount(),
@@ -2559,6 +2572,27 @@ export struct EditorPage {
         this.touch();
       }
     };
+    // #199：辅助射击（type20）——「配置 1..4」切当前档（纯界面态，不改 mapping）
+    h.onSupportLevel = (level: number): void => {
+      const lv: number = level < 0 ? 0 : (level >= SUPPORT_LEVEL_COUNT ? SUPPORT_LEVEL_COUNT - 1 : level);
+      if (this.cfgSupportLevel !== lv) {
+        this.cfgSupportLevel = lv;
+        this.touch();
+      }
+    };
+    // #199：辅助射击力度滑杆：写 support[1..4]，一次连续拖动只压一个撤销快照（#181 noteSliderUndo）
+    h.onSupportChange = (v: number, mode: number): void => {
+      const c: EditControl | null = this.current();
+      if (c === null) {
+        return;
+      }
+      const lv: number = this.cfgSupportLevel >= 0 && this.cfgSupportLevel < SUPPORT_LEVEL_COUNT
+        ? this.cfgSupportLevel : 0;
+      const next: number = v < SUPPORT_MIN ? SUPPORT_MIN : (v > SUPPORT_MAX ? SUPPORT_MAX : Math.round(v));
+      this.noteSliderUndo(mode, supportValueAt(c, lv) !== next);
+      setSupportValueAt(c, lv, next);
+      this.touch();
+    };
     h.onToggleRepeatCapture = (): void => {
       // 原版 key_repeat_tips_input：「点击键鼠/手柄输入按键」，进入等待按键
       this.repeatCapture = !this.repeatCapture;
@@ -2640,6 +2674,7 @@ export struct EditorPage {
     this.flyLanded = false;
     this.flyActive = true;
     this.selectedUid = ctrl.uid;
+    this.cfgSupportLevel = 0; // #199：每次打开属性面板从「配置 1」开始编辑力度
     this.panelTab = 1;
     this.touch();
     this.getUIContext().animateTo({ duration: 300 }, () => {
@@ -2706,15 +2741,23 @@ export struct EditorPage {
       this.mapping.motions.length > 0, this.mapping.mouse !== null);
   }
 
-  /** 左栏「功能项」列表（纯表在 editor/EditorConfigTable.ets） */
+  /** #199：鼠标键是否显示「按键宏」项（Android：USB 且固件 ≥8.11 才显示） */
+  private mouseMacroAllowed(): boolean {
+    return DeviceHub.usbMacroMouseAllowed(this.hubSnap);
+  }
+
+  /** 左栏「功能项」列表（纯表在 editor/EditorConfigTable.ets；#199 起按当前 keyCode 动态生成） */
   private cfgItems(): Array<CfgItem> {
     const tick: number = this.renderTick; // 建立 @State 依赖：切换功能后面板整体重算
-    return tick >= 0 ? cfgItemsByKind(this.cfgKind()) : cfgItemsByKind(CfgKind.KEY);
+    return tick >= 0
+      ? cfgItemsByKind(this.cfgKind(), this.currentKeyRaw(), this.mouseMacroAllowed(), this.currentType())
+      : cfgItemsByKind(CfgKind.KEY);
   }
 
   /** 选中项的索引（按当前 KeyBean.type 映射到功能项，映射关系取 acj.c(int)） */
   private cfgSelIndex(): number {
-    return cfgSelIndexByKind(this.cfgKind(), this.currentType());
+    return cfgSelIndexByKind(this.cfgKind(), this.currentType(), this.currentKeyRaw(),
+      this.mouseMacroAllowed());
   }
 
   /** 当前选中的功能项索引（-1 = 当前 type 未在左栏功能项里映射，见 #120） */
@@ -2762,7 +2805,8 @@ export struct EditorPage {
     if (this.cfgUnsupportedType()) {
       return `当前类型为「${EditCodec.typeName(this.currentType())}」，该功能面板暂未开放，请勿改类型。`;
     }
-    return cfgDocByKindAndSel(this.cfgKind(), this.cfgSel());
+    return cfgDocByKindAndSel(this.cfgKind(), this.cfgSel(), this.currentKeyRaw(),
+      this.mouseMacroAllowed(), this.currentType());
   }
 
   /** 属性面板摘要用的虚拟画布坐标（设计单位，不是设备写入坐标）。 */
@@ -2770,6 +2814,32 @@ export struct EditorPage {
     const tick: number = this.renderTick;
     const c: EditControl | null = this.current();
     return tick < 0 || c === null ? '' : `X ${Math.round(c.x)} · Y ${Math.round(c.y)}`;
+  }
+
+  /** #199：辅助射击当前编辑档（cfgSupportLevel 0..3）的力度值（面板滑杆用） */
+  private cfgSupportValue(): number {
+    const tick: number = this.renderTick;
+    const c: EditControl | null = this.current();
+    if (tick < 0 || c === null) {
+      return 0;
+    }
+    const lv: number = this.cfgSupportLevel >= 0 && this.cfgSupportLevel < SUPPORT_LEVEL_COUNT
+      ? this.cfgSupportLevel : 0;
+    return supportValueAt(c, lv);
+  }
+
+  /** #199：type20 的 4 档力度快照（面板「当前 4 档」摘要用；不直接暴露模型数组） */
+  private cfgSupportValues(): Array<number> {
+    const tick: number = this.renderTick;
+    const c: EditControl | null = this.current();
+    if (tick < 0 || c === null) {
+      const zeros: Array<number> = [];
+      for (let i = 0; i < SUPPORT_LEVEL_COUNT; i++) {
+        zeros.push(0);
+      }
+      return zeros;
+    }
+    return supportValuesOf(c);
   }
 
   /**
@@ -2856,62 +2926,83 @@ export struct EditorPage {
   /** #120：真正把左栏功能项 key 对应的设备 type 写入控件（从 onCfgItem 抽出，供确认后复用） */
   private applyCfgItemType(c: EditControl, key: string): void {
     this.nudgeChainActive = false; // #154（复核 P3）：改类型不属于「相邻微调」链
-    const types: Array<number> = CFG_ITEM_TYPES;
-    let idx: number = -1;
-    const items: Array<CfgItem> = this.cfgItems();
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].key === key) {
-        idx = i;
+    // #199：按功能项 key 查 type —— 鼠标键的动态列表多/少一项，旧「按下标查 CFG_ITEM_TYPES」会错位
+    const newType: number = cfgTypeByItemKey(key);
+    if (newType < 0) {
+      return;
+    }
+    // #181：改类型会改 c.type 及旧类型专属字段 → 修改前压一次撤销快照
+    this.pushUndoSnapshot();
+    const oldType: number = c.type;
+    c.type = newType;
+    // #97：切换控件类型时清掉「旧类型专属」脏字段（此前残留会随映射一起落盘 JSON）。
+    // #199：support1..4 是 type20 的 4 档力度（abw.e() 取第一个 type20 写 0x2011），
+    // 不在此清理；切走再切回来仍保留用户调过的力度。
+    if (oldType !== c.type) {
+      if (c.type !== XyOp.TYPE_MACRO_UTMAN) {
+        c.macroId = 0;
+        c.macroValid = false;
+        c.macroIndex = -1;
+      }
+      if (c.type !== XyOp.TYPE_MUTIPOINT) {
+        c.points = [];
+      }
+      if (c.type !== XyOp.TYPE_DOUBLE_POINT) {
+        c.endX = 0;
+        c.endY = 0;
       }
     }
-    if (idx >= 0 && idx < types.length) {
-      // #181：改类型会改 c.type 及旧类型专属字段 → 修改前压一次撤销快照
-      this.pushUndoSnapshot();
-      const oldType: number = c.type;
-      c.type = types[idx];
-      // #97：切换控件类型时清掉「旧类型专属」脏字段（此前残留会随映射一起落盘 JSON）。
+    // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.d(int):176 就是
+    // points.add(new PointBeanPercent(getX(), getY()))，所以多个分身初始完全重叠，
+    // 原版也如此、靠用户拖动分开）。下面给出提示，避免用户以为只生成了一个。
+    if (c.type === XyOp.TYPE_MUTIPOINT && c.points.length < 2) {
+      this.initDividePoints(c, 2);
+    }
+    // #12：切到连续点击（type7）时若 freq 未设（<=0）置默认 5
+    // （DragViewConfigKeyRepeatUtman.java:27 q=5、:135-137 `freq == 0 → setFreq(q)`）
+    if (c.type === XyOp.TYPE_AUTO_CLICK && c.freq <= 0) {
+      c.freq = EditorPage.REPEAT_FREQ_DEFAULT;
+    }
+    // #12：切到一键两击（type10）时松开点每次重置为按下点（DoubleClickUtman.java:189-191
+    // setEndX(getX())/setEndY(getY())；去掉此前错误的 +400 设计像素偏移——这是**写入设备的协议
+    // 字段初值**，必须和安卓完全一致，不能凭直觉加偏移）。
+    // #147：在此基础上叠加一个**编辑器 UI 专属**的初始错开（画布最终落盘的仍是用户实际拖到的
+    // endX/endY，这里只是给一个比「完全同心」更易发现的初值，任何坐标本身对协议都合法，
+    // 不是编码逻辑变化，不碰 protocol/）；避免新手找不到「松」点。
+    if (c.type === XyOp.TYPE_DOUBLE_POINT) {
+      c.endX = this.clamp(c.x + this.staggerDx(c.x, 0), 0, EditorPage.DESIGN_W);
+      c.endY = this.clamp(c.y + this.staggerDy(c.y, 0), 0, EditorPage.DESIGN_H);
+    }
+    // #199：切到辅助射击（type20）
+    let supportAdopted: boolean = false;
+    if (c.type === XyOp.TYPE_FIREKEY_SUPPORT) {
+      // 4 档全 0 时沿用设备页已读到的 4 档力度（snap.xyRecoilParam 形如 "12 13 1E 07"）；
+      // 已有力度（回读/导入/刚调过）保持原值不动。
+      // #199 复核 6：只在当前确实是已连接且有逍遥数据的 BLE 设备时带入——断连/切 USB 后
+      // snap.xyRecoilParam 可能残留上一台设备的值，不能拿来填新配置。
+      const recoilHex: string = this.hubSnap.isBle() && this.snap.connected && this.snap.xyAvailable
+        ? this.snap.xyRecoilParam : '';
+      supportAdopted = adoptRecoilSupportIfEmpty(c, recoilHex);
+      // 连点速度未设（<=0）给默认 5（DragViewConfigKeyShotAssistUtman 的 freq 滑杆 1..10）
+      if (c.freq <= 0) {
+        c.freq = SHOT_ASSIST_FREQ_DEFAULT;
+      }
       if (oldType !== c.type) {
-        if (c.type !== XyOp.TYPE_MACRO_UTMAN) {
-          c.macroId = 0;
-          c.macroValid = false;
-          c.macroIndex = -1;
-        }
-        if (c.type !== XyOp.TYPE_MUTIPOINT) {
-          c.points = [];
-        }
-        if (c.type !== XyOp.TYPE_DOUBLE_POINT) {
-          c.endX = 0;
-          c.endY = 0;
-        }
+        this.cfgSupportLevel = 0;
       }
-      // 切到分身模式：分身点用主键坐标初始化（安卓 DivideUtman.d(int):176 就是
-      // points.add(new PointBeanPercent(getX(), getY()))，所以多个分身初始完全重叠，
-      // 原版也如此、靠用户拖动分开）。下面给出提示，避免用户以为只生成了一个。
-      if (c.type === XyOp.TYPE_MUTIPOINT && c.points.length < 2) {
-        this.initDividePoints(c, 2);
-      }
-      // #12：切到连续点击（type7）时若 freq 未设（<=0）置默认 5
-      // （DragViewConfigKeyRepeatUtman.java:27 q=5、:135-137 `freq == 0 → setFreq(q)`）
-      if (c.type === XyOp.TYPE_AUTO_CLICK && c.freq <= 0) {
-        c.freq = EditorPage.REPEAT_FREQ_DEFAULT;
-      }
-      // #12：切到一键两击（type10）时松开点每次重置为按下点（DoubleClickUtman.java:189-191
-      // setEndX(getX())/setEndY(getY())；去掉此前错误的 +400 设计像素偏移——这是**写入设备的协议
-      // 字段初值**，必须和安卓完全一致，不能凭直觉加偏移）。
-      // #147：在此基础上叠加一个**编辑器 UI 专属**的初始错开（画布最终落盘的仍是用户实际拖到的
-      // endX/endY，这里只是给一个比「完全同心」更易发现的初值，任何坐标本身对协议都合法，
-      // 不是编码逻辑变化，不碰 protocol/）；避免新手找不到「松」点。
-      if (c.type === XyOp.TYPE_DOUBLE_POINT) {
-        c.endX = this.clamp(c.x + this.staggerDx(c.x, 0), 0, EditorPage.DESIGN_W);
-        c.endY = this.clamp(c.y + this.staggerDy(c.y, 0), 0, EditorPage.DESIGN_H);
-      }
-      this.touch();
-      if (c.type === XyOp.TYPE_MUTIPOINT) {
-        this.status = '已切换为：' + items[idx].label + '（' + c.points.length +
-          ' 个分身已在主键附近错开，可分别拖动调整）';
-      } else {
-        this.status = '已切换为：' + items[idx].label;
-      }
+    }
+    this.touch();
+    const label: string = EditCodec.typeName(c.type);
+    if (c.type === XyOp.TYPE_MUTIPOINT) {
+      this.status = '已切换为：' + label + '（' + c.points.length +
+        ' 个分身已在主键附近错开，可分别拖动调整）';
+    } else if (c.type === XyOp.TYPE_FIREKEY_SUPPORT) {
+      this.status = supportAdopted
+        ? '已切换为：辅助射击（压枪），已带入设备当前 4 档力度；右侧可调「配置 1~4」，保存到键盘后生效。'
+        : '已切换为：辅助射击（压枪）；右侧「配置 1~4」选档并拖「力度」0–100，保存到键盘后生效；' +
+          '游戏内 Win / Ctrl + 1~4 切换。';
+    } else {
+      this.status = '已切换为：' + label;
     }
   }
 
