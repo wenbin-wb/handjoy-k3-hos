@@ -48,3 +48,24 @@
 4. 分身 3：无 3 条汇聚虚线；type10 的虚线仍在且选中时高亮。
 5. 帮助：新两节在 K3 与 USB 模式能看到，滚动正常；防失灵文字变大；「鼠标保护」名称与面板一致。
 6. 目录：游戏列表只剩 5 款；之前的我的配置（含已删游戏）显示在「未归类」且仍可编辑；在线缓存刷新后不复活。
+
+## 6. 补修 #197：状态条视觉遮挡（用户装 26c2bb4 后仍说看不到「～」）
+
+- 反馈：装完 #196 后“还是看不到「～」按键在哪”。
+- 原因：#191 的 `HitTestMode.None` 只改命中（触碰能穿透），不改绘制；顶部状态 Row 的 85% 深色底板仍画在 canvasArea 上面，把右上角的「～」压住。
+- 修法：`@State topStatusObscured` + 状态 Row `onAreaChange` 实测 `topStatusHeight`；`refreshTopStatusObscured()` 在 `touch()` / 画布 onAreaChange / 状态条 onAreaChange 调用：只要任一可见控件（按键 40vp、子触点、摇杆 sizeVp、方向盘、视角；隐藏的 type8 母键不计）与状态条区域相交，整条状态条 `opacity(0)` 淡出；控件离开后恢复。占位与高度测量保留（opacity 不改布局）。
+- 验证：build SUCCESSFUL；lint 0 Error/14 Warning；arkts 0 error/24 warning；selftest 833/833。**未真机复验**（手机未连上 hdc）。
+- 预期验证：进入带「～」的和平精英/荒野行动预置 → 顶部状态条淡出、「～」看得见且可点/可拖；把「～」移出顶部后状态条恢复。
+
+### 6.1 #197 独立复核（review-r7-197）与修正
+
+复核结论：初版**不建议合并（阻断）**，指出：
+- **P1（阻断）**：打开「～」属性面板时该键被 hidden=true → `refreshTopStatusObscured()` 算成 false；`closeCfgPanel` 两个分支只 syncKeyStates 没 refresh（状态 Row 的 onAreaChange 又只在高度变化才 refresh），关面板后状态条重新以 opacity 1 盖住「～」——验收必走路径。
+- **P2**：视角节点用 `KEY_SIZE_VP/2=20` 算上沿，实际 EDItOR_MOUSE_SIZE_VP=55（应 -27.5）。
+- P3 拖动 move 期间不实时重算（松手才切换）；P5 opacity 0 的 accessibility 文本仍在、lockfile 换行噪声。
+已修：
+- 状态 Row onAreaChange 改为 h>0 无条件 refresh（0.5vp 去抖仅用于 topStatusHeight 赋值）；`onShown` sync 段补 refresh；`closeCfgPanel` 两个分支（飞回动画结束、无动画）在 syncKeyStates 后补 refresh；
+- 视角遮挡改用 `EDITOR_MOUSE_SIZE_VP / 2`；
+- 4 类拖拽 update（按键/子触点/摇杆/方向盘/视角）在增量 sync 后加 refresh（实时淡出/恢复）；
+- 还原 oh-package-lock 的换行噪声。
+重跑：build SUCCESSFUL；lint 0 Error/14 Warning；arkts 0 error/24 warning；selftest 833/833。

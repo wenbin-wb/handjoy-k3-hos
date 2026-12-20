@@ -64,7 +64,8 @@ import {
 } from '../view/EditorDirectionNode';
 import {
   EditorMouseNode,
-  EditorMouseState
+  EditorMouseState,
+  EDITOR_MOUSE_SIZE_VP
 } from '../view/EditorMouseNode';
 import { SubPoint, SubPointCollector } from '../editor/EditorSubPoints';
 import { EditorLineLayer, EditorLinkLine, EditorLineKind } from '../editor/EditorLineLayer';
@@ -116,6 +117,14 @@ export struct EditorPage {
   @StorageLink('editorGuideDismissed') guideDismissed: boolean = false;
   /** #192：拖动磁吸开关（默认开）。菜单「保存 / 更多 → 拖动磁吸」切换；restoreDragMagnetPref 里持久化 */
   @State magnetEnabled: boolean = true;
+  /**
+   * #197：顶部状态条与任何可见控件（按键 / 子触点 / 摇杆 / 方向盘 / 视角）重叠时自动淡出
+   * （opacity 0），否则控件（如预置右上角的「～」）会被 85% 深色底板盖住看不见。
+   * #191 的 HitTestMode.None 只修了触摸穿透，不改变绘制。
+   */
+  @State topStatusObscured: boolean = false;
+  /** #197：状态条实测高度（vp），由状态 Row 的 onAreaChange 写入 */
+  private topStatusHeight: number = 0;
   /** #86：「更多 → 使用帮助」浮层开关（页面内浮层，不新建路由） */
   @State helpVisible: boolean = false;
   @State savedList: Array<EditedMappingMeta> = [];
@@ -1455,6 +1464,21 @@ export struct EditorPage {
           // 原「点状态文字看全文」入口挪到「保存 / 更多 → 查看状态详情」：不在这里放可点小按钮，
           // 否则按钮正好压住右上角的「～」，问题只解决一半。
           .hitTestBehavior(HitTestMode.None)
+          // #197：有可见控件压到状态条区域时整条淡出（占位/量高仍在，避免隐藏后测不到高度），
+          // 控件移走后再恢复显示。opacity 不改布局，也不会影响已设的 HitTestMode.None。
+          .opacity(this.topStatusObscured ? 0 : 1)
+          .onAreaChange((_o: Area, n: Area) => {
+            // #197（复核 P1）：高度没变也要 refresh——关掉「～」属性面板时该键先被隐藏
+            // （topStatusObscured 被算成 false），Row 重新挂载后若只在高度变化时重算会漏掉，
+            // 状态条会重新盖住「～」。所以无条件重算（0.5vp 去抖只用于 topStatusHeight 的赋值）。
+            const h: number = Number(n.height);
+            if (h > 0) {
+              if (Math.abs(h - this.topStatusHeight) > 0.5) {
+                this.topStatusHeight = h;
+              }
+              this.refreshTopStatusObscured();
+            }
+          })
         }
         // #15（独立验收严重项）：写入/读取键盘期间的全屏遮罩，阻断画布手势/工具栏/浮层点击，
         // 避免异步窗口内修改映射（写完后只按写入前捕获的指纹清 dirty，新编辑仍保持未保存）。
@@ -1523,6 +1547,8 @@ export struct EditorPage {
       this.syncSubPointStates();
       this.syncDirectionStates();
       this.syncMouseStates();
+      // #197（复核 P1）：onShown 只 sync 不 touch，这里补一次状态条遮挡重算
+      this.refreshTopStatusObscured();
       // #83：导航返回 / 从其它页面回到编辑器后补读一次避让区（旋转后可能已变）
       if (this.avoidWin !== undefined) {
         this.refreshAvoidAreas(this.avoidWin);
@@ -1808,6 +1834,7 @@ export struct EditorPage {
     this.dragLastOffsetY = offsetY;
     // #175：子触点拖拽 move 只增量同步它自己的 vp 坐标 + （type10 时）归属连线
     this.syncDraggedSubPointState(st, c);
+    this.refreshTopStatusObscured(); // #197：实时重算顶部状态条
   }
 
   private onSubPointPanCancel(uid: string): void {
@@ -2435,6 +2462,8 @@ export struct EditorPage {
       this.syncMouseStates();
       // #175：画布尺寸变了，归属连线的 vp 端点也要重算（内容没变时 syncLinkLines 会跳过）
       this.syncLinkLines();
+      // #197：画布尺寸变了，控件坐标/状态条高度都可能变 → 重算是否要淡出状态条
+      this.refreshTopStatusObscured();
     })
   }
 
@@ -2655,10 +2684,14 @@ export struct EditorPage {
         this.panelTab = 0;
         // 面板关闭后选中按键恢复显示/缩放（hidden/selected 是 @Observed 字段，需显式同步）
         this.syncKeyStates();
+        // #197（复核 P1）：关闭面板后该键不再 hidden，要重算状态条遮挡，否则又会盖住「～」
+        this.refreshTopStatusObscured();
       }, 310);
     } else {
       this.panelTab = 0;
       this.syncKeyStates();
+      // #197（复核 P1）：同上（无飞入动画分支）
+      this.refreshTopStatusObscured();
     }
   }
 
@@ -3696,6 +3729,52 @@ export struct EditorPage {
     this.syncDirectionStates();
     this.syncMouseStates();
     this.syncLinkLines();
+    this.refreshTopStatusObscured();
+  }
+
+  /**
+   * #197：顶部状态条与任何可见控件重叠时把它淡出（opacity 0），控件离开后恢复。
+   * 状态条是在 canvasArea 之后渲染的深色底板，会盖住顶部按键（如预置右上角的「～」）。
+   * 只在 touch() / 画布 onAreaChange / 状态条 onAreaChange 时算，不逐帧。
+   */
+  private refreshTopStatusObscured(): void {
+    const h: number = this.topStatusHeight;
+    let obscured: boolean = false;
+    if (h > 0) {
+      const keys: Array<EditorKeyState> = this.keyStates;
+      for (let i = 0; i < keys.length; i++) {
+        const st: EditorKeyState = keys[i];
+        if (!st.hidden && st.vpY - EditorPage.KEY_SIZE_VP / 2 < h) {
+          obscured = true;
+          break;
+        }
+      }
+      const subs: Array<EditorSubPointState> = this.subPointStates;
+      for (let i = 0; i < subs.length && !obscured; i++) {
+        const st: EditorSubPointState = subs[i];
+        if (st.vpY - EditorPage.KEY_SIZE_VP / 2 < h) {
+          obscured = true;
+        }
+      }
+      const motions: Array<EditorMotionState> = this.motionStates;
+      for (let i = 0; i < motions.length && !obscured; i++) {
+        const st: EditorMotionState = motions[i];
+        if (st.vpY - st.sizeVp / 2 < h) {
+          obscured = true;
+        }
+      }
+      if (!obscured && this.directionPresent &&
+        this.directionState.vpY - this.directionState.sizeVp / 2 < h) {
+        obscured = true;
+      }
+      if (!obscured && this.mousePresent &&
+        this.mouseState.vpY - EDITOR_MOUSE_SIZE_VP / 2 < h) {
+        obscured = true;
+      }
+    }
+    if (this.topStatusObscured !== obscured) {
+      this.topStatusObscured = obscured;
+    }
   }
 
   // ---------------- #147：子触点归属连线 / 拖拽磁吸参考线 / 像素微调 / 撤销重做 ----------------
@@ -4576,6 +4655,8 @@ export struct EditorPage {
     c.y = this.magnetOutDesignY;
     // #175：move 只做轻量增量同步（上一行已改模型），不再每帧 touch() 全量同步
     this.syncDraggedKeyState(uid);
+    // #197（复核）：拖拽中实时重算状态条遮挡（O(n) 小扫描），拖入顶部即淡出
+    this.refreshTopStatusObscured();
   }
 
   private onKeyDragCancel(uid: string): void {
@@ -4673,6 +4754,7 @@ export struct EditorPage {
     ms[idx].centerY = this.magnetOutDesignY;
     // #175：摇杆拖拽 move 只增量同步它自己的视图坐标
     this.syncDraggedMotionState(mid);
+    this.refreshTopStatusObscured(); // #197：实时重算顶部状态条
   }
 
   private onMotionPanCancel(mid: string): void {
@@ -4778,6 +4860,7 @@ export struct EditorPage {
     this.mapping.direction.centerY = this.magnetOutDesignY;
     // #175：方向盘拖拽 move 只增量同步单例状态（O(1)，无数组分配）
     this.syncDirectionStates();
+    this.refreshTopStatusObscured(); // #197：实时重算顶部状态条
   }
 
   private onDirectionPanCancel(): void {
@@ -4869,6 +4952,7 @@ export struct EditorPage {
     this.mapping.mouse.centerY = this.magnetOutDesignY;
     // #175：视角拖拽 move 只增量同步单例状态（O(1)，无数组分配）
     this.syncMouseStates();
+    this.refreshTopStatusObscured(); // #197：实时重算顶部状态条
   }
 
   private onMousePanCancel(): void {
