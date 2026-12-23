@@ -129,9 +129,6 @@ export class EditorConfigPanelHost {
   /** 分身模式数量 2/3：增加/移除分身点并 touch */
   onPointCount: (count: number) => void = (count: number): void => {
   };
-  /** #147：方向微调步进器——按 vp 步长挪动当前选中控件/方向盘/摇杆/视角，并 touch */
-  onNudge: (dx: number, dy: number) => void = (dx: number, dy: number): void => {
-  };
 }
 
 /**
@@ -233,8 +230,8 @@ export class EditorConfigPanelParams {
   supportsMouseProtect: boolean = true;
   /** 专业模式：技术词（0x2100 等）只在专业模式显示，默认玩家语言 */
   developerMode: boolean = false;
-  /** #147：是否有可微调的选中目标（普通按键 / 方向盘 / 摇杆 / 视角） */
-  canNudge: boolean = false;
+  /** #200：当前选中的是否「待设置键（?）」（keyRaw=0 的占位键，按任意键后变成那个键） */
+  standbyKey: boolean = false;
 }
 
 /**
@@ -273,7 +270,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
               .height('100%')
               .objectFit(ImageFit.Contain)
               .draggable(false)
-            Text(editorKeyName(params.badgeKeyRaw))
+            Text(params.standbyKey ? '?' : editorKeyName(params.badgeKeyRaw))
               .fontSize(9)
               .fontColor(Color.White)
               .fontWeight(FontWeight.Bold)
@@ -360,7 +357,7 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')
         .padding({ left: 8, right: 8, top: 4 })
-      Text(params.hasCurrent ? `${editorKeyName(params.badgeKeyRaw)} · ${params.funcName}` : params.funcName)
+      Text(params.hasCurrent ? `${params.standbyKey ? '?' : editorKeyName(params.badgeKeyRaw)} · ${params.funcName}` : params.funcName)
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.editor_text_primary'))
@@ -371,103 +368,51 @@ export function EditorConfigPanel(params: EditorConfigPanelParams) {
         .fontColor($r('app.color.brand_text'))
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 2 })
-      if (params.hasCurrent) {
-        Row({ space: 12 }) {
-          Column({ space: 1 }) {
-            Text('按键值')
-              .fontSize($r('app.float.font_micro'))
-              .fontColor($r('app.color.editor_text_soft'))
-            Text(params.badgeKeyRaw !== 0 ? editorKeyName(params.badgeKeyRaw) : '未绑定')
-              .fontSize($r('app.float.font_caption'))
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.editor_text_primary'))
-              .maxLines(1)
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          if (params.positionText.length > 0) {
+      // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
+      Scroll() {
+        Column({ space: 8 }) {
+        if (params.hasCurrent) {
+          Row({ space: 12 }) {
             Column({ space: 1 }) {
-              Text('位置')
+              Text('按键值')
                 .fontSize($r('app.float.font_micro'))
                 .fontColor($r('app.color.editor_text_soft'))
-              Text(params.positionText)
+              Text(params.standbyKey ? '?' : (params.badgeKeyRaw !== 0 ? editorKeyName(params.badgeKeyRaw) : '未绑定'))
                 .fontSize($r('app.float.font_caption'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.editor_text_primary'))
                 .maxLines(1)
             }
             .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            if (params.positionText.length > 0) {
+              Column({ space: 1 }) {
+                Text('位置')
+                  .fontSize($r('app.float.font_micro'))
+                  .fontColor($r('app.color.editor_text_soft'))
+                Text(params.positionText)
+                  .fontSize($r('app.float.font_caption'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.editor_text_primary'))
+                  .maxLines(1)
+              }
+              .alignItems(HorizontalAlign.Start)
+            }
           }
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-        .backgroundColor($r('app.color.editor_button_bg'))
-        .borderRadius(8)
-      }
-      Text(params.doc)
-        .fontSize(13)
-        // #120：未映射类型的说明文字是只读提示（「该功能面板暂未开放，请勿改类型」），用高亮色
-        // 而不是普通说明色，提醒用户这不是常规文案
-        .fontColor(params.unsupportedType ? $r('app.color.editor_text_warning')
-          : $r('app.color.editor_text_secondary'))
-        .lineHeight(20)
-        .width('100%')
-        .padding({ left: 8, right: 8, bottom: 8 })
-      // #147：像素微调步进器——拖拽图标易遮挡精确对位，补一个轻量方向键做 1vp 级别的微调。
-      // 对当前选中目标生效（普通按键 / 方向盘 / 摇杆 / 视角），没有可微调目标时不渲染。
-      // 四个方向键单排等宽排布，每个都保持 44vp 触控热区（仓库规范：触控最小 44vp），
-      // 不采用十字/田字布局（那样上下两个格子高度会被压到 44vp 以下）。
-      if (params.canNudge) {
-        Row({ space: 6 }) {
-          Text('微调：').fontSize(11).fontColor($r('app.color.editor_text_soft'))
-          Blank()
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
-          }
-          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
-          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
-          .focusable(true).tabIndex(0)
-          .accessibilityText('向左微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick(() => { params.host.onNudge(-1, 0); })
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
-          }
-          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
-          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
-          .focusable(true).tabIndex(0)
-          .accessibilityText('向上微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick(() => { params.host.onNudge(0, -1); })
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
-          }
-          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
-          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
-          .focusable(true).tabIndex(0)
-          .accessibilityText('向下微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick(() => { params.host.onNudge(0, 1); })
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.arrow_right')).fontSize(16).fontColor([$r('app.color.editor_text_primary')])
-          }
-          .width($r('app.float.touch_sm')).height($r('app.float.touch_sm'))
-          .backgroundColor($r('app.color.editor_button_bg')).borderRadius(8)
-          .focusable(true).tabIndex(0)
-          .accessibilityText('向右微调 1vp').accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick(() => { params.host.onNudge(1, 0); })
-        }
-        .width('100%')
-        .padding({ left: 8, right: 8, bottom: 6 })
-        // #192：把「1vp 步进」写出来（原先只有四个按钮的 accessibilityText 提到 1vp），
-        // 并告诉用户拖动磁吸可在「保存 / 更多」关闭（拖不准时的另一条路）。
-        Text('选中后可用四向微调按钮 1vp 步进；想完全按手指落点拖动，可在「保存 / 更多」里关闭拖动磁吸。')
-          .fontSize(11)
-          .fontColor($r('app.color.editor_text_soft'))
           .width('100%')
-          .padding({ left: 8, right: 8, bottom: 6 })
-          .accessibilityText('提示：选中后可用四向微调按钮，每次 1vp 步进；拖动磁吸可在保存更多菜单里关闭')
-      }
-      // 专属控件 —— 逐项对照安卓逍遥模式各面板类（DragViewConfigKey*Utman），只实现源码里有的控件
-      Scroll() {
-        Column({ space: 8 }) {
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .backgroundColor($r('app.color.editor_button_bg'))
+          .borderRadius(8)
+        }
+        Text(params.doc)
+          .fontSize(13)
+          // #120：未映射类型的说明文字是只读提示（「该功能面板暂未开放，请勿改类型」），用高亮色
+          // 而不是普通说明色，提醒用户这不是常规文案
+          .fontColor(params.unsupportedType ? $r('app.color.editor_text_warning')
+            : $r('app.color.editor_text_secondary'))
+          .lineHeight(20)
+          .width('100%')
+          .padding({ left: 8, right: 8, bottom: 8 })
         // ---- 方向盘（DragViewConfigDorNormalUtman + dragv_dor_config_view_utman.xml）----
         // 逍遥模式左栏只有「普通模式」一项（acj.j()：200）；
         // 右栏 = 说明「摇杆普通设置」+ 疾跑切换开关 + 自定义方向键（依次按下四个键）

@@ -411,14 +411,6 @@ export struct EditorPage {
   @State canUndo: boolean = false;
   @State canRedo: boolean = false;
   /**
-   * #154c：像素微调「合并相邻微调」入栈标记——第一次微调前压一次快照并置 true；
-   * 只要没有其它操作打断（任何其它 pushUndoSnapshot() 调用都会把它复位为 false），
-   * 连续微调复用同一份快照，不会一次性吃光 UNDO_CAP，也不会一次撤销只丢一次微调。
-   */
-  private nudgeChainActive: boolean = false;
-  /** #154（复核 P3）：微调链所属的选中目标；换选/改字段时必须重新起链，避免合并粒度串到别的操作 */
-  private nudgeChainUid: string = '';
-  /**
    * #172：恢复默认 / 恢复自动存档只改画布，尚未写入键盘或本地存档 → 强制保持「未保存」态。
    * 不能依赖指纹比较：恢复结果若恰好与旧基线内容相同（例如都是空白映射），指纹法会误判为干净。
    * 只有 markClean()（载入/保存成功/写入成功）能清掉它。
@@ -1660,6 +1652,12 @@ export struct EditorPage {
     cb.onRedo = (): void => {
       this.redo();
     };
+    cb.onAddStandbyKey = (): void => {
+      if (this.blockedByGuideCard()) {
+        return;
+      }
+      this.addStandbyKey();
+    };
     cb.onAddKbm = (): void => {
       if (this.blockedByGuideCard()) {
         return;
@@ -2002,6 +2000,62 @@ export struct EditorPage {
       this.status = '已经有方向盘了';
     }
   }
+  /**
+   * #200：添加「待设置键（?）」——占位按键，放到画布上后按任意键就会变成那个键。
+   * 相当于安卓的 DragViewCurrent 问号键：找不到的特殊键（如 ～）用它添加。
+   * @param designX 可选落点（画布设计坐标）；缺省用空闲落点（从中间开始错开）
+   */
+  private addStandbyKey(designX: number = -1, designY: number = -1): void {
+    const existing: EditControl | null = this.findStandbyControl();
+    if (existing !== null) {
+      // 已有一个「?」：再次添加不重复，把已有的选中即可
+      this.selectedUid = existing.uid;
+      this.touch();
+      this.status = '已有一个待设置键（?）：按任意键就会变成那个键';
+      return;
+    }
+    let x: number = designX;
+    let y: number = designY;
+    if (x < 0 || y < 0) {
+      const pos: Array<number> = this.nextNewControlCenter();
+      x = pos[0];
+      y = pos[1];
+    }
+    this.pushUndoSnapshot();
+    const c: EditControl = EditCodec.addControl(this.mapping, XyOp.TYPE_NORMAL,
+      this.clamp(x, 0, EditorPage.DESIGN_W), this.clamp(y, 0, EditorPage.DESIGN_H));
+    c.keyRaw = 0; // 未绑定 → 画布显示「?」，等待按一个键来定
+    c.label = '?';
+    this.selectedUid = c.uid;
+    this.panelTab = 0;
+    this.touch();
+    this.status = '已添加待设置键「?」：按一下键盘/鼠标上的键，它就会变成那个键';
+  }
+
+  /**
+   * #200：画布空白处点一下 → 在那里放一个待设置键「?」（安卓 DragViewContainer.onTouchEvent 同款）。
+   * 已有「?」时把已有的挪到点击位置。只在无浮层时生效。
+   */
+  private onCanvasBlankTap(ev: ClickEvent): void {
+    if (this.panelTab !== 0 || this.guideCardShowing() || this.busy || this.helpVisible) {
+      return;
+    }
+    const x: number = this.vpToDesignX(ev.x);
+    const y: number = this.vpToDesignY(ev.y);
+    const existing: EditControl | null = this.findStandbyControl();
+    if (existing !== null) {
+      // 复核：移动「?」也要先压撤销快照（与添加/绑定一致，可撤销）
+      this.pushUndoSnapshot();
+      existing.x = this.clamp(x, 0, EditorPage.DESIGN_W);
+      existing.y = this.clamp(y, 0, EditorPage.DESIGN_H);
+      this.selectedUid = existing.uid;
+      this.touch();
+      this.status = '待设置键（?）已移到这里：按一下键盘/鼠标键，它就会变成那个键';
+      return;
+    }
+    this.addStandbyKey(x, y);
+  }
+
   // ---------------- 浮动面板（属性 / 列表 / 存档） ----------------
 
   /**
@@ -2146,7 +2200,7 @@ export struct EditorPage {
           pointCount: this.currentPointCount(),
           supportsMouseProtect: this.supportsMouseProtect(),
           developerMode: this.snap.developerMode,
-          canNudge: this.canNudgeSelection()
+          standbyKey: this.isStandbySelected()
         })
       }
       .width('100%')
@@ -2279,6 +2333,10 @@ export struct EditorPage {
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.editor_surface'))
+      // #200：点空白处 = 放一个待设置键「?」（按任意键后变成那个键，安卓同款）
+      .onClick((ev: ClickEvent): void => {
+        this.onCanvasBlankTap(ev);
+      })
 
       // 游戏截图铺满整屏（ImageFit.Fill 与安卓「窗口背景=截图」一致；#16：显隐开关 + 透明度滑杆，
       // 默认 1 即原图。无截图或手动隐藏时露出底色）
@@ -2290,6 +2348,10 @@ export struct EditorPage {
           .objectFit(ImageFit.Fill)
           .draggable(false)
           .interpolation(ImageInterpolation.High)
+          // #200：有截图时空白处是这张图 → 同样把点击交给「放待设置键」
+          .onClick((ev: ClickEvent): void => {
+            this.onCanvasBlankTap(ev);
+          })
       } else if (this.bgPixelMap === undefined && !this.hasCanvasContent() && !this.guideCardVisible()) {
         Text('请在键盘上按一个键，画面上会出现对应的按键\n把它拖到游戏里的按钮位置，再点它可以改功能')
           .fontSize(12)
@@ -2620,9 +2682,6 @@ export struct EditorPage {
     h.onPointCount = (count: number): void => {
       this.setPointCount(count);
     };
-    h.onNudge = (dx: number, dy: number): void => {
-      this.nudgeSelected(dx, dy);
-    };
   }
 
   /**
@@ -2778,6 +2837,9 @@ export struct EditorPage {
    * 不能再落到 items[0]（会显示成「普通点击」）——用 EditCodec.typeName(type) 显示真实类型名。
    */
   private cfgFuncName(): string {
+    if (this.isStandbySelected()) {
+      return '待设置键';
+    }
     const items: Array<CfgItem> = this.cfgItems();
     const sel: number = this.cfgSel();
     if (sel < 0 || sel >= items.length) {
@@ -2795,11 +2857,33 @@ export struct EditorPage {
     return this.current() !== null;
   }
 
+  /** #200：当前选中的是否「待设置键（?）」——keyRaw=0 的占位键，按任意键后变成那个键 */
+  private isStandbySelected(): boolean {
+    const c: EditControl | null = this.current();
+    return c !== null && c.keyRaw === 0;
+  }
+
+  /** #200：画布上是否已有待设置键（keyRaw=0 的占位键） */
+  private findStandbyControl(): EditControl | null {
+    const controls: Array<EditControl> = this.mapping.controls;
+    for (let i = 0; i < controls.length; i++) {
+      if (controls[i].keyRaw === 0) {
+        return controls[i];
+      }
+    }
+    return null;
+  }
+
   /** 说明文字（原版 drag_config_stv_doc；纯文案表在 editor/EditorConfigTable.ets） */
   private cfgDoc(): string {
     const tick: number = this.renderTick; // 建立 @State 依赖
     if (tick < 0) {
       return '';
+    }
+    // #200：待设置键（问号键）的专属说明
+    if (this.isStandbySelected()) {
+      return '待设置键（问号键）：按键盘或鼠标任意一个键，这个「?」就会变成那个键——' +
+        '找不到的特殊键（比如 ～）就用它添加。放好后按一个键即可。';
     }
     // #120：未映射类型给出明确的只读提示，而不是落到 sel=0 的「普通点击」说明文字
     if (this.cfgUnsupportedType()) {
@@ -2925,7 +3009,6 @@ export struct EditorPage {
 
   /** #120：真正把左栏功能项 key 对应的设备 type 写入控件（从 onCfgItem 抽出，供确认后复用） */
   private applyCfgItemType(c: EditControl, key: string): void {
-    this.nudgeChainActive = false; // #154（复核 P3）：改类型不属于「相邻微调」链
     // #199：按功能项 key 查 type —— 鼠标键的动态列表多/少一项，旧「按下标查 CFG_ITEM_TYPES」会错位
     const newType: number = cfgTypeByItemKey(key);
     if (newType < 0) {
@@ -3762,7 +3845,6 @@ export struct EditorPage {
     if (c.points.length !== count) {
       this.pushUndoSnapshot();
     }
-    this.nudgeChainActive = false; // #154（复核 P3）：改分身点数不属于「相邻微调」链
     const pts: Array<XyPoint> = c.points.slice();
     while (pts.length > count) {
       pts.shift();
@@ -3795,7 +3877,6 @@ export struct EditorPage {
       if (c.upmouse !== v) {
         this.pushUndoSnapshot();
       }
-      this.nudgeChainActive = false; // #154（复核 P3）：改触发方式不属于「相邻微调」链
       c.upmouse = v;
       this.touch();
       this.status = '触发方式已设为：' + ['关闭', '开启', '上/下车专用'][v];
@@ -4164,55 +4245,6 @@ export struct EditorPage {
   private magnetOutDesignY: number = 0;
 
   /**
-   * 方向微调（像素级步进器，#147/#154c）：dx/dy 以 vp 为单位，对当前选中目标生效。
-   * 采用「合并相邻微调」入撤销栈：本次微调链的第一下压一次快照（nudgeChainActive 置 true），
-   * 链内后续微调不再压栈，直到其它操作（任何别处调用 pushUndoSnapshot()）把链打断；
-   * 这样一次撤销会连续吃掉这一串微调而不是只吃一次，也不会把 20 步上限迅速耗尽。
-   */
-  private nudgeSelected(dx: number, dy: number): void {
-    if (!this.nudgeChainActive || this.nudgeChainUid !== this.selectedUid) {
-      this.pushUndoSnapshot();
-      this.nudgeChainActive = true;
-      this.nudgeChainUid = this.selectedUid;
-    }
-    const ddx: number = this.vpToDesignX(dx);
-    const ddy: number = this.vpToDesignY(dy);
-    if (this.isDirectionSelected() && this.mapping.direction !== null) {
-      this.mapping.direction.centerX = this.clamp(this.mapping.direction.centerX + ddx, 0, EditorPage.DESIGN_W);
-      this.mapping.direction.centerY = this.clamp(this.mapping.direction.centerY + ddy, 0, EditorPage.DESIGN_H);
-      this.touch();
-      return;
-    }
-    if (this.isMotionSelected()) {
-      const ms: Array<XyMotion> = this.mapping.motions;
-      if (this.motionSel >= 0 && this.motionSel < ms.length) {
-        ms[this.motionSel].centerX = this.clamp(ms[this.motionSel].centerX + ddx, 0, EditorPage.DESIGN_W);
-        ms[this.motionSel].centerY = this.clamp(ms[this.motionSel].centerY + ddy, 0, EditorPage.DESIGN_H);
-        this.touch();
-      }
-      return;
-    }
-    if (this.isMouseSelected() && this.mapping.mouse !== null) {
-      this.mapping.mouse.centerX = this.clamp(this.mapping.mouse.centerX + ddx, 0, EditorPage.DESIGN_W);
-      this.mapping.mouse.centerY = this.clamp(this.mapping.mouse.centerY + ddy, 0, EditorPage.DESIGN_H);
-      this.touch();
-      return;
-    }
-    const c: EditControl | null = this.current();
-    if (c !== null) {
-      c.x = this.clamp(c.x + ddx, 0, EditorPage.DESIGN_W);
-      c.y = this.clamp(c.y + ddy, 0, EditorPage.DESIGN_H);
-      this.touch();
-    }
-  }
-
-  /** 是否存在可微调目标（普通按键 / 方向盘 / 摇杆 / 视角其中之一被选中） */
-  private canNudgeSelection(): boolean {
-    return this.current() !== null || this.isDirectionSelected() || this.isMotionSelected() ||
-      this.isMouseSelected();
-  }
-
-  /**
    * 压入撤销快照（在变更**之前**调用，栈顶即「这一步操作之前」的状态）。
    * 深拷贝用 EditCodec.clone：直接返回带正确类/字段的 EditMapping，不必手搓 JSON 反序列化。
    * 新操作发生后重做栈清空（标准撤销/重做语义：旧的「重做」分支已失效）。
@@ -4227,10 +4259,6 @@ export struct EditorPage {
     this.canRedo = false;
     // #181：任何新的压栈都打断滑杆的连续拖动合并段（本次滑杆自己的 push 之后会重新置 true）
     this.sliderUndoOpen = false;
-    // #154c：任何「非微调起始」的调用都在这里打断合并链——nudgeSelected 自己的首次调用
-    // 发生在把 nudgeChainActive 置 true 之前，所以不会刚压完就被自己清掉。
-    this.nudgeChainActive = false;
-    this.nudgeChainUid = '';
   }
 
   /**
@@ -4265,8 +4293,6 @@ export struct EditorPage {
     this.redoStack = [];
     this.canUndo = false;
     this.canRedo = false;
-    this.nudgeChainActive = false;
-    this.nudgeChainUid = '';
     this.sliderUndoOpen = false;
   }
 
@@ -4284,7 +4310,6 @@ export struct EditorPage {
       this.redoStack.shift();
     }
     this.mapping = prev;
-    this.nudgeChainActive = false;
     if (EditCodec.findControl(this.mapping, this.selectedUid) === null &&
       this.selectedUid !== EditConst.UID_DIRECTION && this.selectedUid !== EditConst.UID_MOTION &&
       this.selectedUid !== EditConst.UID_MOUSE) {
@@ -4309,7 +4334,6 @@ export struct EditorPage {
     const next: EditMapping = this.redoStack.pop() as EditMapping;
     this.undoStack.push(EditCodec.clone(this.mapping));
     this.mapping = next;
-    this.nudgeChainActive = false;
     if (EditCodec.findControl(this.mapping, this.selectedUid) === null &&
       this.selectedUid !== EditConst.UID_DIRECTION && this.selectedUid !== EditConst.UID_MOTION &&
       this.selectedUid !== EditConst.UID_MOUSE) {
@@ -4406,6 +4430,8 @@ export struct EditorPage {
       const selected: boolean = this.selectedUid === c.uid;
       const pressed: boolean = this.pressedCodes.includes(c.keyRaw);
       const capturing: boolean = this.capturing && this.selectedUid === c.uid;
+      // #200：keyRaw=0 的占位键在画布上显示「?」（待设置键）
+      const pending: boolean = c.keyRaw === 0;
       // 面板打开期间该按键「飞」到了面板徽标位：原画布位置不再显示（安卓是同一个视图被移动）；
       // 分身模式下母键隐藏，画面上只有分身（原版 DragViewContainer.java:1525 setVisibility(8)）
       const hidden: boolean = (this.selectedUid === c.uid && this.panelTab === 1) || c.type === 8;
@@ -4429,6 +4455,9 @@ export struct EditorPage {
       }
       if (st.capturing !== capturing) {
         st.capturing = capturing;
+      }
+      if (st.pending !== pending) {
+        st.pending = pending;
       }
       if (st.hidden !== hidden) {
         st.hidden = hidden;
@@ -5306,6 +5335,22 @@ export struct EditorPage {
         this.touch();
       }
       return;
+    }
+    // #200：待设置键（?）等一个键 —— 按下哪个键，它就是这个键。
+    // 放在捕获分支之后（捕获优先），但放在「panelTab===1 直接 return」之前：
+    // 用户点开「?」看完说明后，直接按一个键也应当完成绑定（与安卓待设置键一致）。
+    if (ev.action === 1) {
+      const pending: EditControl | null = this.findStandbyControl();
+      if (pending !== null) {
+        this.pushUndoSnapshot();
+        pending.keyRaw = ev.code;
+        pending.label = this.keyName(ev.code);
+        this.capturing = false;
+        this.selectedUid = pending.uid;
+        this.touch();
+        this.status = '已把待设置键设为「' + this.keyName(ev.code) + '」';
+        return;
+      }
     }
     if (ev.action !== 1 || this.panelTab === 1) {
       return;

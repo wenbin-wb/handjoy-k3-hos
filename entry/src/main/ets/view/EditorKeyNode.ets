@@ -68,6 +68,8 @@ export class EditorKeyState {
   pressed: boolean = false;
   /** 选中且处于「等待按键捕获」态（opacity 0.7） */
   capturing: boolean = false;
+  /** #200：待设置键（keyRaw=0 的占位键）→ 画布上显示「?」，等按一个键来定 */
+  pending: boolean = false;
   /** 隐藏：被选中且面板打开（飞向徽标位）或 type8 母键（只显示分身） */
   hidden: boolean = false;
 }
@@ -101,7 +103,7 @@ export struct EditorKeyNode {
         .height('100%')
         .objectFit(ImageFit.Contain)
         .draggable(false)
-      Text(editorKeyName(this.state.keyRaw))
+      Text(this.state.pending ? '?' : editorKeyName(this.state.keyRaw))
         // #183：10fp 白字叠在 50% 黑底图（alpha 128）上最差约 3.95:1；抬到 11fp 并加深色文字阴影提升可读性
         .fontSize(11)
         .fontColor(Color.White)
@@ -125,7 +127,8 @@ export struct EditorKeyNode {
     // 分身模式下母键隐藏，画面上只有分身（原版 DragViewContainer.java:1525 setVisibility(8)，
     // 数据保留在母键里，切回其它类型即恢复）
     .visibility(this.state.hidden ? Visibility.None : Visibility.Visible)
-    .accessibilityText('按键 ' + editorKeyName(this.state.keyRaw) + '，点击编辑，拖动移动')
+    .accessibilityText('按键 ' + (this.state.pending ? '待设置问号键' : editorKeyName(this.state.keyRaw)) +
+      '，点击编辑，拖动移动')
     .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => {
       this.onTapKey(this.state.uid);
