@@ -6,6 +6,9 @@
 export class EditorToolbarCallbacks {
   onAreaChange: (n: Area) => void = (n: Area): void => {
   };
+  /** #200：添加待设置键（?）——放到画布后按任意键就变成那个键（安卓问号键） */
+  onAddStandbyKey: () => void = (): void => {
+  };
   onAddKbm: () => void = (): void => {
   };
   onAddGamepad: () => void = (): void => {
@@ -191,9 +194,10 @@ export struct EditorToolbar {
       .backgroundColor($r('app.color.editor_button_bg'))
       .borderRadius(9)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-      .accessibilityText('添加按键，打开方向键菜单')
+      .accessibilityText('添加按键：待设置键（?）、方向键、摇杆、视角')
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .bindMenu([
+        { value: '待设置键（?）—— 按哪个键就是哪个键', action: (): void => { this.callbacks.onAddStandbyKey(); } },
         { value: '键鼠方向键', action: (): void => { this.callbacks.onAddKbm(); } },
         { value: '手柄方向键', action: (): void => { this.callbacks.onAddGamepad(); } },
         { value: '添加摇杆（备用入口）', action: (): void => { this.callbacks.onAddMotion(); } },
