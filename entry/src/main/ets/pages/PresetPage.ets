@@ -82,6 +82,8 @@ export struct PresetPage {
   @State savedDetailMeta: EditedMappingMeta = new EditedMappingMeta();
   @State savedDetailRows: Array<SavedKeyPreview> = [];
   @State savedDetailGameName: string = '';
+  /** 重开面板、重新选文件或手动改动输入时，丢弃上一次文件读取结果。 */
+  private importSeq: number = 0;
   @State importText: string = '';
   @State importResult: string = '';
   @State loading: boolean = false;
@@ -187,6 +189,7 @@ export struct PresetPage {
   }
 
   aboutToDisappear(): void {
+    this.importSeq += 1;
     this.sheetSafeWatcher.stop();
     this.hub.removeListener(this.listener);
     // 页面销毁：取消在途的在线检查，避免 await 回来后继续改已销毁页面的状态、白等网络
@@ -1126,6 +1129,7 @@ export struct PresetPage {
   }
 
   private openReceive(): void {
+    this.importSeq += 1;
     this.importResult = '';
     this.receiveVisible = true;
   }
@@ -2813,6 +2817,7 @@ export struct PresetPage {
               .backgroundColor($r('app.color.bg_card_alt'))
               .borderRadius($r('app.float.radius_card_sm'))
               .onChange((v: string) => {
+                this.importSeq += 1;
                 this.importText = v;
               })
 
@@ -2837,6 +2842,7 @@ export struct PresetPage {
                 label: '清空',
                 kind: 1,
                 onTap: (): void => {
+                  this.importSeq += 1;
                   this.importText = '';
                   this.importResult = '';
                 }
@@ -3596,6 +3602,7 @@ export struct PresetPage {
 
   /** #29：从系统文件选择器导入 .d/.json/.txt → 回填输入框并解析 */
   private async importFromFile(): Promise<void> {
+    const seq: number = ++this.importSeq;
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
@@ -3603,24 +3610,30 @@ export struct PresetPage {
       options.maxSelectNumber = 1;
       options.fileSuffixFilters = ['.d', '.json', '.txt'];
       const uris: Array<string> = await documentPicker.select(options);
-      if (uris.length === 0) {
+      if (uris.length === 0 || seq !== this.importSeq || !this.receiveVisible) {
         return;
       }
       // #93：DocumentViewPicker 返回的可能是 content/file URI，部分系统版本 readTextSync(uri) 会
-      // 报 13900002 / 路径错误；与 exportToFile / 截图导入一致，统一 openSync + fd 读取。
+      // 报 13900002 / 路径错误；通过 open 获取 fd 后读取。
       let text: string = '';
-      const file: fileIo.File = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
+      const file: fileIo.File = await fileIo.open(uris[0], fileIo.OpenMode.READ_ONLY);
       try {
-        const stat: fileIo.Stat = fileIo.statSync(file.fd);
+        const stat: fileIo.Stat = await fileIo.stat(file.fd);
+        if (seq !== this.importSeq || !this.receiveVisible) {
+          return;
+        }
         if (stat.size > MAX_IMPORT_FILE_BYTES) {
           showToast(this.getUIContext(), '文件过大（超过 1MB），已拒绝导入', AppConst.TOAST_LONG_MS);
           return;
         }
         const buf: ArrayBuffer = new ArrayBuffer(stat.size);
-        const n: number = fileIo.readSync(file.fd, buf);
+        const n: number = await fileIo.read(file.fd, buf);
         text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, n));
       } finally {
-        fileIo.closeSync(file);
+        await fileIo.close(file);
+      }
+      if (seq !== this.importSeq || !this.receiveVisible) {
+        return;
       }
       this.importText = text;
       const ok: boolean = this.doImport();
@@ -3633,6 +3646,9 @@ export struct PresetPage {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       AppLog.warn('ui', `文件导入失败：${err.code}`, e);
+      if (seq !== this.importSeq || !this.receiveVisible) {
+        return;
+      }
       showToast(this.getUIContext(), `文件导入失败：${err.code} ${err.message}`, AppConst.TOAST_LONG_MS);
     }
   }
