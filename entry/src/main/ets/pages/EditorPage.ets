@@ -958,7 +958,10 @@ export struct EditorPage {
     let file: fileIo.File | undefined = undefined;
     let source: image.ImageSource | undefined = undefined;
     try {
-      file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+      file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
+      if (!this.pageAlive || seq !== this.bgLoadSeq) {
+        return;
+      }
       source = image.createImageSource(file.fd);
       const next: image.PixelMap = await source.createPixelMap();
       if (!this.pageAlive || seq !== this.bgLoadSeq) {
@@ -997,7 +1000,7 @@ export struct EditorPage {
       }
       if (file !== undefined) {
         try {
-          fileIo.closeSync(file);
+          await fileIo.close(file);
         } catch (e) {
           AppLog.warn('ui', '关闭截图文件失败', e);
         }

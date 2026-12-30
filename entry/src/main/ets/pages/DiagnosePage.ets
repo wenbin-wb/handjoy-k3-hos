@@ -718,12 +718,15 @@ export struct DiagnosePage {
       if (uris.length === 0) {
         return;
       }
-      const file: fileIo.File = fileIo.openSync(uris[0],
+      const file: fileIo.File = await fileIo.open(uris[0],
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       try {
-        fileIo.writeSync(file.fd, text);
+        await fileIo.write(file.fd, text);
       } finally {
-        fileIo.closeSync(file);
+        await fileIo.close(file);
+      }
+      if (!this.isActive) {
+        return;
       }
       this.exportPath = uris[0];
       showToast(this.getUIContext(), '已导出日志文件到所选位置', AppConst.TOAST_DEFAULT_MS);
@@ -738,12 +741,18 @@ export struct DiagnosePage {
       try {
         const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         await pasteboard.getSystemPasteboard().setData(data);
+        if (!this.isActive) {
+          return;
+        }
         this.exportPath = '';
         showToast(this.getUIContext(),
           `导出文件失败（${failCode}），已把日志复制到剪贴板，可粘贴保存`, AppConst.TOAST_LONG_MS);
       } catch (e2) {
         const err2: BusinessError = e2 as BusinessError;
         AppLog.error('ui', `导出失败后复制日志到剪贴板也失败：${err2.code} ${err2.message}`, e2);
+        if (!this.isActive) {
+          return;
+        }
         showToast(this.getUIContext(), `导出失败：${failCode}；复制到剪贴板也失败：${err2.code}`, AppConst.TOAST_LONG_MS);
       }
     }
